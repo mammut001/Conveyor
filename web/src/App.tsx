@@ -2500,7 +2500,7 @@ const REASONING_LABELS: [string, string][] = [['none', '不推理'], ['minimal',
 const PROVIDER_HINTS: Partial<Record<ProviderField, string>> = {
   provider_id: '给这家服务商起个英文小名，选了上面的预设会自动填好',
   base_url: '服务商给你的接口网址，远程服务必须用 https',
-  wire_api: '不确定就选「通用聊天接口」，选了预设会自动填好',
+  wire_api: '选了服务商会自动填好。只有 OpenAI 官方用 Responses；其他服务商（包括 Anthropic、Gemini）都用 Chat Completions。',
   model: '点「获取模型列表」从服务商读取可用模型',
   reasoning_effort: '越高越仔细，也越慢',
   env_key: '密钥在服务器上的存放名称，选了预设会自动填好，一般不用改',
@@ -2515,7 +2515,20 @@ function providerDraft(config: ProviderConfig | null): ProviderDraft {
   }
 }
 
-function validateProvider(draft: ProviderDraft, keyConfigured: boolean): Partial<Record<ProviderField, string>> {
+/** Presets whose key is optional (a local service such as Ollama) skip the "key required" check. */
+function presetKeyOptional(providerId: string): boolean {
+  return Boolean(PROVIDER_PRESETS.find(preset => preset.provider_id === providerId.trim().toLowerCase())?.keyOptional)
+}
+
+function normalizeEndpoint(url: string): string {
+  return url.trim().replace(/\/+$/, '').toLowerCase()
+}
+
+function hostnameOf(url: string): string {
+  try { return new URL(url.trim()).hostname.toLowerCase() } catch { return '' }
+}
+
+function validateProvider(draft: ProviderDraft, keyConfigured: boolean, keyOptional = false): Partial<Record<ProviderField, string>> {
   const errors: Partial<Record<ProviderField, string>> = {}
   const providerId = draft.provider_id.trim().toLowerCase()
   if (!providerId) errors.provider_id = '请填写服务商代号'
@@ -2534,7 +2547,7 @@ function validateProvider(draft: ProviderDraft, keyConfigured: boolean): Partial
   if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(draft.env_key.trim().toUpperCase())) errors.env_key = '只能用大写字母、数字和下划线，并以字母开头'
   const key = draft.api_key.trim()
   if (key && (key.length < 8 || key.length > 4096)) errors.api_key = '密钥长度应为 8–4096 个字符'
-  else if (!key && !keyConfigured) errors.api_key = '还没有配置密钥，请填写'
+  else if (!key && !keyConfigured && !keyOptional) errors.api_key = '还没有配置密钥，请填写'
   return errors
 }
 
@@ -2605,44 +2618,42 @@ const PROVIDER_ADVANCED_FIELDS: ProviderField[] = ['provider_id', 'env_key', 're
 /** The two machine names (服务商代号 / 密钥名称) sit one level deeper, under 技术设置 (QA N26). */
 const PROVIDER_TECH_FIELDS: ProviderField[] = ['provider_id', 'env_key']
 
-const PROVIDER_PRESETS = [
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    provider_id: 'deepseek',
-    provider_name: 'DeepSeek',
-    base_url: 'https://api.deepseek.com/v1',
-    wire_api: 'chat',
-    env_key: 'DEEPSEEK_API_KEY',
-  },
-  {
-    id: 'stepfun',
-    label: 'StepFun',
-    provider_id: 'stepfun',
-    provider_name: 'StepFun',
-    base_url: 'https://api.stepfun.com/v1',
-    wire_api: 'chat',
-    env_key: 'STEPFUN_API_KEY',
-  },
-  {
-    id: 'moonshot',
-    label: 'Moonshot',
-    provider_id: 'moonshot',
-    provider_name: 'Moonshot',
-    base_url: 'https://api.moonshot.cn/v1',
-    wire_api: 'chat',
-    env_key: 'MOONSHOT_API_KEY',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    provider_id: 'openai',
-    provider_name: 'OpenAI',
-    base_url: 'https://api.openai.com/v1',
-    wire_api: 'responses',
-    env_key: 'OPENAI_API_KEY',
-  },
-] as const
+type ProviderPreset = {
+  id: string
+  /** Short name on the chip. */
+  label: string
+  provider_id: string
+  /** Name filled into 显示名称. */
+  provider_name: string
+  base_url: string
+  wire_api: 'chat' | 'responses'
+  env_key: string
+  /** Recommended model ids; the first one is filled in when the preset is applied. */
+  models: string[]
+  /** Page where the owner gets a key; '' when there is none to link. */
+  keyUrl: string
+  /** Local services run without a key. */
+  keyOptional?: boolean
+}
+
+// All presets use OpenAI-compatible endpoints. Responses is only for OpenAI itself.
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  { id: 'openai', label: 'OpenAI', provider_id: 'openai', provider_name: 'OpenAI', base_url: 'https://api.openai.com/v1', wire_api: 'responses', env_key: 'OPENAI_API_KEY', models: ['gpt-6.1-sol', 'gpt-5.5', 'gpt-5.4-mini'], keyUrl: 'https://platform.openai.com/api-keys' },
+  { id: 'anthropic', label: 'Anthropic', provider_id: 'anthropic', provider_name: 'Anthropic (Claude)', base_url: 'https://api.anthropic.com/v1', wire_api: 'chat', env_key: 'ANTHROPIC_API_KEY', models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'], keyUrl: 'https://console.anthropic.com/settings/keys' },
+  { id: 'gemini', label: 'Gemini', provider_id: 'gemini', provider_name: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', wire_api: 'chat', env_key: 'GEMINI_API_KEY', models: ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest'], keyUrl: 'https://aistudio.google.com/apikey' },
+  { id: 'deepseek', label: 'DeepSeek', provider_id: 'deepseek', provider_name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', wire_api: 'chat', env_key: 'DEEPSEEK_API_KEY', models: ['deepseek-v4-pro', 'deepseek-flash'], keyUrl: 'https://platform.deepseek.com/api_keys' },
+  { id: 'moonshot', label: 'Moonshot', provider_id: 'moonshot', provider_name: 'Moonshot (Kimi)', base_url: 'https://api.moonshot.cn/v1', wire_api: 'chat', env_key: 'MOONSHOT_API_KEY', models: ['kimi-k3.1-pro', 'kimi-k3', 'kimi-k2.7-code'], keyUrl: 'https://platform.moonshot.cn/console/api-keys' },
+  { id: 'qwen', label: '通义千问', provider_id: 'qwen', provider_name: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', wire_api: 'chat', env_key: 'DASHSCOPE_API_KEY', models: ['qwen3.8-max', 'qwen3.7-plus', 'qwen3.8-flash'], keyUrl: 'https://bailian.console.aliyun.com/' },
+  { id: 'zhipu', label: '智谱 GLM', provider_id: 'zhipu', provider_name: '智谱 GLM', base_url: 'https://open.bigmodel.cn/api/paas/v4', wire_api: 'chat', env_key: 'ZHIPUAI_API_KEY', models: ['glm-5.3', 'glm-5.3-flash'], keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
+  { id: 'stepfun', label: 'StepFun', provider_id: 'stepfun', provider_name: 'StepFun', base_url: 'https://api.stepfun.com/v1', wire_api: 'chat', env_key: 'STEPFUN_API_KEY', models: ['step-5-preview', 'step-3.7-flash'], keyUrl: 'https://platform.stepfun.com/interface-key' },
+  { id: 'minimax', label: 'MiniMax', provider_id: 'minimax', provider_name: 'MiniMax', base_url: 'https://api.minimaxi.com/v1', wire_api: 'chat', env_key: 'MINIMAX_API_KEY', models: ['MiniMax-M3', 'MiniMax-M3.1-Flash'], keyUrl: 'https://platform.minimaxi.com/' },
+  { id: 'xai', label: 'xAI (Grok)', provider_id: 'xai', provider_name: 'xAI (Grok)', base_url: 'https://api.x.ai/v1', wire_api: 'chat', env_key: 'XAI_API_KEY', models: ['grok-4.7', 'grok-4.6'], keyUrl: 'https://console.x.ai/' },
+  { id: 'openrouter', label: 'OpenRouter', provider_id: 'openrouter', provider_name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', wire_api: 'chat', env_key: 'OPENROUTER_API_KEY', models: [], keyUrl: 'https://openrouter.ai/keys' },
+  { id: 'mistral', label: 'Mistral', provider_id: 'mistral', provider_name: 'Mistral', base_url: 'https://api.mistral.ai/v1', wire_api: 'chat', env_key: 'MISTRAL_API_KEY', models: ['mistral-large-latest', 'mistral-medium-latest', 'devstral-latest'], keyUrl: 'https://console.mistral.ai/api-keys' },
+  { id: 'ollama', label: 'Ollama', provider_id: 'ollama', provider_name: 'Ollama（本机）', base_url: 'http://localhost:11434/v1', wire_api: 'chat', env_key: 'OLLAMA_API_KEY', models: [], keyUrl: '', keyOptional: true },
+]
+/** The first chips are always visible; the rest sit behind 更多服务商. */
+const PRIMARY_PROVIDER_PRESET_COUNT = 6
 
 function ProviderSettings({ config, loadError, system, token, focusSection = null, onOpenSecrets, onClose, onRetry, onSave }: {
   config: ProviderConfig | null; loadError: string; system: SystemStatus | null; token: string; focusSection?: 'intent' | null; onOpenSecrets: () => void; onClose: () => void; onRetry: () => void
@@ -2663,6 +2674,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
   // 技术设置 (服务商代号 / 密钥名称) is nested inside 高级; opening either opens both.
   const [techOpen, setTechOpen] = useState(false)
   const [selectedPreset, setSelectedPreset] = useState<string>('')
+  const [morePresetsOpen, setMorePresetsOpen] = useState(false)
   const sheetRef = useRef<HTMLElement>(null)
   const discardCancelRef = useRef<HTMLButtonElement>(null)
   const controls = useRef<Partial<Record<ProviderField, HTMLInputElement | HTMLSelectElement | null>>>({})
@@ -2693,10 +2705,31 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
             draft.wire_api === p.wire_api
         )?.id || (selectedPreset || (draft.provider_id.trim() || draft.base_url.trim() ? 'custom' : ''))
 
-  function applyPreset(preset: typeof PROVIDER_PRESETS[number]) {
+  // Exact match of the saved fields against a preset; drives the chip highlight and the custom-mode note.
+  const exactPreset = PROVIDER_PRESETS.find(
+    p => draft.provider_id === p.provider_id && draft.base_url === p.base_url && draft.wire_api === p.wire_api
+  )
+  const activePresetInfo = PROVIDER_PRESETS.find(p => p.id === activePreset)
+  // The rest stay folded away unless the owner opened them or the active preset is one of them.
+  const morePresetsShown = morePresetsOpen || PROVIDER_PRESETS.slice(PRIMARY_PROVIDER_PRESET_COUNT).some(p => p.id === activePreset)
+  const keyOptionalNow = presetKeyOptional(draft.provider_id)
+  // 自定义 (or a typed address that matches no preset) pointing at a known provider's host: offer that preset.
+  const typedHost = hostnameOf(draft.base_url)
+  const hostPreset = typedHost && (activePreset === 'custom' || !exactPreset)
+    ? PROVIDER_PRESETS.find(p => !p.keyOptional && hostnameOf(p.base_url) === typedHost)
+    : undefined
+  const hostPresetDiffers = Boolean(hostPreset) && (
+    normalizeEndpoint(draft.base_url) !== normalizeEndpoint(hostPreset!.base_url) || draft.wire_api !== hostPreset!.wire_api
+  )
+  const requestUrl = draft.base_url.trim()
+    ? `${draft.base_url.trim().replace(/\/+$/, '')}${draft.wire_api === 'responses' ? '/responses' : '/chat/completions'}`
+    : ''
+
+  function applyPreset(preset: ProviderPreset) {
     setSaved(false)
     setSelectedPreset(preset.id)
-    // A model name (and the list fetched for it) belongs to one provider: switching provider drops both.
+    // A model name (and the list fetched for it) belongs to one provider: switching provider drops both,
+    // and the preset's first recommended model is filled in. Same provider with a model already set keeps it.
     const providerChanged = draft.provider_id.trim().toLowerCase() !== preset.provider_id
     setDraft(previous => ({
       ...previous,
@@ -2705,7 +2738,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
       base_url: preset.base_url,
       wire_api: preset.wire_api,
       env_key: preset.env_key,
-      ...(providerChanged ? { model: '' } : {}),
+      model: providerChanged || !previous.model.trim() ? (preset.models[0] ?? '') : previous.model,
     }))
     setFieldErrors(previous => ({
       ...previous,
@@ -2763,11 +2796,19 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
         setFetchModelsDetail(raw)
         return
       }
-      const data = await response.json() as { models?: { id: string }[] }
+      const data = await response.json() as { models?: { id: string }[]; suggested_base_url?: string }
       if (data && Array.isArray(data.models)) {
         const ids = data.models.map(m => m.id).filter(Boolean)
         setFetchedModels(ids)
+        // The server found the models only at 接口地址 + /v1: adopt that address (saved with 保存).
+        const suggested = typeof data.suggested_base_url === 'string' ? data.suggested_base_url.trim() : ''
+        if (suggested) {
+          setSaved(false)
+          setDraft(previous => ({ ...previous, base_url: suggested }))
+          setFieldErrors(previous => ({ ...previous, base_url: undefined }))
+        }
         if (ids.length === 0) setFetchModelsError('服务商返回的模型列表为空。')
+        else if (suggested) setFetchModelsNote(`接口地址少了 /v1，已改成 ${suggested}，保存后生效。`)
         else setFetchModelsNote(`已获取 ${ids.length} 个模型，点一下「模型」输入框就能选择。`)
       } else {
         setFetchModelsError('获取模型列表失败：服务商返回的内容看不懂。请稍后再试。')
@@ -2856,7 +2897,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
     event.preventDefault()
     if (saving || !config) return
     const filled = withDerivedIdentity(draft)
-    const errors = validateProvider(filled, config.api_key_configured)
+    const errors = validateProvider(filled, config.api_key_configured, presetKeyOptional(filled.provider_id))
     setFieldErrors(errors); setError(null); setSaved(false)
     if (filled.provider_id !== draft.provider_id || filled.env_key !== draft.env_key) {
       setDraft(previous => ({ ...previous, provider_id: filled.provider_id, env_key: filled.env_key }))
@@ -2896,11 +2937,14 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
       else setError({ text: described.text, detail: described.detail })
     } finally { setSaving(false) }
   }
-  const hint = (name: ProviderField) => name === 'api_key' && config && !config.api_key_configured ? '还没有配置密钥，首次保存必须填写' : PROVIDER_HINTS[name]
+  const hint = (name: ProviderField) => {
+    if (name === 'api_key' && keyOptionalNow) return '本机运行一般不需要密钥，留空即可'
+    return name === 'api_key' && config && !config.api_key_configured ? '还没有配置密钥，首次保存必须填写' : PROVIDER_HINTS[name]
+  }
   // QA N27: a field's red state follows its current value, not only the stored message, so a
   // field the owner has just filled can never keep a red border (a filled form looks valid).
   const stillInvalid = (name: ProviderField) =>
-    Boolean(fieldErrors[name]) && Boolean(validateProvider(draft, Boolean(config?.api_key_configured))[name])
+    Boolean(fieldErrors[name]) && Boolean(validateProvider(draft, Boolean(config?.api_key_configured), keyOptionalNow)[name])
   const control = (name: ProviderField) => ({
     id: `provider-${name}`,
     ref: (element: HTMLInputElement | HTMLSelectElement | null) => { controls.current[name] = element },
@@ -2936,7 +2980,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
           <div className="provider-presets-section" role="group" aria-label="服务商预设">
             <span className="provider-presets-label">服务商预设：</span>
             <div className="provider-presets-chips">
-              {PROVIDER_PRESETS.map(preset => (
+              {(morePresetsShown ? PROVIDER_PRESETS : PROVIDER_PRESETS.slice(0, PRIMARY_PROVIDER_PRESET_COUNT)).map(preset => (
                 <button
                   key={preset.id}
                   type="button"
@@ -2953,11 +2997,33 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
               >
                 自定义
               </button>
+              {/* Shown open only because the active preset is one of them: then there is nothing to fold away. */}
+              {!(morePresetsShown && !morePresetsOpen) && (
+                <button
+                  type="button"
+                  className="provider-preset-chip provider-preset-more"
+                  aria-expanded={morePresetsShown}
+                  onClick={() => setMorePresetsOpen(open => !open)}
+                >
+                  {morePresetsShown ? '收起' : '更多服务商'}
+                </button>
+              )}
             </div>
           </div>
           <div className="form-grid">
             {field('provider_name', '显示名称', <input {...control('provider_name')} autoComplete="off" placeholder="我的模型" onChange={event => update('provider_name', event.target.value)} />)}
-            {field('base_url', '接口地址', <input {...control('base_url')} {...text} type="url" inputMode="url" className="mono-input" placeholder="https://你的服务地址/v1" onChange={event => update('base_url', event.target.value)} />, true)}
+            {field('base_url', '接口地址', (
+              <>
+                <input {...control('base_url')} {...text} type="url" inputMode="url" className="mono-input" placeholder={activePresetInfo?.base_url || 'https://你的服务地址/v1'} onChange={event => update('base_url', event.target.value)} />
+                {requestUrl && <p className="provider-endpoint-preview" aria-live="polite">实际请求地址：{requestUrl}</p>}
+                {hostPreset && hostPresetDiffers && (
+                  <div className="provider-preset-note" role="status">
+                    <p>这是 {hostPreset.provider_name} 的地址。用 {hostPreset.provider_name} 预设可以自动补全正确的接口地址和接口类型。</p>
+                    <button type="button" className="provider-preset-note-button" onClick={() => applyPreset(hostPreset)}>使用 {hostPreset.provider_name} 预设</button>
+                  </div>
+                )}
+              </>
+            ), true)}
             {field('model', '模型', (
               <div className="provider-model-wrapper">
                 <div className="provider-model-row">
@@ -2965,7 +3031,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
                     {...control('model')}
                     {...text}
                     className="mono-input"
-                    placeholder="模型名称，例如 gpt-4o-mini"
+                    placeholder={activePresetInfo?.models.length ? `例如 ${activePresetInfo.models[0]}` : '先选服务商，或点「获取模型列表」'}
                     list={fetchedModels.length > 0 ? 'provider-models-datalist' : undefined}
                     onChange={event => update('model', event.target.value)}
                   />
@@ -2978,6 +3044,14 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
                     {fetchingModels ? '获取中…' : '获取模型列表'}
                   </button>
                 </div>
+                {activePresetInfo && activePresetInfo.models.length > 0 && (
+                  <div className="provider-model-recommended">
+                    <span>推荐：</span>
+                    {activePresetInfo.models.map(id => (
+                      <button key={id} type="button" className={`provider-model-chip ${draft.model === id ? 'is-active' : ''}`} onClick={() => update('model', id)}>{id}</button>
+                    ))}
+                  </div>
+                )}
                 {fetchedModels.length > 0 && (
                   <datalist id="provider-models-datalist">
                     {fetchedModels.map(id => (
@@ -2999,8 +3073,15 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
                 )}
               </div>
             ))}
-            {field('wire_api', '接口类型', <select {...control('wire_api')} onChange={event => update('wire_api', event.target.value)}><option value="chat">通用聊天接口</option><option value="responses">新版应答接口</option></select>)}
-            {field('api_key', 'API 密钥', <input {...control('api_key')} {...text} type="password" placeholder={config.api_key_configured ? `已配置 ${config.api_key_hint}，留空则保持不变` : '粘贴 API 密钥'} onChange={event => update('api_key', event.target.value)} />, true)}
+            {field('wire_api', '接口类型', <select {...control('wire_api')} onChange={event => update('wire_api', event.target.value)}><option value="chat">Chat Completions（/chat/completions）</option><option value="responses">Responses（/responses，仅 OpenAI 官方）</option></select>)}
+            {field('api_key', 'API 密钥', (
+              <>
+                <input {...control('api_key')} {...text} type="password" placeholder={config.api_key_configured ? `已配置 ${config.api_key_hint}，留空则保持不变` : '粘贴 API 密钥'} onChange={event => update('api_key', event.target.value)} />
+                {activePresetInfo?.keyUrl && (
+                  <a className="provider-key-link" href={activePresetInfo.keyUrl} target="_blank" rel="noreferrer">去 {activePresetInfo.provider_name} 获取密钥</a>
+                )}
+              </>
+            ), true)}
             <details className="provider-advanced wide" open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
               <summary>高级</summary>
               <div className="form-grid provider-advanced-grid">

@@ -581,9 +581,13 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     const presetsGroup = dialog.getByRole('group', { name: '服务商预设' })
     await expect(presetsGroup).toBeVisible()
 
-    for (const name of ['DeepSeek', 'StepFun', 'Moonshot', 'OpenAI', '自定义']) {
+    for (const name of ['OpenAI', 'Anthropic', 'Gemini', 'DeepSeek', 'Moonshot', '通义千问', '自定义']) {
       await expect(presetsGroup.getByRole('button', { name, exact: true })).toBeVisible()
     }
+    // The rest of the presets sit behind 更多服务商 (StepFun is one of them).
+    await expect(presetsGroup.getByRole('button', { name: 'StepFun', exact: true })).toHaveCount(0)
+    await presetsGroup.getByRole('button', { name: '更多服务商' }).click()
+    await expect(presetsGroup.getByRole('button', { name: 'StepFun', exact: true })).toBeVisible()
 
     // 1. Click OpenAI preset
     await presetsGroup.getByRole('button', { name: 'OpenAI', exact: true }).click()
@@ -592,6 +596,8 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.openai.com/v1')
     await expect(dialog.getByLabel('接口类型')).toHaveValue('responses')
     await expect(dialog.getByLabel('密钥名称')).toHaveValue('OPENAI_API_KEY')
+    // The preset fills its first recommended model.
+    await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('gpt-6.1-sol')
 
     // 2. Click StepFun preset
     await presetsGroup.getByRole('button', { name: 'StepFun', exact: true }).click()
@@ -604,7 +610,7 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     // 3. Click Moonshot preset
     await presetsGroup.getByRole('button', { name: 'Moonshot', exact: true }).click()
     await expect(dialog.getByLabel('服务商代号')).toHaveValue('moonshot')
-    await expect(dialog.getByLabel('显示名称')).toHaveValue('Moonshot')
+    await expect(dialog.getByLabel('显示名称')).toHaveValue('Moonshot (Kimi)')
     await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.moonshot.cn/v1')
     await expect(dialog.getByLabel('接口类型')).toHaveValue('chat')
     await expect(dialog.getByLabel('密钥名称')).toHaveValue('MOONSHOT_API_KEY')
@@ -618,7 +624,8 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     await expect(dialog.getByLabel('密钥名称')).toHaveValue('DEEPSEEK_API_KEY')
     // Switching provider drops the previous provider's model (Moonshot's model must not stay on DeepSeek), QA F1.
     // A hint points to 获取模型列表 to pick the right one.
-    await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('')
+    // Moonshot's model is replaced by DeepSeek's first recommended model.
+    await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('deepseek-v4-pro')
     await expect(dialog.getByText('点「获取模型列表」从服务商读取可用模型')).toBeVisible()
     await expect(presetsGroup.locator('.provider-preset-chip.is-active')).toHaveText('DeepSeek')
 
@@ -716,9 +723,11 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     await expect(dialog.getByText('已获取 3 个模型')).toBeVisible()
     await expect(dialog.locator('#provider-models-datalist option')).toHaveCount(3)
 
-    await dialog.getByRole('group', { name: '服务商预设' }).getByRole('button', { name: 'StepFun', exact: true }).click()
+    const presetChips = dialog.getByRole('group', { name: '服务商预设' })
+    await presetChips.getByRole('button', { name: '更多服务商' }).click()
+    await presetChips.getByRole('button', { name: 'StepFun', exact: true }).click()
     await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.stepfun.com/v1')
-    await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('')
+    await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('step-5-preview')
     await expect(dialog.locator('#provider-models-datalist')).toHaveCount(0)
     await expect(dialog.getByText('已获取 3 个模型')).toHaveCount(0)
   })
@@ -732,6 +741,7 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     await expect(advanced).not.toHaveAttribute('open', '')
     await expect(dialog.getByLabel('服务商代号', { exact: true })).toBeHidden()
 
+    await presets.getByRole('button', { name: '更多服务商' }).click()
     await presets.getByRole('button', { name: 'StepFun', exact: true }).click()
     await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.stepfun.com/v1')
 
@@ -771,6 +781,32 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
       await expect(dialog.getByText('已获取 3 个模型')).toBeVisible()
       await p.evaluate(() => document.fonts.ready)
       await p.screenshot({ path: `${R4_SHOTS}/r4-fix-models-${size.width}.png`, fullPage: true, animations: 'disabled' })
+    }
+  })
+})
+
+test.describe('模型设置 presets (ReAct follow-up QA)', () => {
+  test('Anthropic preset fills the compatible endpoint and current models; a typed Anthropic URL offers the preset', async ({ page }) => {
+    await installApi(page)
+    for (const size of SIZES) {
+      const dialog = await openSettings(page, size)
+      const presets = dialog.getByRole('group', { name: '服务商预设' })
+      await presets.getByRole('button', { name: 'Anthropic', exact: true }).click()
+      await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.anthropic.com/v1')
+      await expect(dialog.getByLabel('接口类型')).toHaveValue('chat')
+      await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('claude-sonnet-5-5')
+      await expect(dialog.getByText('https://api.anthropic.com/v1/chat/completions')).toBeVisible()
+      await expect(dialog.getByText('gpt-4o')).toHaveCount(0)
+      await page.screenshot({ path: `${R4_SHOTS}/presets-anthropic-${size.width}.png`, fullPage: true, animations: 'disabled' })
+
+      await presets.getByRole('button', { name: '自定义', exact: true }).click()
+      await dialog.getByLabel('接口地址').fill('https://api.anthropic.com')
+      const use = dialog.getByRole('button', { name: /使用 .*Anthropic.* 预设/ })
+      await expect(use).toBeVisible()
+      await page.screenshot({ path: `${R4_SHOTS}/presets-custom-detect-${size.width}.png`, fullPage: true, animations: 'disabled' })
+      await use.click()
+      await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.anthropic.com/v1')
+      await page.keyboard.press('Escape')
     }
   })
 })

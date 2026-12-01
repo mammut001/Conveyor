@@ -1176,6 +1176,102 @@ def _mock_api_detect_worker(worker_def: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class _FakeModelsResponse:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, *args):
+        return self._payload
+
+
+def _fake_models_urlopen(responder, calls: list):
+    """urlopen stand-in: responder(url) -> (status, body bytes); non-200 raises HTTPError like urllib does."""
+    import io
+    import urllib.error
+
+    def fake(req, timeout=None):
+        calls.append(req)
+        status, payload = responder(req.full_url)
+        if status != 200:
+            raise urllib.error.HTTPError(req.full_url, status, "error", {}, io.BytesIO(payload))
+        return _FakeModelsResponse(payload)
+
+    return fake
+
+
+class ProviderModelsFetchTests(unittest.TestCase):
+    """fetch_provider_models_with_hint: Anthropic headers, id cleanup, the /v1 retry and the 404 message."""
+
+    def _fetch(self, responder, draft: dict):
+        calls: list = []
+        settings = SimpleNamespace(codex_memory_root=Path("/nonexistent-conveyor-provider-test"))
+        with patch("conveyor.core.provider_config.urllib.request.urlopen",
+                   side_effect=_fake_models_urlopen(responder, calls)):
+            result = provider_config.fetch_provider_models_with_hint(settings, draft=draft)
+        return result, calls
+
+    def test_anthropic_sends_native_headers_with_bearer(self) -> None:
+        draft = {"base_url": "https://api.anthropic.com/v1", "env_key": "ANTHROPIC_API_KEY", "api_key": "sk-ant-test-1234"}
+        (models, suggested), calls = self._fetch(
+            lambda url: (200, b'{"data": [{"id": "claude-sonnet-5-5"}]}'), draft)
+        self.assertEqual(models, [{"id": "claude-sonnet-5-5"}])
+        self.assertIsNone(suggested)
+        req = calls[0]
+        self.assertEqual(req.full_url, "https://api.anthropic.com/v1/models")
+        self.assertEqual(req.get_header("X-api-key"), "sk-ant-test-1234")
+        self.assertEqual(req.get_header("Anthropic-version"), "2023-06-01")
+        self.assertEqual(req.get_header("Authorization"), "Bearer sk-ant-test-1234")
+
+    def test_other_hosts_get_no_anthropic_headers(self) -> None:
+        draft = {"base_url": "https://api.example.com/v1", "env_key": "EX_API_KEY", "api_key": "sk-ex-test-1234"}
+        _result, calls = self._fetch(lambda url: (200, b'{"data": []}'), draft)
+        self.assertIsNone(calls[0].get_header("X-api-key"))
+        self.assertIsNone(calls[0].get_header("Anthropic-version"))
+
+    def test_models_prefix_is_stripped_and_duplicates_dropped(self) -> None:
+        draft = {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                 "env_key": "GEMINI_API_KEY", "api_key": "gem-test-key-1234"}
+        payload = (b'{"data": [{"id": "models/gemini-pro-latest"}, {"id": "models/gemini-pro-latest"},'
+                   b' {"id": "gemini-flash-latest"}]}')
+        (models, suggested), _calls = self._fetch(lambda url: (200, payload), draft)
+        self.assertEqual(models, [{"id": "gemini-pro-latest"}, {"id": "gemini-flash-latest"}])
+        self.assertIsNone(suggested)
+
+    def test_404_without_v1_retries_once_and_suggests_v1(self) -> None:
+        draft = {"base_url": "https://api.example.com/openai", "env_key": "EX_API_KEY", "api_key": "sk-ex-test-1234"}
+
+        def responder(url):
+            return (200, b'{"data": [{"id": "m1"}]}') if url == "https://api.example.com/openai/v1/models" \
+                else (404, b"not found")
+
+        (models, suggested), calls = self._fetch(responder, draft)
+        self.assertEqual(models, [{"id": "m1"}])
+        self.assertEqual(suggested, "https://api.example.com/openai/v1")
+        self.assertEqual([c.full_url for c in calls],
+                         ["https://api.example.com/openai/models", "https://api.example.com/openai/v1/models"])
+
+    def test_404_on_path_already_ending_in_v1_is_not_retried(self) -> None:
+        draft = {"base_url": "https://api.example.com/v1", "env_key": "EX_API_KEY", "api_key": "sk-ex-test-1234"}
+        with self.assertRaises(provider_config.ProviderModelsError) as ctx:
+            self._fetch(lambda url: (404, b"not found"), draft)
+        self.assertIn("https://api.example.com/v1/models", str(ctx.exception))
+
+    def test_404_message_names_the_url_and_never_the_key(self) -> None:
+        draft = {"base_url": "https://api.example.com/v2", "env_key": "EX_API_KEY", "api_key": "sk-typed-key-9999"}
+        with self.assertRaises(provider_config.ProviderModelsError) as ctx:
+            self._fetch(lambda url: (404, b"not found"), draft)
+        message = str(ctx.exception)
+        self.assertIn("HTTP 404", message)
+        self.assertIn("https://api.example.com/v2/models", message)
+        self.assertNotIn("sk-typed-key-9999", message)
+
+
 class WebConsoleApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1542,6 +1638,26 @@ class WebConsoleApiTests(unittest.TestCase):
                 provider_config.fetch_provider_models(settings, draft={
                     "base_url": "https://evil.example.org/v1", "env_key": "DS_API_KEY", "api_key": "typed-key-9999"})
                 self.assertEqual(calls, [("https://evil.example.org/v1/models", "Bearer typed-key-9999")])
+
+    def test_provider_models_404_returns_suggested_base_url(self) -> None:
+        import io
+        import urllib.error
+
+        calls: list[str] = []
+
+        def fake(req, timeout=None):
+            calls.append(req.full_url)
+            if req.full_url.endswith("/openai/v1/models"):
+                return _FakeModelsResponse(b'{"data": [{"id": "m1"}]}')
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"nope"))
+
+        with patch("conveyor.core.provider_config.urllib.request.urlopen", side_effect=fake):
+            status, body = self.request("POST", "/api/config/provider/models", {
+                "base_url": "https://api.example.com/openai", "env_key": "EX_API_KEY", "api_key": "typed-key-9999",
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(body["models"], [{"id": "m1"}])
+        self.assertEqual(body["suggested_base_url"], "https://api.example.com/openai/v1")
 
     def test_provider_models_api_key_required_is_400(self) -> None:
         with patch("conveyor.core.provider_config.urllib.request.urlopen", side_effect=AssertionError("no request")):

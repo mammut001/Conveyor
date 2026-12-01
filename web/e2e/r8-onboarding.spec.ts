@@ -419,11 +419,10 @@ test('N29: owner-facing copy stays plain Chinese on 设置 / 记忆 / 值守 / �
     'chat · fake-model', 'chat ·',
   ]
 
-  // 模型设置 (自定义): the raw names live behind 技术设置.
+  // 模型设置 (自定义): the interface type names its endpoint in plain words (owner request: 接口类型 labels).
   const dialog = await openProviderSettings(page)
-  await expect(dialog.getByText('Chat Completions')).toHaveCount(0)
-  await expect(dialog.getByText('Responses')).toHaveCount(0)
-  await expect(dialog.getByLabel('接口类型', { exact: true }).locator('option:checked')).toHaveText('通用聊天接口')
+  await expect(dialog.getByLabel('接口类型', { exact: true }).locator('option:checked')).toHaveText('Chat Completions（/chat/completions）')
+  await expect(dialog.getByLabel('接口类型', { exact: true }).locator('option[value="responses"]')).toHaveText('Responses（/responses，仅 OpenAI 官方）')
   await dialog.locator('.close-button').click()
   await expect(dialog).toHaveCount(0)
 
