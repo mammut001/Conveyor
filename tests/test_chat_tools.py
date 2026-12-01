@@ -412,6 +412,62 @@ class TestChatToolsLoop(unittest.IsolatedAsyncioTestCase):
                 # The 3rd call must be made without tools (tools=None)
                 self.assertIsNone(mock_complete.call_args_list[2][1]["tools"])
 
+    async def test_step_budget_exhausted_note_added_before_final_call(self) -> None:
+        from handlers.chat_tools import _STEP_BUDGET_EXHAUSTED_NOTE
+
+        repeated_tool = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "notes__search", "arguments": "{}"},
+            }],
+        }
+        final_answer = {
+            "role": "assistant",
+            "content": "Final answer after exhausting steps.\n[[CONFIDENCE: low]]",
+        }
+
+        settings_limit2 = _make_settings(Path(self.tmp.name), chat_tool_max_steps=2)
+        mock_complete = AsyncMock(side_effect=[repeated_tool, repeated_tool, final_answer])
+
+        with patch("handlers.chat_tools.complete_chat", mock_complete):
+            with patch("handlers.chat_tools.run_tool", new_callable=AsyncMock, return_value="empty"):
+                messages = [{"role": "user", "content": "keep searching"}]
+                await run_tool_loop(
+                    self.msg, self.port, settings_limit2, messages, self.cfg
+                )
+
+                self.assertIsNone(mock_complete.call_args_list[2][1]["tools"])
+                final_messages = mock_complete.call_args_list[2][0][1]
+                self.assertEqual(final_messages[-1]["role"], "system")
+                self.assertEqual(final_messages[-1]["content"], _STEP_BUDGET_EXHAUSTED_NOTE)
+                self.assertIn("工具调用次数已用完", final_messages[-1]["content"])
+
+    async def test_step_budget_note_not_added_when_model_answers_early(self) -> None:
+        from handlers.chat_tools import _STEP_BUDGET_EXHAUSTED_NOTE
+
+        final_answer = {
+            "role": "assistant",
+            "content": "Answered directly.\n[[CONFIDENCE: high]]",
+        }
+        mock_complete = AsyncMock(side_effect=[final_answer])
+
+        with patch("handlers.chat_tools.complete_chat", mock_complete):
+            with patch("handlers.chat_tools.run_tool", new_callable=AsyncMock, return_value="empty"):
+                messages = [{"role": "user", "content": "quick question"}]
+                result = await run_tool_loop(
+                    self.msg, self.port, self.settings, messages, self.cfg
+                )
+
+                self.assertEqual(result.text, "Answered directly.\n[[CONFIDENCE: high]]")
+                self.assertEqual(mock_complete.call_count, 1)
+                self.assertNotIn(
+                    _STEP_BUDGET_EXHAUSTED_NOTE,
+                    [m.get("content") for m in messages],
+                )
+
     async def test_invalid_json_args_and_unknown_tool(self) -> None:
         round1_msg = {
             "role": "assistant",
