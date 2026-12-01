@@ -30,6 +30,7 @@ from typing import Any, Awaitable, Callable
 
 from conveyor.core.config import Settings
 from conveyor.desktop.desktop_computer_planner import (
+    pop_thought,
     infer_target_app,
     goal_needs_browser,
     goal_needs_loaded_page,
@@ -530,6 +531,7 @@ async def run_computer_loop(
             else:
                 goto_execute = False
 
+            thought: str | None = None
             if goto_execute:
                 pass
             elif followup_observe or fallback_observe or progress.recover_next:
@@ -603,6 +605,9 @@ async def run_computer_loop(
                             blocked_reason=f"planner_error:{type(exc).__name__}",
                         )
                         break
+                # The planner's reasoning is kept for the trajectory only.
+                # It is removed here so no backend ever sees it.
+                thought = pop_thought(action)
                 target_app = infer_target_app(goal)
                 if (
                     target_app and not target_app_suppressed
@@ -805,6 +810,8 @@ async def run_computer_loop(
                         entry[field] = value
             if clicked_label:
                 entry["clicked_label"] = clicked_label
+            if thought:
+                entry["thought"] = thought
             append_trajectory(settings, task_id, entry)
             trajectory.append(entry)
             if isinstance(result, dict):
