@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 
 REVERSE_TOOL_MAP: dict[str, str] = {}
 
+# Appended once the tool step budget runs out, right before the final no-tools call.
+_STEP_BUDGET_EXHAUSTED_NOTE = (
+    "工具调用次数已用完，之后不能再调用任何工具。"
+    "请现在基于已经获取到的信息直接作答，并明确说明哪些内容无法确认。"
+)
+
 
 def tool_to_func_name(tool_name: str) -> str:
     """Map tool name to OpenAI function name matching ^[a-zA-Z0-9_-]{1,64}$."""
@@ -446,8 +452,8 @@ async def run_tool_loop(
     schemas = build_tool_schemas(settings, memory_allowed=memory_allowed,
                                  channel=msg.channel, chat_id=msg.chat_id,
                                  operator_id=msg.operator_id)
-    max_steps_val = getattr(settings, "chat_tool_max_steps", 3)
-    max_steps = 3 if max_steps_val is None else int(max_steps_val)
+    max_steps_val = getattr(settings, "chat_tool_max_steps", 6)
+    max_steps = 6 if max_steps_val is None else int(max_steps_val)
     max_steps = max(0, max_steps)
     tools_called: list[str] = []
     # Hermes-style memory nudge: on every N-th owner turn of the session, remind
@@ -682,7 +688,10 @@ async def run_tool_loop(
                     "content": "unknown tool",
                 })
 
-    # Step budget exhausted; make one last call without tools to get final answer
+    # Step budget exhausted; make one last call without tools to get final answer.
+    # Tell the model why tools vanished, but only when a tool round actually happened.
+    if max_steps > 0:
+        messages.append({"role": "system", "content": _STEP_BUDGET_EXHAUSTED_NOTE})
     final_msg = await model_reply(None)
     return ToolLoopResult(
         text=final_msg.get("content") or "",
