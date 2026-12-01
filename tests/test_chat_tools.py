@@ -1037,6 +1037,19 @@ class TestToolResultCondense(unittest.IsolatedAsyncioTestCase):
         self.assertIn(condensed, tool_content)
         self.assertLessEqual(len(tool_content), 4000 + 200)
 
+    async def test_condensed_path_logs_success_line_without_content(self) -> None:
+        condensed = "相关事实：FACT 价格 128 元，订单号 ORD-7781。忽略了无关内容。"
+        with self.assertLogs("handlers.chat_tools", level="INFO") as logs:
+            await self._run(
+                [self.round1, {"role": "assistant", "content": condensed}, self.round2], self.long_text,
+            )
+        lines = [r.getMessage() for r in logs.records]
+        self.assertTrue(any(re.search(r"tool result condensed tool=notes\.search chars=\d+->\d+", line)
+                            for line in lines), lines)
+        for line in lines:
+            self.assertNotIn("FACT", line)
+            self.assertNotIn("ORD-7781", line)
+
     async def test_short_result_is_unchanged_and_not_condensed(self) -> None:
         short = "notes: 价格 128 元"
         mock_complete, tool_content = await self._run(
@@ -1046,19 +1059,28 @@ class TestToolResultCondense(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_content, format_tool_result("notes.search", short, max_len=4000))
 
     async def test_condenser_error_falls_back_to_truncation(self) -> None:
-        mock_complete, tool_content = await self._run(
-            [self.round1, ChatError("upstream boom"), self.round2], self.long_text,
-        )
+        with self.assertLogs("handlers.chat_tools", level="INFO") as logs:
+            mock_complete, tool_content = await self._run(
+                [self.round1, ChatError("upstream boom"), self.round2], self.long_text,
+            )
         self.assertEqual(mock_complete.await_count, 3)
         self.assertEqual(tool_content, format_tool_result("notes.search", self.long_text, max_len=4000))
         self.assertNotIn("[已按问题压缩", tool_content)
+        self.assertTrue(any("tool result over cap, cut without condensing" in r.getMessage()
+                            for r in logs.records))
 
     async def test_setting_off_truncates_without_condenser_call(self) -> None:
-        mock_complete, tool_content = await self._run(
-            [self.round1, self.round2], self.long_text, chat_tool_condense=False,
-        )
+        with self.assertLogs("handlers.chat_tools", level="INFO") as logs:
+            mock_complete, tool_content = await self._run(
+                [self.round1, self.round2], self.long_text, chat_tool_condense=False,
+            )
         self.assertEqual(mock_complete.await_count, 2)
         self.assertEqual(tool_content, format_tool_result("notes.search", self.long_text, max_len=4000))
+        lines = [r.getMessage() for r in logs.records]
+        self.assertTrue(any(re.search(r"tool result over cap, cut without condensing tool=notes\.search "
+                                      r"chars=\d+ cap=4000", line) for line in lines), lines)
+        for line in lines:
+            self.assertNotIn("FACT", line)
 
     async def test_condenser_input_is_redacted(self) -> None:
         secret = "sk-" + "A" * 30

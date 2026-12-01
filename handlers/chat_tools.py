@@ -131,7 +131,8 @@ async def _condense_tool_result(config: ChatConfig, question: str, tool_name: st
     Returns None (caller falls back to truncation) on any failure or empty output.
     `text` is redacted here, so the raw tool result never leaves this function.
     """
-    redacted = redact_text(str(text or ""))[:CONDENSE_INPUT_CHARS]
+    redacted_full = redact_text(str(text or ""))
+    redacted = redacted_full[:CONDENSE_INPUT_CHARS]
     redacted = re.sub(r"<\s*/\s*tool-output", "&lt;/tool-output", redacted, flags=re.IGNORECASE)
     question = question[:2000]
     messages = [
@@ -158,7 +159,9 @@ async def _condense_tool_result(config: ChatConfig, question: str, tool_name: st
     if not content:
         logger.info("tool result condense returned nothing tool=%s", tool_name)
         return None
-    return content[:max_chars]
+    result = content[:max_chars]
+    logger.info("tool result condensed tool=%s chars=%d->%d", tool_name, len(redacted_full), len(result))
+    return result
 
 
 # Read-only tools that reach arbitrary network targets. Tool output is fed back
@@ -763,16 +766,20 @@ async def run_tool_loop(
                 max_output = int(getattr(settings, "subagents_max_output_chars", 2500))
                 # Tool result cap: bounded at 16000 chars for agents.parallel specifically, else 4000
                 tool_cap = min(16000, max_tasks * max_output) if real_tool_name == "agents.parallel" else 4000
-                if getattr(settings, "chat_tool_condense", True):
-                    redacted_res = redact_text(str(raw_res or ""))
-                    if len(redacted_res) > tool_cap:
-                        marker = f"[已按问题压缩：原文 {len(redacted_res)} 字]\n"
-                        room = tool_cap - len(marker)
-                        if room >= CONDENSE_MIN_OUTPUT_CHARS:
-                            condensed = await condense_reply(
-                                real_tool_name, redacted_res, min(room, CONDENSE_MAX_OUTPUT_CHARS))
-                            if condensed:
-                                raw_res = marker + condensed
+                condense_on = getattr(settings, "chat_tool_condense", True)
+                redacted_res = redact_text(str(raw_res or ""))
+                if len(redacted_res) > tool_cap:
+                    marker = f"[已按问题压缩：原文 {len(redacted_res)} 字]\n"
+                    room = tool_cap - len(marker)
+                    condensed = None
+                    if condense_on and room >= CONDENSE_MIN_OUTPUT_CHARS:
+                        condensed = await condense_reply(
+                            real_tool_name, redacted_res, min(room, CONDENSE_MAX_OUTPUT_CHARS))
+                    if condensed:
+                        raw_res = marker + condensed
+                    else:
+                        logger.info("tool result over cap, cut without condensing tool=%s chars=%d cap=%d",
+                                    real_tool_name, len(redacted_res), tool_cap)
                 wrapped = format_tool_result(real_tool_name, raw_res, max_len=tool_cap)
                 messages.append({
                     "role": "tool",
