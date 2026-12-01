@@ -39,6 +39,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from conveyor.core.redaction import redact_text
+
 from conveyor.core.config import Settings
 from conveyor.desktop.desktop_computer_requests import _HARD_BLOCKED_KEYWORDS, _LOGIN_PASSWORD_KEYWORDS
 from conveyor.desktop.desktop_screenshot import resolve_screenshot_dir
@@ -56,6 +58,47 @@ _BROWSER_NAV_RULE = (
 
 
 _ALLOWED = ("observe", "click", "type", "hotkey", "scroll", "wait", "done", "stop")
+
+# Optional model-written reasoning on each action (ReAct-style "thought").
+# It never reaches the computer backend; it is only kept for the trajectory
+# and shown back to the planner in a short form.
+_THOUGHT_MAX = 120
+_THOUGHT_SUMMARY_MAX = 60
+_THOUGHT_RULE = (
+    "每个动作都带一个可选字段 thought：一句简短中文，说明你看到了什么、为什么做这一步"
+    "（不超过 120 字）。thought 不会被执行。不要在 thought 里复述要输入的文字、密码或令牌。\n"
+)
+
+
+def clean_thought(value: object) -> str | None:
+    """A short, single-line thought string, or None when absent or unusable."""
+    if not isinstance(value, str):
+        return None
+    # Model-written text is stored in the trajectory, so redact it like any
+    # other free text before it is kept.
+    text = " ".join(redact_text(value).split())
+    if not text:
+        return None
+    return text[:_THOUGHT_MAX]
+
+
+def pop_thought(action: object) -> str | None:
+    """Remove ``thought`` from a planner action and return the cleaned text.
+
+    The key is always removed so the action that is executed never carries
+    it. For ``type`` actions the thought is dropped when it repeats the typed
+    text, so typed input cannot leak through the model's reasoning.
+    """
+    if not isinstance(action, dict) or "thought" not in action:
+        return None
+    thought = clean_thought(action.pop("thought", None))
+    if thought is None:
+        return None
+    if action.get("action") == "type":
+        typed = action.get("text")
+        if isinstance(typed, str) and typed.strip() and typed.strip() in thought:
+            return None
+    return thought
 
 # Preferred Clear button labels on macOS Calculator (short, safe).
 _CLEAR_LABELS = ("all clear", "clear", "ac", "c")
@@ -599,6 +642,9 @@ def _trajectory_summary(trajectory: list[dict]) -> str:
         effect = entry.get("effect")
         if effect == "no_visible_change":
             extra += " visual_state=unchanged"
+        thought = clean_thought(entry.get("thought"))
+        if thought:
+            extra += f" thought={thought[:_THOUGHT_SUMMARY_MAX]}"
         err = entry.get("error")
         if isinstance(err, str) and err.strip():
             extra += f" error={err.strip()[:64]}"
@@ -644,14 +690,14 @@ _SCREEN_CLICK_RULE = (
     "- 桌面上只有浏览器，不要尝试打开别的应用。\n"
 )
 _SCREEN_EXAMPLES = (
-    '{"action":"observe"}\n'
-    '{"action":"click","x":640,"y":360}\n'
-    '{"action":"type","text":"要输入的文字"}\n'
-    '{"action":"hotkey","keys":["ctrl","l"]}\n'
-    '{"action":"scroll","dx":0,"dy":500}\n'
-    '{"action":"wait","seconds":1}\n'
-    '{"action":"done","summary":"完成说明"}\n'
-    '{"action":"stop","reason":"无法继续的原因"}\n\n'
+    '{"thought":"需要先看清当前页面","action":"observe"}\n'
+    '{"thought":"点击输入框获得焦点","action":"click","x":640,"y":360}\n'
+    '{"thought":"地址栏已聚焦，输入网址","action":"type","text":"要输入的文字"}\n'
+    '{"thought":"地址栏未聚焦，先按 Ctrl+L","action":"hotkey","keys":["ctrl","l"]}\n'
+    '{"thought":"结果在下方，向下滚动","action":"scroll","dx":0,"dy":500}\n'
+    '{"thought":"等待页面加载","action":"wait","seconds":1}\n'
+    '{"thought":"结果已在截图中确认","action":"done","summary":"完成说明"}\n'
+    '{"thought":"无可用入口，无法继续","action":"stop","reason":"无法继续的原因"}\n\n'
 )
 
 
@@ -754,6 +800,7 @@ class CodexPlanner(Planner):
                 f"{allowed}\n\n"
                 f"{_SCREEN_CLICK_RULE}"
                 f"{_BROWSER_NAV_RULE}"
+                f"{_THOUGHT_RULE}"
                 "- 上一次动作失败时不要输出 done。\n"
                 f"{digit_rule}\n"
                 "动作示例：\n"
@@ -771,6 +818,7 @@ class CodexPlanner(Planner):
             "点击策略：\n"
             f"{_CLICK_RULE}"
             f"{_BROWSER_NAV_RULE}"
+            f"{_THOUGHT_RULE}"
             "- 若观察里有 elements / element_hints / action_hints，先据此选择目标。\n"
             "- 如果目标明确提到某个 App，observe 时加入 target_app（使用 App 的正式名称）；"
             "不要凭空猜测未提到的 App。\n"
@@ -781,15 +829,15 @@ class CodexPlanner(Planner):
             "不要往终端里打命令来打开应用。\n"
             f"{digit_rule}\n"
             "动作示例：\n"
-            '{"action":"observe"}\n'
-            '{"action":"click","pid":123,"window_id":0,"element_index":5}\n'
-            '{"action":"click","x":123,"y":456}\n'
-            '{"action":"type","text":"要输入的文字","pid":123,"window_id":0}\n'
-            '{"action":"hotkey","keys":["cmd","l"]}\n'
-            '{"action":"scroll","dx":0,"dy":-500}\n'
-            '{"action":"wait","seconds":1}\n'
-            '{"action":"done","summary":"完成说明"}\n'
-            '{"action":"stop","reason":"无法继续的原因"}\n\n'
+            '{"thought":"需要先看清当前窗口","action":"observe"}\n'
+            '{"thought":"按钮在目标窗口里，点击它","action":"click","pid":123,"window_id":0,"element_index":5}\n'
+            '{"thought":"按钮不在列表里，点截图坐标","action":"click","x":123,"y":456}\n'
+            '{"thought":"输入框已聚焦，输入文字","action":"type","text":"要输入的文字","pid":123,"window_id":0}\n'
+            '{"thought":"焦点不在地址栏，先聚焦","action":"hotkey","keys":["cmd","l"]}\n'
+            '{"thought":"结果在下方，向上滚动","action":"scroll","dx":0,"dy":-500}\n'
+            '{"thought":"等待页面加载","action":"wait","seconds":1}\n'
+            '{"thought":"结果已确认","action":"done","summary":"完成说明"}\n'
+            '{"thought":"无法继续","action":"stop","reason":"无法继续的原因"}\n\n'
             f"当前观察: {_obs_summary(observation)}\n"
             f"已完成步骤 ({steps_used}/{max_steps}):\n{_trajectory_summary(trajectory)}\n\n"
             "输出下一个动作（若目标已完成则输出 done）："
@@ -809,6 +857,7 @@ class CodexPlanner(Planner):
             "按当前要求继续操作这台桌面。只输出一个 JSON 对象，不要解释。\n"
             f"{_SCREEN_CLICK_RULE if self.screen_coordinates else _CLICK_RULE}"
             f"{_BROWSER_NAV_RULE}"
+            f"{_THOUGHT_RULE}"
             f"目标：{goal}\n"
             f"当前观察: {_obs_summary(observation)}\n"
             f"已完成步骤 ({steps_used}/{max_steps}):\n{_trajectory_summary(trajectory)}\n"
@@ -994,4 +1043,8 @@ class CodexPlanner(Planner):
             return {"action": "stop", "reason": "invalid_json_in_planner_output"}
         if not isinstance(obj, dict) or "action" not in obj:
             return {"action": "stop", "reason": "planner_action_missing"}
+        # thought is optional: keep a cleaned, length-capped string or drop it.
+        thought = clean_thought(obj.pop("thought", None))
+        if thought is not None:
+            obj["thought"] = thought
         return obj
