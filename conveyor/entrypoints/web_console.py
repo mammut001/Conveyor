@@ -1775,11 +1775,14 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 status, payload = execute_action(self.server, settings, action_id)
                 self._json(status, payload)
             elif parsed.path == "/api/config/provider/models":
-                from conveyor.core.provider_config import fetch_provider_models, ProviderModelsError, ApiKeyRequiredError
+                from conveyor.core.provider_config import fetch_provider_models_with_hint, ProviderModelsError, ApiKeyRequiredError
                 draft = body if isinstance(body, dict) else {}
                 try:
-                    models = fetch_provider_models(self.server.control.settings, draft=draft)
-                    self._json(HTTPStatus.OK, {"models": models})
+                    models, suggested_base_url = fetch_provider_models_with_hint(self.server.control.settings, draft=draft)
+                    payload: dict[str, Any] = {"models": models}
+                    if suggested_base_url:
+                        payload["suggested_base_url"] = suggested_base_url
+                    self._json(HTTPStatus.OK, payload)
                 except ApiKeyRequiredError as exc:
                     self._json(HTTPStatus.BAD_REQUEST, {"code": "api_key_required", "error": str(exc)})
                 except ProviderModelsError as exc:
