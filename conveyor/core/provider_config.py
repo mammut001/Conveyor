@@ -256,7 +256,9 @@ def _update_env(path: Path, key: str, value: str) -> None:
 def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, Any]:
     values = _validate(payload)
     existing_key = os.getenv(values["env_key"]) or _read_env_value(env_path(), values["env_key"])
-    if not values["api_key"] and not existing_key:
+    # A local service (e.g. Ollama on this machine) usually needs no key at all.
+    is_local = urlparse(values["base_url"]).hostname in ("localhost", "127.0.0.1", "::1")
+    if not values["api_key"] and not existing_key and not is_local:
         raise ValueError("api_key is required because no key is currently configured")
     path = config_path(settings)
     existing = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""

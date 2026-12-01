@@ -798,6 +798,15 @@ test.describe('模型设置 presets (ReAct follow-up QA)', () => {
       await expect(dialog.getByText('https://api.anthropic.com/v1/chat/completions')).toBeVisible()
       await expect(dialog.getByText('gpt-4o')).toHaveCount(0)
       await page.screenshot({ path: `${R4_SHOTS}/presets-anthropic-${size.width}.png`, fullPage: true, animations: 'disabled' })
+      // The saved provider's key belongs to another key name: never offer it as 已配置 for Anthropic.
+      const key = dialog.getByLabel('API 密钥')
+      await expect(key).not.toHaveAttribute('placeholder', /已配置/)
+      await expect(key).toHaveAttribute('placeholder', /Anthropic/)
+      let saves = 0
+      page.on('request', r => { if (r.method() === 'POST' && /\/api\/config\/provider$/.test(r.url())) saves += 1 })
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await expect(dialog.getByText(/换了服务商，需要填写它的 API 密钥（ANTHROPIC_API_KEY）/)).toBeVisible()
+      expect(saves).toBe(0)
 
       await presets.getByRole('button', { name: '自定义', exact: true }).click()
       await dialog.getByLabel('接口地址').fill('https://api.anthropic.com')
