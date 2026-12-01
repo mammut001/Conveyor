@@ -2506,6 +2506,10 @@ const PROVIDER_HINTS: Partial<Record<ProviderField, string>> = {
   env_key: '密钥在服务器上的存放名称，选了预设会自动填好，一般不用改',
 }
 
+function isLocalBaseUrl(url: string): boolean {
+  try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url.trim()).hostname) } catch { return false }
+}
+
 function providerDraft(config: ProviderConfig | null): ProviderDraft {
   return {
     provider_id: config?.provider_id || '', provider_name: config?.provider_name || '', base_url: config?.base_url || '',
@@ -2594,7 +2598,7 @@ function describeProviderError(message: string): { field?: ProviderField; text: 
     [/^wire_api/i, 'wire_api', '请重新选择接口类型'],
     [/reasoning effort/i, 'reasoning_effort', '不支持这个推理强度'],
     [/environment key name/i, 'env_key', '只能用大写字母、数字和下划线，并以字母开头'],
-    [/^api_key is required/i, 'api_key', '这个密钥名称下还没有密钥，请填写 API 密钥'],
+    [/api_key is required/i, 'api_key', '需要填写 API 密钥：服务器上还没有这个密钥。'],
     [/^api_key must be/i, 'api_key', '密钥长度应为 8–4096 个字符，且不能换行'],
   ]
   const rule = rules.find(([pattern]) => pattern.test(message))
@@ -2694,6 +2698,10 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
   }, [config])
   const baseline = providerDraft(config)
   const dirty = Boolean(config) && PROVIDER_FIELDS.some(field => draft[field] !== baseline[field])
+
+  // The saved key belongs to the saved key name. After picking a different provider, the saved key hint no longer applies.
+  const sameKeyName = draft.env_key.trim().toUpperCase() === (config?.env_key || '').trim().toUpperCase()
+  const keyMissingForNewService = !sameKeyName && !draft.api_key.trim() && !isLocalBaseUrl(draft.base_url)
 
   const activePreset =
     selectedPreset === 'custom'
@@ -2898,6 +2906,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
     if (saving || !config) return
     const filled = withDerivedIdentity(draft)
     const errors = validateProvider(filled, config.api_key_configured, presetKeyOptional(filled.provider_id))
+    if (keyMissingForNewService) errors.api_key = `换了服务商，需要填写它的 API 密钥（${draft.env_key.trim().toUpperCase()}）`
     setFieldErrors(errors); setError(null); setSaved(false)
     if (filled.provider_id !== draft.provider_id || filled.env_key !== draft.env_key) {
       setDraft(previous => ({ ...previous, provider_id: filled.provider_id, env_key: filled.env_key }))
@@ -2944,7 +2953,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
   // QA N27: a field's red state follows its current value, not only the stored message, so a
   // field the owner has just filled can never keep a red border (a filled form looks valid).
   const stillInvalid = (name: ProviderField) =>
-    Boolean(fieldErrors[name]) && Boolean(validateProvider(draft, Boolean(config?.api_key_configured), keyOptionalNow)[name])
+    Boolean(fieldErrors[name]) && (Boolean(validateProvider(draft, Boolean(config?.api_key_configured), keyOptionalNow)[name]) || (name === 'api_key' && keyMissingForNewService))
   const control = (name: ProviderField) => ({
     id: `provider-${name}`,
     ref: (element: HTMLInputElement | HTMLSelectElement | null) => { controls.current[name] = element },
@@ -3076,7 +3085,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
             {field('wire_api', '接口类型', <select {...control('wire_api')} onChange={event => update('wire_api', event.target.value)}><option value="chat">Chat Completions（/chat/completions）</option><option value="responses">Responses（/responses，仅 OpenAI 官方）</option></select>)}
             {field('api_key', 'API 密钥', (
               <>
-                <input {...control('api_key')} {...text} type="password" placeholder={config.api_key_configured ? `已配置 ${config.api_key_hint}，留空则保持不变` : '粘贴 API 密钥'} onChange={event => update('api_key', event.target.value)} />
+                <input {...control('api_key')} {...text} type="password" placeholder={sameKeyName && config.api_key_configured ? `已配置 ${config.api_key_hint}，留空则保持不变` : isLocalBaseUrl(draft.base_url) ? '本机服务可不填密钥' : `粘贴 ${draft.provider_name.trim() || '这个服务商'} 的 API 密钥`} onChange={event => update('api_key', event.target.value)} />
                 {activePresetInfo?.keyUrl && (
                   <a className="provider-key-link" href={activePresetInfo.keyUrl} target="_blank" rel="noreferrer">去 {activePresetInfo.provider_name} 获取密钥</a>
                 )}
