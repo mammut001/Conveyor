@@ -784,3 +784,29 @@ test.describe('Round 3 UI (e2e/r3-login.spec.ts)', () => {
     }
   })
 })
+
+test.describe('模型设置 presets (ReAct follow-up QA)', () => {
+  test('Anthropic preset fills the compatible endpoint and current models; a typed Anthropic URL offers the preset', async ({ page }) => {
+    await installApi(page)
+    for (const size of SIZES) {
+      const dialog = await openSettings(page, size)
+      const presets = dialog.getByRole('group', { name: '服务商预设' })
+      await presets.getByRole('button', { name: 'Anthropic', exact: true }).click()
+      await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.anthropic.com/v1')
+      await expect(dialog.getByLabel('接口类型')).toHaveValue('chat')
+      await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('claude-sonnet-5-5')
+      await expect(dialog.getByText('https://api.anthropic.com/v1/chat/completions')).toBeVisible()
+      await expect(dialog.getByText('gpt-4o')).toHaveCount(0)
+      await page.screenshot({ path: `${R4_SHOTS}/presets-anthropic-${size.width}.png`, fullPage: true, animations: 'disabled' })
+
+      await presets.getByRole('button', { name: '自定义', exact: true }).click()
+      await dialog.getByLabel('接口地址').fill('https://api.anthropic.com')
+      const use = dialog.getByRole('button', { name: /使用 .*Anthropic.* 预设/ })
+      await expect(use).toBeVisible()
+      await page.screenshot({ path: `${R4_SHOTS}/presets-custom-detect-${size.width}.png`, fullPage: true, animations: 'disabled' })
+      await use.click()
+      await expect(dialog.getByLabel('接口地址')).toHaveValue('https://api.anthropic.com/v1')
+      await page.keyboard.press('Escape')
+    }
+  })
+})
