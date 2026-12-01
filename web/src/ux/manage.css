@@ -575,6 +575,74 @@
   font-weight: 600;
 }
 
+/* Live request address under 接口地址 */
+.primary-interface .provider-settings .provider-endpoint-preview {
+  margin: 0;
+  color: #475467;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Custom address that matches a known provider's host */
+.primary-interface .provider-settings .provider-preset-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid #f0c9bc;
+  border-radius: 8px;
+  background: #fff7f3;
+  color: #7a2e18;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .provider-settings .provider-preset-note p { margin: 0; flex: 1 1 240px; }
+.primary-interface .provider-settings .provider-preset-note-button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid #b45539;
+  border-radius: 999px;
+  background: #fff;
+  color: #b45539;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Link to the provider's key page, under the 密钥 input */
+.primary-interface .provider-settings .provider-key-link {
+  justify-self: start;
+  color: #b45539;
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+/* Recommended model chips under the 模型 input */
+.primary-interface .provider-settings .provider-model-recommended {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #475467;
+  font-size: 13px;
+}
+.primary-interface .provider-settings .provider-model-chip {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 999px;
+  background: #f9fafb;
+  color: #374151;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  cursor: pointer;
+}
+.primary-interface .provider-settings .provider-model-chip:hover { background: #f2f4f7; border-color: #98a2b3; }
+.primary-interface .provider-settings .provider-model-chip.is-active { background: #fdece6; border-color: #b45539; color: #7a2e18; }
+
 /* Provider model input and fetch button */
 .primary-interface .provider-settings .provider-model-wrapper {
   display: flex;

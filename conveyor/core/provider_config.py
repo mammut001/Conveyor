@@ -374,12 +374,47 @@ def _normalize_base_url(url: str) -> str:
     return f"{parsed.scheme.lower()}://{host}:{port}{parsed.path.rstrip('/')}"
 
 
+class _ModelsNotFound(ProviderModelsError):
+    """The provider answered HTTP 404 for the models path."""
+
+
 def fetch_provider_models(settings: Any, draft: dict[str, Any] | None = None) -> list[dict[str, str]]:
-    """List models of a provider.
+    """List models of a provider (see fetch_provider_models_with_hint)."""
+    models, _suggested = fetch_provider_models_with_hint(settings, draft)
+    return models
+
+
+def _request_models_json(models_url: str, headers: dict[str, str]) -> Any:
+    req = urllib.request.Request(models_url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read(2 * 1024 * 1024)
+            return json.loads(raw.decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise ProviderModelsError(f"服务商拒绝了这个密钥（HTTP {exc.code}），请检查 API 密钥") from exc
+        if exc.code == 404:
+            # The URL is shown so the owner can see which address was tried; the key never is.
+            raise _ModelsNotFound(f"供应商服务返回 HTTP 404（请求 {models_url}），请检查服务地址") from exc
+        raise ProviderModelsError(f"供应商服务返回 HTTP {exc.code}（请求 {models_url}），请检查服务地址") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise ProviderModelsError("请求超时或网络连接失败") from exc
+    except Exception as exc:
+        raise ProviderModelsError("解析模型列表失败") from exc
+
+
+def fetch_provider_models_with_hint(
+    settings: Any, draft: dict[str, Any] | None = None
+) -> tuple[list[dict[str, str]], str | None]:
+    """List models of a provider and, when the address was missing its /v1, the corrected address.
 
     Without `draft` the saved provider is used (GET). With `draft` the form
     values are used: base_url and env_key from the draft, api_key from the
     draft or, when blank, the key already stored for that env_key.
+
+    Returns (models, suggested_base_url). suggested_base_url is set only when
+    the models answered 404 at base_url but 200 at base_url + "/v1"; the caller
+    should then tell the owner to save that address.
     """
     if draft is not None:
         base_url = str(draft.get("base_url") or "").strip().rstrip("/")
@@ -439,20 +474,25 @@ def fetch_provider_models(settings: Any, draft: dict[str, Any] | None = None) ->
     }
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
+    if parsed.hostname == "api.anthropic.com":
+        # Anthropic's native header names; its OpenAI-compatible endpoint also accepts the Bearer token above.
+        if secret:
+            headers["x-api-key"] = secret
+        headers["anthropic-version"] = "2023-06-01"
 
-    req = urllib.request.Request(models_url, headers=headers, method="GET")
+    suggested: str | None = None
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = resp.read(2 * 1024 * 1024)
-            data = json.loads(raw.decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            raise ProviderModelsError(f"服务商拒绝了这个密钥（HTTP {exc.code}），请检查 API 密钥") from exc
-        raise ProviderModelsError(f"供应商服务返回 HTTP {exc.code}，请检查服务地址") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ProviderModelsError("请求超时或网络连接失败") from exc
-    except Exception as exc:
-        raise ProviderModelsError("解析模型列表失败") from exc
+        data = _request_models_json(models_url, headers)
+    except _ModelsNotFound as first:
+        # Most often the owner typed the address without the trailing /v1. Try that once.
+        if parsed.path.rstrip("/").endswith("/v1"):
+            raise
+        retry_base = f"{base_url}/v1"
+        try:
+            data = _request_models_json(f"{retry_base}/models", headers)
+        except ProviderModelsError:
+            raise first
+        suggested = retry_base
 
     models_list: list[dict[str, str]] = []
     seen = set()
@@ -471,10 +511,13 @@ def fetch_provider_models(settings: Any, draft: dict[str, Any] | None = None) ->
                 mid = str(item["id"]).strip()
             elif isinstance(item, str):
                 mid = item.strip()
+            # Gemini's OpenAI-compatible list names models as "models/<id>"; the id is what requests use.
+            if mid and mid.startswith("models/"):
+                mid = mid[len("models/"):].strip()
             if mid and mid not in seen:
                 seen.add(mid)
                 models_list.append({"id": mid})
 
-    return models_list
+    return models_list, suggested
 
 
