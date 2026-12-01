@@ -2906,7 +2906,10 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
     if (saving || !config) return
     const filled = withDerivedIdentity(draft)
     const errors = validateProvider(filled, config.api_key_configured, presetKeyOptional(filled.provider_id))
-    if (keyMissingForNewService) errors.api_key = `换了服务商，需要填写它的 API 密钥（${draft.env_key.trim().toUpperCase()}）`
+    const filledKeyName = filled.env_key.trim().toUpperCase()
+    if (filledKeyName !== (config.env_key || '').trim().toUpperCase() && !filled.api_key.trim() && !isLocalBaseUrl(filled.base_url)) {
+      errors.api_key = `换了服务商，需要填写它的 API 密钥（${filledKeyName}）`
+    }
     setFieldErrors(errors); setError(null); setSaved(false)
     if (filled.provider_id !== draft.provider_id || filled.env_key !== draft.env_key) {
       setDraft(previous => ({ ...previous, provider_id: filled.provider_id, env_key: filled.env_key }))
