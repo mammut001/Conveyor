@@ -554,6 +554,11 @@ class ReasoningThoughtTest(unittest.IsolatedAsyncioTestCase):
         spaced = CodexPlanner._parse_action('{"thought":"  点击\\n  搜索按钮  ","action":"observe"}')
         self.assertEqual(spaced["thought"], "点击 搜索按钮")
 
+    def test_thought_is_redacted(self) -> None:
+        token = "ghp_" + "a" * 36
+        action = CodexPlanner._parse_action('{"thought":"用 ' + token + ' 登录","action":"observe"}')
+        self.assertNotIn(token, action["thought"])
+
     def test_action_without_thought_still_parses(self) -> None:
         action = CodexPlanner._parse_action('{"action":"wait","seconds":1}')
         self.assertEqual(action, {"action": "wait", "seconds": 1})

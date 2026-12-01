@@ -39,6 +39,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from conveyor.core.redaction import redact_text
+
 from conveyor.core.config import Settings
 from conveyor.desktop.desktop_computer_requests import _HARD_BLOCKED_KEYWORDS, _LOGIN_PASSWORD_KEYWORDS
 from conveyor.desktop.desktop_screenshot import resolve_screenshot_dir
@@ -72,7 +74,9 @@ def clean_thought(value: object) -> str | None:
     """A short, single-line thought string, or None when absent or unusable."""
     if not isinstance(value, str):
         return None
-    text = " ".join(value.split())
+    # Model-written text is stored in the trajectory, so redact it like any
+    # other free text before it is kept.
+    text = " ".join(redact_text(value).split())
     if not text:
         return None
     return text[:_THOUGHT_MAX]
