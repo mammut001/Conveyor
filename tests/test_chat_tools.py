@@ -1013,6 +1013,14 @@ class TestToolResultCondense(unittest.IsolatedAsyncioTestCase):
         tool_content = next(m["content"] for m in result.messages if m.get("role") == "tool")
         return mock_complete, tool_content
 
+    async def test_condense_skipped_when_answer_time_would_run_short(self) -> None:
+        # A 20 s turn budget leaves no room after the answer reserve: cut, don't condense.
+        self.cfg = ChatConfig(base_url="http://fake", api_key="fake-secret", model="m", timeout=20)
+        mock_complete, tool_content = await self._run([self.round1, self.round2], self.long_text)
+        self.assertEqual(mock_complete.await_count, 2)
+        self.assertNotIn("已按问题压缩", tool_content)
+        self.assertIn("x" * 100, tool_content)
+
     async def test_long_result_is_condensed_by_one_toolless_call(self) -> None:
         condensed = "相关事实：FACT 价格 128 元，订单号 ORD-7781。忽略了无关内容。"
         mock_complete, tool_content = await self._run(

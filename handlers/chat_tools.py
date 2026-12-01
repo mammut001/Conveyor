@@ -89,8 +89,14 @@ def format_tool_result(tool_name: str, raw_res: Any, max_len: int = 4000) -> str
 # Condensing replaces the blind cut of an over-long tool result with one extra,
 # question-aware model call. Budget and fallback rules live in run_tool_loop.
 CONDENSE_INPUT_CHARS = 60000
-CONDENSE_TIMEOUT_CAP = 20.0
+CONDENSE_TIMEOUT_CAP = 15.0
+# The whole turn shares one model wait budget (60 s by default). Condensing must
+# never eat the time the final answer needs, or the turn would fail outright,
+# which is worse than a blind cut.
+CONDENSE_ANSWER_RESERVE = 25.0
 CONDENSE_MIN_OUTPUT_CHARS = 200
+# chat_max_tokens defaults to 1500; ask for no more characters than that fits.
+CONDENSE_MAX_OUTPUT_CHARS = 1500
 CONDENSE_SYSTEM_PROMPT = (
     "你是工具输出压缩器。用户会给出一个问题，以及一段工具输出（放在 <tool-output> 标签内）。"
     "只从工具输出中提取与该问题相关的事实。数字、人名、日期、网址和代码标识符必须原样保留，不要编造。"
@@ -563,9 +569,9 @@ async def run_tool_loop(
 
     async def condense_reply(tool_name: str, text: str, max_chars: int) -> str | None:
         nonlocal model_remaining
-        if model_remaining <= 0:
+        budget = min(model_remaining - CONDENSE_ANSWER_RESERVE, CONDENSE_TIMEOUT_CAP)
+        if budget < 5:
             return None
-        budget = min(model_remaining, CONDENSE_TIMEOUT_CAP)
         started = asyncio.get_running_loop().time()
         try:
             return await _condense_tool_result(
@@ -763,7 +769,8 @@ async def run_tool_loop(
                         marker = f"[已按问题压缩：原文 {len(redacted_res)} 字]\n"
                         room = tool_cap - len(marker)
                         if room >= CONDENSE_MIN_OUTPUT_CHARS:
-                            condensed = await condense_reply(real_tool_name, redacted_res, room)
+                            condensed = await condense_reply(
+                                real_tool_name, redacted_res, min(room, CONDENSE_MAX_OUTPUT_CHARS))
                             if condensed:
                                 raw_res = marker + condensed
                 wrapped = format_tool_result(real_tool_name, raw_res, max_len=tool_cap)
