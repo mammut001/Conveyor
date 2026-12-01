@@ -141,6 +141,9 @@ class Settings:
     chat_reasoning_effort: str | None = None  # none|minimal|low|medium|high
     chat_tools_enabled: bool = False
     chat_tool_max_steps: int = 6
+    # Condense (one extra model call, question-aware) instead of cutting tool output
+    # that exceeds the per-result cap. Falls back to plain truncation on any failure.
+    chat_tool_condense: bool = True
     chat_tools_network_allow: tuple[str, ...] = ()
     # File Search / Knowledge Base (P4.2). Natural-language-first file search.
     file_search_enabled: bool = True
@@ -628,6 +631,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "chat_reasoning_effort": _reasoning_effort_env(),
         "chat_tools_enabled": os.getenv("CONVEYOR_CHAT_TOOLS", "false").strip().lower() in ("true", "1", "yes", "on"),
         "chat_tool_max_steps": _int_env("CONVEYOR_CHAT_TOOL_MAX_STEPS", 6),
+        "chat_tool_condense": os.getenv("CONVEYOR_CHAT_TOOL_CONDENSE", "true").strip().lower() in ("true", "1", "yes", "on"),
         "chat_tools_network_allow": tuple(
             t.strip() for t in os.getenv("CONVEYOR_CHAT_TOOLS_NETWORK_ALLOW", "").split(",") if t.strip()
         ),

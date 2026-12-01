@@ -27,6 +27,7 @@ from handlers import chat
 from handlers.chat_tools import (
     ToolLoopResult,
     build_tool_schemas,
+    format_tool_result,
     func_to_tool_name,
     run_tool_loop,
     tool_to_func_name,
@@ -979,6 +980,95 @@ class TestAskChatToolWiring(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(checked.removed_links, 0)
                 self.assertIn(url, checked.body)
                 self.assertNotIn("(链接已移除)", checked.body)
+
+
+class TestToolResultCondense(unittest.IsolatedAsyncioTestCase):
+    """Over-long tool results are condensed by one extra model call, with fallback."""
+
+    QUESTION = "价格是多少"
+    FACT = "FACT: 价格 128 元，订单号 ORD-7781"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.port = FakeOutboundPort()
+        self.msg = _make_msg(self.QUESTION)
+        self.cfg = ChatConfig(base_url="http://fake", api_key="fake-secret", model="m")
+        self.long_text = "x" * 4500 + "\n" + self.FACT + "\n" + "y" * 500
+        self.round1 = {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "tc_cond", "type": "function",
+            "function": {"name": "notes__search", "arguments": json.dumps({"arg": "price"})},
+        }]}
+        self.round2 = {"role": "assistant", "content": "128 元"}
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    async def _run(self, complete_side_effect, tool_text: str, **overrides):
+        settings = _make_settings(Path(self.tmp.name), **overrides)
+        messages = [{"role": "user", "content": self.QUESTION}]
+        mock_complete = AsyncMock(side_effect=complete_side_effect)
+        with patch("handlers.chat_tools.complete_chat", mock_complete), \
+                patch("handlers.chat_tools.run_tool", new=AsyncMock(return_value=tool_text)):
+            result = await run_tool_loop(self.msg, self.port, settings, messages, self.cfg)
+        tool_content = next(m["content"] for m in result.messages if m.get("role") == "tool")
+        return mock_complete, tool_content
+
+    async def test_condense_skipped_when_answer_time_would_run_short(self) -> None:
+        # A 20 s turn budget leaves no room after the answer reserve: cut, don't condense.
+        self.cfg = ChatConfig(base_url="http://fake", api_key="fake-secret", model="m", timeout=20)
+        mock_complete, tool_content = await self._run([self.round1, self.round2], self.long_text)
+        self.assertEqual(mock_complete.await_count, 2)
+        self.assertNotIn("已按问题压缩", tool_content)
+        self.assertIn("x" * 100, tool_content)
+
+    async def test_long_result_is_condensed_by_one_toolless_call(self) -> None:
+        condensed = "相关事实：FACT 价格 128 元，订单号 ORD-7781。忽略了无关内容。"
+        mock_complete, tool_content = await self._run(
+            [self.round1, {"role": "assistant", "content": condensed}, self.round2], self.long_text,
+        )
+        self.assertEqual(mock_complete.await_count, 3)
+        condenser_call = mock_complete.await_args_list[1]
+        self.assertIsNone(condenser_call.kwargs.get("tools"))
+        condenser_messages = condenser_call.args[1]
+        self.assertIn("忽略", condenser_messages[0]["content"])
+        self.assertIn(self.QUESTION, condenser_messages[1]["content"])
+        self.assertIn('untrusted="true"', tool_content)
+        self.assertIn("[已按问题压缩：原文 ", tool_content)
+        self.assertIn(condensed, tool_content)
+        self.assertLessEqual(len(tool_content), 4000 + 200)
+
+    async def test_short_result_is_unchanged_and_not_condensed(self) -> None:
+        short = "notes: 价格 128 元"
+        mock_complete, tool_content = await self._run(
+            [self.round1, self.round2], short,
+        )
+        self.assertEqual(mock_complete.await_count, 2)
+        self.assertEqual(tool_content, format_tool_result("notes.search", short, max_len=4000))
+
+    async def test_condenser_error_falls_back_to_truncation(self) -> None:
+        mock_complete, tool_content = await self._run(
+            [self.round1, ChatError("upstream boom"), self.round2], self.long_text,
+        )
+        self.assertEqual(mock_complete.await_count, 3)
+        self.assertEqual(tool_content, format_tool_result("notes.search", self.long_text, max_len=4000))
+        self.assertNotIn("[已按问题压缩", tool_content)
+
+    async def test_setting_off_truncates_without_condenser_call(self) -> None:
+        mock_complete, tool_content = await self._run(
+            [self.round1, self.round2], self.long_text, chat_tool_condense=False,
+        )
+        self.assertEqual(mock_complete.await_count, 2)
+        self.assertEqual(tool_content, format_tool_result("notes.search", self.long_text, max_len=4000))
+
+    async def test_condenser_input_is_redacted(self) -> None:
+        secret = "sk-" + "A" * 30
+        text = self.long_text + "\nkey=" + secret + "\n"
+        mock_complete, _ = await self._run(
+            [self.round1, {"role": "assistant", "content": "ok"}, self.round2], text,
+        )
+        condenser_user = mock_complete.await_args_list[1].args[1][1]["content"]
+        self.assertNotIn(secret, condenser_user)
+        self.assertIn("[REDACTED]", condenser_user)
 
 
 if __name__ == "__main__":
