@@ -120,6 +120,22 @@ class ProviderConfigTests(unittest.TestCase):
                 self._save(root)
             self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
 
+    def test_local_service_saves_without_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); env = root / ".env"; env.write_text("")
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=False):
+                os.environ.pop("STEPFUN_API_KEY", None)
+                result = self._save(root, base_url="http://localhost:11434/v1", env_key="STEPFUN_API_KEY", api_key="")
+            self.assertEqual(result["base_url"], "http://localhost:11434/v1")
+
+    def test_remote_service_still_requires_key(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); env = root / ".env"; env.write_text("")
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=False):
+                os.environ.pop("STEPFUN_API_KEY", None)
+                with self.assertRaisesRegex(ValueError, "api_key is required"):
+                    self._save(root, env_key="STEPFUN_API_KEY", api_key="")
+
 
 class ChatTierFallbackTests(unittest.TestCase):
     def test_fallback_used_when_only_provider_is_saved(self) -> None:
