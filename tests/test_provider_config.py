@@ -8,7 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from conveyor.core import provider_config
 from conveyor.core.provider_config import (
+    _read_env_value,
+    env_path,
     get_provider_config,
     get_saved_provider_credentials,
     refresh_provider_env,
@@ -275,6 +278,94 @@ class ChatTierFallbackTests(unittest.TestCase):
             with self.assertRaises(ChatError) as cm:
                 asyncio.run(complete_chat(config, [{"role": "user", "content": "hi"}]))
             self.assertNotIn(secret_key, str(cm.exception))
+
+
+    def _provider_fixture(self, root: Path) -> tuple[SimpleNamespace, dict[str, str]]:
+        codex = root / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text('model = "m"\nmodel_provider = "p"\n[model_providers.p]\nname = "P"\nbase_url = "https://p.example/v1"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"\n')
+        payload = {
+            "provider_id": "p", "provider_name": "P", "model": "m2",
+            "base_url": "https://p.example/v1", "wire_api": "responses",
+            "reasoning_effort": "low", "env_key": "OPENAI_API_KEY", "api_key": "sk-overlay-secret-5678",
+        }
+        return SimpleNamespace(codex_memory_root=codex), payload
+
+    def test_unwritable_env_falls_back_to_secrets_overlay(self) -> None:
+        real_atomic_write = provider_config._atomic_write
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings, payload = self._provider_fixture(root)
+            env = root / ".env"
+            env.write_text("KEEP_ME=yes\n")
+            overlay = root / "secrets" / "provider-secrets.env"
+
+            def guarded_write(path: Path, content: str, mode: int = 0o600) -> None:
+                if path == env.resolve():
+                    raise PermissionError(13, "Permission denied")
+                real_atomic_write(path, content, mode)
+
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env), "CONVEYOR_PROVIDER_SECRETS_FILE": str(overlay)}, clear=False), \
+                    patch("conveyor.core.provider_config._atomic_write", side_effect=guarded_write):
+                result = save_provider_config(settings, payload)
+                self.assertEqual(result["api_key_hint"], "••••5678")
+                self.assertNotIn("sk-overlay-secret", repr(result))
+                self.assertIn("OPENAI_API_KEY=sk-overlay-secret-5678", overlay.read_text())
+                self.assertEqual(stat.S_IMODE(overlay.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(overlay.parent.stat().st_mode), 0o700)
+                self.assertEqual(_read_env_value(env_path(), "OPENAI_API_KEY"), "sk-overlay-secret-5678")
+                self.assertNotIn("OPENAI_API_KEY", env.read_text())
+                self.assertEqual(os.environ["OPENAI_API_KEY"], "sk-overlay-secret-5678")
+
+    def test_writable_env_stores_key_in_env_and_clears_stale_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings, payload = self._provider_fixture(root)
+            env = root / ".env"
+            env.write_text("KEEP_ME=yes\n")
+            overlay = root / "provider-secrets.env"
+            overlay.write_text("OPENAI_API_KEY=stale-overlay-key\nOTHER_KEY=keep\n")
+            os.chmod(overlay, 0o600)
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env), "CONVEYOR_PROVIDER_SECRETS_FILE": str(overlay)}, clear=False):
+                save_provider_config(settings, payload)
+                self.assertIn("OPENAI_API_KEY=sk-overlay-secret-5678", env.read_text())
+                self.assertNotIn("stale-overlay-key", overlay.read_text())
+                self.assertIn("OTHER_KEY=keep", overlay.read_text())
+                self.assertEqual(_read_env_value(env_path(), "OPENAI_API_KEY"), "sk-overlay-secret-5678")
+
+    def test_writable_env_does_not_create_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings, payload = self._provider_fixture(root)
+            env = root / ".env"
+            env.write_text("KEEP_ME=yes\n")
+            overlay = root / "provider-secrets.env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env), "CONVEYOR_PROVIDER_SECRETS_FILE": str(overlay)}, clear=False):
+                save_provider_config(settings, payload)
+            self.assertIn("OPENAI_API_KEY=sk-overlay-secret-5678", env.read_text())
+            self.assertFalse(overlay.exists())
+
+    def test_both_unwritable_raises_value_error_without_key(self) -> None:
+        real_atomic_write = provider_config._atomic_write
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings, payload = self._provider_fixture(root)
+            env = root / ".env"
+            env.write_text("KEEP_ME=yes\n")
+            overlay = root / "secrets" / "provider-secrets.env"
+
+            def guarded_write(path: Path, content: str, mode: int = 0o600) -> None:
+                if path.name in (env.name, overlay.name):
+                    raise PermissionError(13, "Permission denied")
+                real_atomic_write(path, content, mode)
+
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env), "CONVEYOR_PROVIDER_SECRETS_FILE": str(overlay)}, clear=False), \
+                    patch("conveyor.core.provider_config._atomic_write", side_effect=guarded_write):
+                with self.assertRaises(ValueError) as cm:
+                    save_provider_config(settings, payload)
+            self.assertEqual(str(cm.exception), "无法保存 API key：服务器上的配置文件不可写")
+            self.assertNotIn("sk-overlay-secret", str(cm.exception))
+            self.assertFalse(overlay.exists())
 
 
 if __name__ == "__main__":
