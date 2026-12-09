@@ -59,6 +59,8 @@ export type Goal = {
   remaining_seconds?: number | null
   /** 这个目标已经花掉的模型用量；老服务器不会带这个字段，读的时候按没有处理。 */
   usage?: GoalUsage | null
+  /** 这个目标改动了验证相关文件（检查脚本、已有测试、CI/测试配置）时的中文提示；没有可疑改动时为空或不带。 */
+  integrity_warnings?: string[]
 }
 
 /** 模型用量：后端 conveyor/agents/agent_supervisor.py 里 usage 字典的原样拷贝。 */
@@ -1059,6 +1061,10 @@ export default function SupervisorGoals({
     && !(currentRound?.decision || '').trim()
   // 跑完之后的结果卡文案（标题 + 白话结论 + 补充说明）。
   const resultCopy = goalFinished && shownGoal ? goalResultCopy(shownGoal, shownDetail) : null
+  // 目标改动了验证文件时，结果卡上方给一条复核提示；只在跑完之后显示（resultCopy 为空时不渲染）。
+  const integrityWarnings = (shownGoal?.integrity_warnings || [])
+    .filter((line): line is string => typeof line === 'string' && line.trim().length > 0)
+    .slice(0, 8)
   // 「已用约 3.4 万 token」：一条用量都没有时这一行不出现。
   const usageLine = goalUsageLine(shownGoal)
   // 「查看改动」就地读这个目标的差异：只有点开了才请求。
@@ -1267,6 +1273,17 @@ export default function SupervisorGoals({
                     改动在工作目录 <code>{worktree.branch}</code> 里{worktree.is_main ? '。' : '（还没有合并到主分支）。'}
                     {missing && ' 这个工作目录的文件夹丢了，先在 项目 里点「恢复工作目录」再合并。'}
                   </p>
+                )}
+                {integrityWarnings.length > 0 && (
+                  <div className="sup-goal-integrity-note" role="note">
+                    <strong>请复核：这个目标改动了验证相关文件</strong>
+                    <p>检查结果可能不可靠。合并前先点「查看改动」看一下这些文件改了什么。</p>
+                    <ul>
+                      {integrityWarnings.map((line, index) => (
+                        <li key={`${index}-${line}`}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 <div className="sup-goal-result-actions">
                   {lastTaskId && (

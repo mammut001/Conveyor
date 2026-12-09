@@ -2414,6 +2414,44 @@
   font-size: 12px;
 }
 
+/* 验证文件被改动的复核提示：琥珀色 note，放在结果卡按钮上方；和 sup-banner--warning 同一套颜色。 */
+.sup-goal-result .sup-goal-integrity-note {
+  align-self: stretch;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #fedf89;
+  border-radius: 8px;
+  background: #fffcf5;
+  color: #93370d;
+}
+
+.sup-goal-result .sup-goal-integrity-note strong {
+  color: #93370d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sup-goal-result .sup-goal-integrity-note p {
+  color: #93370d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-goal-result .sup-goal-integrity-note ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  color: #93370d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-goal-result .sup-goal-integrity-note li {
+  overflow-wrap: anywhere;
+}
+
 /* 改动在哪：一句白话 + 分支名，紧跟在结论下面。 */
 .sup-goal-result-where {
   color: #344054;
