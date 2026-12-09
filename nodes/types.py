@@ -5,17 +5,16 @@ request to. The control plane always runs on the VPS, but the work
 itself can be sent to:
 
 - the VPS itself (Codex, server tools, scheduled jobs, web search, etc.)
-- (future) a local desktop agent that drives the operator's MacBook
-  for screenshot / mouse / keyboard / browser actions
+- a local desktop agent that drives the operator's MacBook for
+  screenshot / mouse / keyboard / browser actions
 
-This task adds the model and the read-only registry. The desktop
-node is a **stub**: it is registered with ``status="offline"`` and
-capabilities ``screen.screenshot``, ``desktop.observe``,
-``computer_use.stub``. No screenshot, no mouse, no keyboard, no
-browser control, no Gemini Computer Use call is implemented yet —
-those require a local desktop agent that is **not** in this repo.
-See ``docs/desktop_agent_protocol.md`` for the planned protocol
-and ``docs/desktop_security.md`` for the safety contract.
+This module holds the model and the read-only registry. The desktop node is
+registered when ``CONVEYOR_DESKTOP_NODE_ENABLED`` is set; its live status
+comes from the heartbeat recorded by ``nodes/state.py``. The agent itself
+(``conveyor/entrypoints/desktop_agent.py``) pulls steps from the control
+plane server (``conveyor/entrypoints/desktop_agent_server.py``).
+See ``docs/desktop_agent_protocol.md`` for the protocol and
+``docs/desktop_security.md`` for the safety contract.
 """
 from __future__ import annotations
 

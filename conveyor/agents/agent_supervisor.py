@@ -1,8 +1,7 @@
 """agent_supervisor.py — Generic, executor-pluggable supervisor runtime.
 
-This is the generic core.  ``antigravity_supervisor.py`` and ``supervisor.py``
-are compatibility shims that re-export it.  Antigravity is just one optional
-executor adapter; nothing here assumes it exists.
+This is the generic core. Antigravity is just one optional executor adapter;
+nothing here assumes it exists.
 
 The runtime launches REAL CLI subprocesses (explicit argv, allowlist child
 environment, process groups, kill+reap), tracks every execution durably with
@@ -8144,87 +8143,11 @@ def build_reviewer_prompt(*, goal: str, worktree_path: str, base_sha: str, curre
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle-owned worker: persisted queue, born-in-loop tasks, concurrency cap
+# Concurrency cap for supervisor flows. supervisor_service.SupervisorWorkerManager
+# owns the running flows; the queue consumer that used to live here is gone.
 # ---------------------------------------------------------------------------
 
 MAX_CONCURRENT_FLOWS = 2
-_running_flows: set[asyncio.Task] = set()
-
-
-async def poll_once(settings: Any) -> int:
-    """Reconcile stale state and claim/start queued tasks up to MAX_CONCURRENT_FLOWS."""
-    for t in tuple(_running_flows):
-        if t.done():
-            _running_flows.discard(t)
-            try:
-                t.result()
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                log.exception("supervisor flow task raised unexpected exception")
-
-    recover_on_startup(settings)
-    started = 0
-    while started < MAX_CONCURRENT_FLOWS:
-        running = sum(1 for t in _running_flows if not t.done())
-        if running >= MAX_CONCURRENT_FLOWS:
-            break
-        task = claim_task(settings)
-        if task is None:
-            break
-        coro = run_supervisor_flow(settings, task["id"])
-        job = asyncio.create_task(coro, name=f"conveyor-supervisor-{task['id'][:16]}")
-        _running_flows.add(job)
-        job.add_done_callback(_running_flows.discard)
-        started += 1
-
-    for t in tuple(_running_flows):
-        if t.done():
-            _running_flows.discard(t)
-            try:
-                t.result()
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                log.exception("supervisor flow task raised unexpected exception")
-    return started
-
-
-class Worker:
-    """Polls the persisted supervisor queue on the shared runtime loop; tasks
-    keep running across restarts via the durable state, never as orphaned
-    asyncio work."""
-
-    def __init__(self, settings: Any) -> None:
-        self.settings = settings
-        self.task: asyncio.Task | None = None
-
-    async def run(self) -> None:
-        while True:
-            try:
-                await poll_once(self.settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("supervisor worker poll failed")
-            await asyncio.sleep(1.0)
-
-    def stop(self) -> None:
-        if self.task and not self.task.done():
-            self.task.cancel()
-        for job in tuple(_running_flows):
-            if not job.done():
-                job.cancel()
-
-
-def start_worker(loop: asyncio.AbstractEventLoop, settings: Any) -> Worker | None:
-    """Start the durable supervisor worker on the runtime event loop; no-op
-    (returns None) when the feature is off."""
-    if not enabled(settings):
-        return None
-    worker = Worker(settings)
-    worker.task = loop.create_task(worker.run(), name="conveyor-supervisor-worker")
-    return worker
 
 
 def summary(settings: Any, task_id: str) -> str:
@@ -8252,9 +8175,3 @@ def summary(settings: Any, task_id: str) -> str:
     if task.get("error"):
         lines.append(f"错误: {task['error']}")
     return "\n".join(lines)
-
-
-# Back-compat aliases
-SupervisorTask = dict
-AntigravitySupervisor = None
-AgentSupervisor = None

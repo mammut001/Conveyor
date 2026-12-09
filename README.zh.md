@@ -302,7 +302,7 @@ sudo conveyor update  # 拉取最新代码，烟测未通过自动秒级回滚
 
 ## 🛡️ 安全模型与工程纪律
 
-Conveyor 允许 Codex 在隔离的 Git Worktree 内以 `danger-full-access` 权限运行，以便执行真实的代码重构、静态检查和测试集调用；但全系统围绕 Agent 构建了坚固的外围安全护城河：
+Conveyor 让 Codex 在隔离的 Git Worktree 内以 `workspace-write` 权限运行（写入被限定在 job 的 worktree 内），以便执行真实的代码重构、静态检查和测试集调用；只有确实需要越界写主机时才显式设置 `CONVEYOR_CODEX_SANDBOX=danger-full-access`。全系统围绕 Agent 构建了坚固的外围安全护城河：
 
 1. **绝对单 Operator 原则**：严格校验发送者白名单（Telegram User ID 或飞书 Open ID），非白名单请求直接静默丢弃，绝不送入 LLM 或命令解析器。
 2. **读操作畅通，写操作门闩**：查看状态、Diff 和日志排查畅通无阻；涉及合并代码 (`/apply`)、重启宿主服务或外部写入操作，必须通过带有防伪 Token 的显式确认。

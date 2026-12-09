@@ -111,20 +111,31 @@ def _has_reference(path: Path, needle: str, label: str) -> CheckResult:
 
 
 def _runtime_sandbox() -> CheckResult:
-    sandbox = JobMode.RUN.sandbox
+    import os
+
+    default = JobMode.RUN.sandbox
+    previous = os.environ.get("CONVEYOR_CODEX_SANDBOX")
+    try:
+        os.environ["CONVEYOR_CODEX_SANDBOX"] = "danger-full-access"
+        opt_in = JobMode.RUN.sandbox
+    finally:
+        if previous is None:
+            os.environ.pop("CONVEYOR_CODEX_SANDBOX", None)
+        else:
+            os.environ["CONVEYOR_CODEX_SANDBOX"] = previous
     return CheckResult(
-        "runtime: JobMode.RUN.sandbox",
-        sandbox == "danger-full-access",
-        f"got {sandbox!r}",
+        "runtime: JobMode.RUN.sandbox defaults to workspace-write, danger-full-access only on request",
+        default == "workspace-write" and opt_in == "danger-full-access",
+        f"default={default!r} opt_in={opt_in!r}",
     )
 
 
 def _help_sandbox() -> CheckResult:
     if not HELP_SRC.exists():
-        return CheckResult("help mentions danger-full-access", False, f"{HELP_SRC} missing")
+        return CheckResult("help reports the configured sandbox", False, f"{HELP_SRC} missing")
     text = HELP_SRC.read_text(encoding="utf-8", errors="replace")
-    ok = "danger-full-access" in text and STALE_SERVICE not in text
-    return CheckResult("help mentions danger-full-access", ok, f"len={len(text)}")
+    ok = "configured_sandbox()" in text and STALE_SERVICE not in text
+    return CheckResult("help reports the configured sandbox", ok, f"len={len(text)}")
 
 
 def _forbidden_sandbox_phrases() -> list[CheckResult]:

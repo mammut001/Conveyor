@@ -29,6 +29,30 @@ from typing import Awaitable, Callable
 ProgressCallback = Callable[[str], Awaitable[None]]
 
 
+DEFAULT_CODEX_SANDBOX = "workspace-write"
+
+
+def configured_sandbox() -> str:
+    """Codex sandbox mode for jobs.
+
+    ``workspace-write`` confines writes to the job's worktree and the
+    directories passed with ``--add-dir``. ``danger-full-access`` restores the
+    old full-host behaviour and has to be asked for explicitly.
+    """
+    return os.getenv("CONVEYOR_CODEX_SANDBOX", "").strip() or DEFAULT_CODEX_SANDBOX
+
+
+def sandbox_network_enabled() -> bool:
+    """Whether a workspace-write job may reach the network.
+
+    Codex turns network off in workspace-write unless the config key is set,
+    and jobs need it for package installs and web fetches.
+    """
+    return os.getenv("CONVEYOR_CODEX_SANDBOX_NETWORK", "true").strip().lower() in (
+        "true", "1", "yes", "on",
+    )
+
+
 class JobMode(str, Enum):
     RUN = "run"
     FIX = "fix"
@@ -38,16 +62,17 @@ class JobMode(str, Enum):
 
     @property
     def sandbox(self) -> str:
-        # Full host access: Codex runs with danger-full-access so shell can
-        # reach ~/.bashrc, /opt/conveyor, etc. on the bot VPS. Outer gate is
-        # still Telegram/Feishu allowlist + explicit /apply for git merges.
-        return "danger-full-access"
+        # Confined to the job's worktree plus the dirs passed with --add-dir.
+        # danger-full-access is still available, but only by asking for it.
+        return configured_sandbox()
 
     @property
     def stdin_prefix(self) -> str:
         label = "chat" if self is JobMode.RUN else "fix"
+        sandbox = self.sandbox
+        network = "network on" if sandbox_network_enabled() else "network off"
         return (
-            f"[mode: {label} | sandbox: danger-full-access | network on | "
+            f"[mode: {label} | sandbox: {sandbox} | {network} | "
             "shell and file access on the bot host]\n\n"
         )
 

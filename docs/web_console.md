@@ -100,9 +100,11 @@ make web-build
 Browser checks for chat input, streaming, interruption recovery, and mobile layout
 are documented in [Web chat interaction regression checks](testing/web-chat-experience.md).
 
-`make web-build` requires Node.js only on the build machine and writes static
-assets to `web/dist`. Deploy those assets with the Python source. ARM64 runtime
-has no new compiled Python dependency.
+`make web-build` requires Node.js and writes static assets to `web/dist`.
+`web/dist` is not tracked in git: `scripts/deploy_vps.sh` builds it on the
+deploy host (Node.js 22+ is a deploy requirement), so a revision whose console
+cannot be built never reaches the live checkout. ARM64 runtime has no new
+compiled Python dependency.
 
 ## 界面导览（中文界面）
 

@@ -252,7 +252,18 @@ def _format_latest_screenshot_block(latest: dict | None) -> list[str]:
 
 
 async def _observe_tool_stub(_settings: Settings, _arg: str) -> str:
-    return "Observe tool must be invoked via chat routing."
+    """Refuse a direct registry call instead of pretending it ran.
+
+    These tools need the inbound message and the outbound port, which only
+    ``handlers.tools.runner``'s chat path has; it dispatches them to
+    ``handlers.tools.observe_tools`` before reaching the registry. The
+    ToolSpec stays registered because its danger level and keywords drive
+    confirmation and intent matching.
+    """
+    raise RuntimeError(
+        "desktop observe/upload tools must be invoked through chat routing "
+        "(handlers.tools.runner), not the tool registry"
+    )
 
 
 async def exec_desktop_screenshot_status(settings: Settings, _arg: str) -> str:

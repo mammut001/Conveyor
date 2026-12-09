@@ -20,10 +20,10 @@ You should hear back within a week. We will coordinate a fix and a release note 
 `Conveyor` runs `codex exec` on a VPS on behalf of a single whitelisted chat (identified by Telegram user ID or Feishu open_id). This is a **single-operator private control surface**, not a multi-tenant SaaS application.
 
 ### VPS Shell Equivalence
-**IMPORTANT:** The Telegram/Feishu operator account represents VPS shell equivalence. An operator who can issue `/run <prompt>` commands essentially holds root-equivalent execution rights on the VPS under the configured service user (e.g., `ubuntu`). Codex execution jobs intentionally run with the `danger-full-access` sandbox mode so that shell execution and direct host reads/writes function properly. Access controls must be documented and treated as VPS root shell credentials.
+**IMPORTANT:** The Telegram/Feishu operator account represents VPS shell equivalence. An operator who can issue `/run <prompt>` commands essentially holds root-equivalent execution rights on the VPS under the configured service user (e.g., `ubuntu`). Codex execution jobs default to the `workspace-write` sandbox mode, which confines writes to the job's worktree and the directories passed with `--add-dir`; `CONVEYOR_CODEX_SANDBOX=danger-full-access` restores unrestricted host writes and must be treated as an explicit risk decision. Access controls must be documented and treated as VPS root shell credentials.
 
 ### Mitigation Layers
-1. **Channel Allowlists:** Access is gated by strict allowlists (`TELEGRAM_ALLOWED_USER_ID`, `CONVEYOR_FEISHU_ALLOWED_USERS`).
+1. **Channel Allowlists:** Access is gated by strict allowlists (`TELEGRAM_ALLOWED_USER_ID`, `LARK_ALLOWED_OPEN_ID`). A channel whose allowlist is unset is refused, never treated as open.
 2. **Output Redaction:** The redaction layer in `conveyor/core/redaction.py` strips API tokens, credentials, and sensitive patterns from logs, stdout, stderr, and exception tracebacks before they return to the operator. Note: any Telegram bot token that may have leaked into logs must be rotated via BotFather `/revoke`.
 3. **Low-Privilege User:** The service runs under a dedicated, low-privilege system user.
 4. **Worktree Isolation:** Codex execution occurs inside temporary per-day or per-job Git worktrees rather than modifying the main repository directly.

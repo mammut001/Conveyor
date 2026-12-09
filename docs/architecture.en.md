@@ -153,23 +153,27 @@ wiring. Existing explicit handlers still win first.
 
 ## 5. Chat-first mode and CodexRunner path
 
-Single-operator private VPS: Codex sandbox is intentionally
-`danger-full-access`, not a multi-tenant SaaS. Safety comes from the
-channel allowlist, low-privilege VPS user, worktree isolation, redaction,
-and explicit `/diff` + `/apply` review. Narrowing the sandbox is future
-hardening — not current behavior.
+Single-operator private VPS: the Codex sandbox defaults to
+`workspace-write` (writes confined to the job's worktree and the directories
+passed with `--add-dir`), not a multi-tenant SaaS. `danger-full-access` is
+still available but must be requested explicitly with
+`CONVEYOR_CODEX_SANDBOX=danger-full-access`. Safety additionally comes from
+the channel allowlist, low-privilege VPS user, worktree isolation, redaction,
+and explicit `/diff` + `/apply` review.
 
 | Trigger | JobMode | Codex `--sandbox` | Capabilities |
 |---|---|---|---|
-| Plain text | `run` | `danger-full-access` | shell, web, read/write worktree, runner CLI |
+| Plain text | `run` | `workspace-write` (default) | shell, web, read/write worktree, runner CLI |
 | `/run` | `run` | same | same |
 | `/fix` | `fix` | same | same (kept for compatibility) |
 | `记 xxx` / `/memo` | — | — | **bypasses Codex**, writes MEMORY.md directly |
 
 Design rationale:
 - Single-operator personal bot: a "must `/fix` to read an IP" boundary breaks conversational feel.
+- Writes are confined to the worktree by default; reaching the host needs an explicit `danger-full-access`.
 - Safety is provided by: channel allowlist, worktree isolation, `/diff` + `/apply` to merge into the main repo, and output redaction.
-- `/run` vs `/fix` is kept only for legacy muscle memory and job-log separation; the **sandbox is unified as danger-full-access**.
+- `/run` vs `/fix` is kept only for legacy muscle memory and job-log separation; the **sandbox is one configured value for both**.
+- Codex disables network in `workspace-write`; the runner re-enables it with `-c sandbox_workspace_write.network_access=true` (`CONVEYOR_CODEX_SANDBOX_NETWORK=false` turns it off).
 
 ### 5.1 Prompt injection order
 

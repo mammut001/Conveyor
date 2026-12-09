@@ -1,8 +1,8 @@
 # Credential isolation for child processes
 
-Status: **opt-in**, default off. Set CONVEYOR_ENV_ISOLATION=1 for an
-installation only after testing the active Codex/Claude provider locally.
-Do not enable by default in this PR.
+Status: **on by default**. Child processes get a fresh environment built from
+a named allowlist. Set `CONVEYOR_ENV_ISOLATION=0` to restore the inherited
+environment — that is the documented rollback, not a supported steady state.
 
 ## Threat model and design
 
@@ -95,16 +95,19 @@ startup diagnostic and verify jobs, approvals, and git apply still function.
 
 ## Rollout and later default-on plan
 
-1. Keep this PR off by default; run the new unit/HTTP tests, baseline CI and
-   local/VPS smoke. Verify no bot/GitHub/cloud secret inherited by any agent
-   process, including a mocked child that prints its environment.
+The default is now on. The rollout order that led here still applies when a
+host misbehaves:
+
+1. Run the unit/HTTP tests, baseline CI and local/VPS smoke. Verify no
+   bot/GitHub/cloud secret is inherited by any agent process, including a
+   mocked child that prints its environment.
 2. Pilot on a single operator with its actual provider, custom cert chain,
    proxy, shell, Linux browser and git worktree workflow; add **exact names**
    to the allowlist when necessary (never blanket prefixes).
 3. Audit process creation and incident/debug logs for secrets; verify existing
    MCP strict-env contract and every platform's smoke tests.
-4. Only in a separate reviewed PR switch the default to on, with documented
-   rollback by explicitly setting CONVEYOR_ENV_ISOLATION=0.
+4. Roll back on a single host by setting `CONVEYOR_ENV_ISOLATION=0`; treat that
+   as an incident step and record which variable the allowlist was missing.
 
 Environment isolation is one layer. Host credentials on accessible filesystem
 paths, inherited open file descriptors, network access and user-approved

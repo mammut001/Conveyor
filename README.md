@@ -300,7 +300,7 @@ Once connected, send these directly to your bot:
 
 ## 🛡️ Enterprise-Grade Safety Model
 
-Conveyor runs with `danger-full-access` within isolated git worktrees so Codex can freely edit files, run linters, and execute test suites — while surrounding agent operations with strict structural boundaries:
+Conveyor runs Codex with `workspace-write` inside isolated git worktrees — writes are confined to the job's worktree, so Codex can freely edit files, run linters, and execute test suites there — while surrounding agent operations keep strict structural boundaries. Set `CONVEYOR_CODEX_SANDBOX=danger-full-access` only when a job genuinely needs to write outside its worktree:
 
 1. **Zero Multi-Tenant Surface**: Single operator per channel. Any message from an unverified ID is dropped before reaching any LLM or command handler.
 2. **Read First, Mutate Explicitly**: Status checks, diffs, and searches are free. Merging code (`/apply`), modifying production services, and sending emails require explicit confirmation.

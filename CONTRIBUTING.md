@@ -20,9 +20,10 @@ a single-operator private control surface on your own machine. Read
 * **Keep the ALLOWED_USER_ID gate honest.** The whitelist is the only
   thing standing between this bot and the public internet. Do not add
   "support for multiple users" without an explicit threat model.
-* **Do not "fix" the sandbox without a threat model.** Runtime jobs use
-  Codex `danger-full-access` on purpose for a personal VPS. Narrowing
-  sandbox scope is a future hardening item, not a drive-by doc/code drift.
+* **Do not widen the sandbox without a threat model.** Runtime jobs default to
+  Codex `workspace-write`, which confines writes to the job's worktree.
+  `danger-full-access` is an explicit opt-in for jobs that must write on the
+  host; do not make it the default again.
 * **Never commit secrets.** `.env` is git-ignored. `.env.example` and
   `.env.test.example` are the only env-shaped files in the repo, and both use
   placeholders. If you find a real token in a commit, rotate it.

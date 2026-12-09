@@ -11,15 +11,17 @@ from channel.types import ChannelName, InboundMessage
 
 def is_allowed(msg: InboundMessage, settings: Settings) -> bool:
     if msg.channel == "web":
+        # The web console is gated by its bearer token at the HTTP layer;
+        # there is no per-message operator id to check here.
         return True
     if msg.channel == "telegram":
         return msg.operator_id == str(settings.telegram_allowed_user_id)
     if msg.channel == "feishu":
-        # bootstrap mode: when LARK_ALLOWED_OPEN_ID is unset, the
-        # FeishuAdapter is responsible for the "echo your open_id"
-        # hint, so let all messages through. Once the operator sets
-        # LARK_ALLOWED_OPEN_ID we enforce the match.
+        # Fail closed: an unset LARK_ALLOWED_OPEN_ID is not permission. The
+        # Feishu entrypoint refuses to start in that state, and the bootstrap
+        # "echo your open_id" hint runs before this check, so onboarding still
+        # works while no unverified sender can reach a handler.
         if not settings.lark_allowed_open_id:
-            return True
+            return False
         return msg.operator_id == settings.lark_allowed_open_id
     return False

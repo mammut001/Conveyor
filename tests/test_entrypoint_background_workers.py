@@ -44,10 +44,12 @@ class TestEntrypointBackgroundWorkers(unittest.TestCase):
     def test_source_guard(self):
         from conveyor.entrypoints import web_console
         from conveyor.entrypoints import web_console_takeover
-        
-        # We need to make sure main() refers to start_background_workers
-        self.assertIn("start_background_workers", inspect.getsource(web_console.main))
-        self.assertIn("start_background_workers", inspect.getsource(web_console_takeover.main))
+
+        # Both entrypoints delegate to the shared console path, and that path
+        # is the one that starts the background workers.
+        self.assertIn("start_background_workers", inspect.getsource(web_console.run_console))
+        self.assertIn("run_console", inspect.getsource(web_console.main))
+        self.assertIn("run_console", inspect.getsource(web_console_takeover.main))
 
 if __name__ == "__main__":
     unittest.main()

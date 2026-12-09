@@ -232,8 +232,8 @@ async def main() -> None:
         raise RuntimeError("Production Safety Error: LARK_ALLOWED_OPEN_ID must be configured when strict mode is enabled.")
 
     if not settings.lark_allowed_open_id:
-        logger.error("Feishu bootstrap error: LARK_ALLOWED_OPEN_ID or CONVEYOR_FEISHU_ALLOWED_USERS is missing.")
-        raise ConfigurationError("Feishu bootstrap error: LARK_ALLOWED_OPEN_ID or CONVEYOR_FEISHU_ALLOWED_USERS is missing.")
+        logger.error("Feishu bootstrap error: LARK_ALLOWED_OPEN_ID is missing.")
+        raise ConfigurationError("Feishu bootstrap error: LARK_ALLOWED_OPEN_ID is missing.")
 
     await runner.validate()
 

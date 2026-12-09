@@ -144,21 +144,25 @@ generic `MessageHandler(filters.COMMAND, …)` fallback —— `COMMAND_TABLE`
 
 ## 5. 对话模式（Chat-first）
 
-单操作员私有 VPS：Codex 沙箱刻意设为 `danger-full-access`，不是多租户 SaaS。
-安全靠 channel 白名单、低权用户、worktree 隔离、redaction，以及 `/diff` +
-`/apply` 人工审查。收窄 sandbox 是未来加固项，不是当前行为。
+单操作员私有 VPS：Codex 沙箱默认为 `workspace-write`（写入限定在 job 的 worktree 与
+`--add-dir` 指定的目录），不是多租户 SaaS。`danger-full-access` 仍可用，但必须显式设置
+`CONVEYOR_CODEX_SANDBOX=danger-full-access`。安全仍靠 channel 白名单、低权用户、worktree
+隔离、redaction，以及 `/diff` + `/apply` 人工审查。
 
 | 触发 | JobMode | Codex `--sandbox` | 能力 |
 |------|---------|-------------------|------|
-| 纯文本 | `run` | `danger-full-access` | shell、web、读写 worktree、runner CLI |
+| 纯文本 | `run` | `workspace-write`（默认） | shell、web、读写 worktree、runner CLI |
 | `/run` | `run` | 同上 | 同上 |
 | `/fix` | `fix` | 同上 | 同上（与纯文本等价，保留命令兼容） |
 | `记 xxx` / `/memo` | — | — | **不经过 Codex**，直接写 MEMORY.md |
 
 **设计理由**：
 - 个人 bot + 单 operator：read-only 边界带来的「查 IP 必须 `/fix`」不符合对话直觉
+- 默认写入范围限定在 worktree；需要越界写主机时显式选择 `danger-full-access`
 - 安全仍靠：channel 白名单、worktree 隔离、`/diff` + `/apply` 才合入主仓库、输出 redaction
-- `/run` 与 `/fix` 保留仅为兼容旧习惯与 job 日志区分，**sandbox 已统一为 danger-full-access**
+- `/run` 与 `/fix` 保留仅为兼容旧习惯与 job 日志区分，**sandbox 已统一为同一个配置值**
+- `workspace-write` 下 Codex 默认关闭网络，runner 通过
+  `-c sandbox_workspace_write.network_access=true` 打开（`CONVEYOR_CODEX_SANDBOX_NETWORK=false` 可关闭）
 
 ### 5.1 Prompt 注入顺序
 

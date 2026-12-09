@@ -22,7 +22,7 @@ import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from channel.types import InboundMessage
@@ -39,6 +39,18 @@ from conveyor.core.transcript_store import session_identity
 
 logger = logging.getLogger("conveyor.web")
 MAX_BODY_BYTES = 65_536
+
+
+def _int_env_or(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Ignoring non-numeric %s=%r", name, raw)
+        return default
+
 # Newest messages returned by GET /api/sessions/<id> (polled by the page).
 SESSION_DETAIL_MESSAGE_LIMIT = 200
 STATIC_ROOT = Path(__file__).resolve().parents[2] / "web" / "dist"
@@ -250,6 +262,47 @@ class WebOutbound:
             logger.debug("Failed to emit assistant.completed", exc_info=True)
 
 
+class AuthFailureLimiter:
+    """Per-address limiter for failed bearer-token attempts.
+
+    The console has one shared token and no per-user identity, so a wrong
+    token is rejected immediately and repeated failures from one address are
+    answered with 429 instead. Every failure is logged, which the previous
+    gate did not do at all.
+    """
+
+    def __init__(self, *, max_failures: int = 20, window_seconds: float = 300.0) -> None:
+        self.max_failures = max(1, int(max_failures))
+        self.window_seconds = max(1.0, float(window_seconds))
+        self._failures: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str, now: float) -> list[float]:
+        kept = [t for t in self._failures.get(key, ()) if now - t < self.window_seconds]
+        if kept:
+            self._failures[key] = kept
+        else:
+            self._failures.pop(key, None)
+        return kept
+
+    def blocked(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            return len(self._recent(key, now)) >= self.max_failures
+
+    def record_failure(self, key: str) -> int:
+        now = time.monotonic()
+        with self._lock:
+            recent = self._recent(key, now)
+            recent.append(now)
+            self._failures[key] = recent
+            return len(recent)
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+
+
 class WebConsoleServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -259,6 +312,10 @@ class WebConsoleServer(ThreadingHTTPServer):
         self.control = control
         self.loop = loop
         self.token = token
+        self.auth_limiter = AuthFailureLimiter(
+            max_failures=_int_env_or("CONVEYOR_WEB_AUTH_MAX_FAILURES", 20),
+            window_seconds=_int_env_or("CONVEYOR_WEB_AUTH_WINDOW_SECONDS", 300),
+        )
         # Controls without settings (tests, minimal embeds) get a disabled screen.
         self.live_screen = LiveScreen(getattr(control, "settings", None))
         # Screens of agents that have their own desktop, created on first use.
@@ -460,9 +517,24 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _require_auth(self) -> bool:
+        client = self.client_address[0] if self.client_address else "unknown"
+        limiter = getattr(self.server, "auth_limiter", None)
+        if limiter is not None and limiter.blocked(client):
+            self._drain_body()
+            logger.warning("auth blocked: too many failed attempts client=%s path=%s", client, self.path)
+            self._json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"error": "too many failed attempts"},
+                extra_headers=[("Retry-After", str(int(limiter.window_seconds)))],
+            )
+            return False
         if self._authorized():
+            if limiter is not None:
+                limiter.clear(client)
             return True
         self._drain_body()
+        attempts = limiter.record_failure(client) if limiter is not None else 0
+        logger.warning("auth failed client=%s path=%s attempts=%d", client, self.path, attempts)
         self._json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
         return False
 
@@ -2693,8 +2765,27 @@ def validate_web_config(settings: Any) -> None:
         raise RuntimeError("CONVEYOR_WEB_TOKEN must contain at least 32 characters")
     if not (1 <= int(settings.conveyor_web_port) <= 65535):
         raise RuntimeError("CONVEYOR_WEB_PORT is invalid")
+    host = str(getattr(settings, "conveyor_web_host", "") or "").strip()
+    if host and not _is_private_bind(host) and not getattr(settings, "conveyor_web_allow_plaintext", False):
+        raise RuntimeError(
+            f"CONVEYOR_WEB_HOST={host} is not a loopback or private address. The console serves "
+            "plain HTTP, so the bearer token would travel unencrypted. Terminate TLS in front of "
+            "it, bind a private address, or set CONVEYOR_WEB_ALLOW_PLAINTEXT=true to accept the risk."
+        )
     for host in getattr(settings, "conveyor_web_extra_hosts", ()) or ():
         _validate_extra_host(host)
+
+
+def _is_private_bind(host: str) -> bool:
+    """True for an address that cannot be reached from the open internet."""
+    if host.lower() in ("localhost", "localhost.localdomain"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A hostname may resolve anywhere; only literal private addresses qualify.
+        return False
+    return not (address.is_unspecified or address.is_global or address.is_multicast)
 
 
 def _validate_extra_host(host: str) -> None:
@@ -2783,6 +2874,70 @@ def validate_codex_bin(settings: Any) -> None:
         raise RuntimeError(f"CODEX_BIN not found: {codex_bin}")
 
 
+def run_console(
+    settings: Any,
+    *,
+    build_server: Callable[[WebControl, asyncio.AbstractEventLoop], WebConsoleServer],
+    label: str,
+) -> None:
+    """Shared startup and shutdown for every web console entrypoint.
+
+    Both ``web_console`` and ``web_console_takeover`` need the same order:
+    finish tool registration on this thread, then start HTTP, then the
+    background workers. Registration used to happen only in the takeover
+    entrypoint, so the plain one could serve requests while the registry was
+    still being imported.
+    """
+    # Tool modules import each other. Finish registration on the startup thread
+    # before HTTP and background workers can concurrently import the registry.
+    from personal_tools.registry import register_personal_tools
+    register_personal_tools()
+
+    runner = create_runtime_runner(settings)
+    queue = get_job_queue()
+    # The chat worker owns restart recovery. Merely starting the Web Console
+    # must never relabel a live Telegram/Feishu job as interrupted.
+    queue.configure(settings, runner, recover=False)
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    control = WebControl(settings, runner, queue)
+    server = build_server(control, loop)
+    thread = threading.Thread(target=server.serve_forever, name="conveyor-web-http", daemon=True)
+    thread.start()
+    logger.info("%s listening on http://%s:%d", label, settings.conveyor_web_host, settings.conveyor_web_port)
+    start_extra_listeners(server, settings)
+
+    from conveyor.entrypoints.background_workers import start_background_workers
+    workers = start_background_workers(loop, server, settings, runner)
+    usage_refresh = workers.usage_refresh
+    agent_retention_worker = workers.agent_retention_worker
+    delegation_worker = workers.delegation_worker
+    relay_consumer = workers.relay_consumer
+    try:
+        loop.run_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        worker_tasks = []
+        if usage_refresh is not None:
+            usage_refresh.cancel()
+        if agent_retention_worker is not None:
+            agent_retention_worker.cancel()
+            worker_tasks.append(agent_retention_worker)
+        if delegation_worker is not None:
+            delegation_worker.stop()
+            if delegation_worker.task is not None:
+                worker_tasks.append(delegation_worker.task)
+        if worker_tasks:
+            loop.run_until_complete(asyncio.gather(*worker_tasks, return_exceptions=True))
+        if relay_consumer is not None:
+            relay_consumer.stop()
+        server.shutdown()
+        server.server_close()
+        loop.stop()
+        loop.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Conveyor Web Console")
     parser.add_argument("--check", action="store_true", help="validate configuration and exit")
@@ -2802,49 +2957,18 @@ def main() -> None:
             sys.exit(1)
         print("web console configuration: ok")
         return
-    runner = create_runtime_runner(settings)
-    queue = get_job_queue()
-    # The chat worker owns restart recovery. Merely starting the Web Console
-    # must never relabel a live Telegram/Feishu job as interrupted.
-    queue.configure(settings, runner, recover=False)
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    control = WebControl(settings, runner, queue)
-    server = WebConsoleServer(
-        (settings.conveyor_web_host, settings.conveyor_web_port),
-        WebConsoleHandler,
-        control=control,
-        loop=loop,
-        token=settings.conveyor_web_token,
-    )
-    thread = threading.Thread(target=server.serve_forever, name="conveyor-web-http", daemon=True)
-    thread.start()
-    logger.info("Conveyor Web Console listening on http://%s:%d", settings.conveyor_web_host, settings.conveyor_web_port)
-    start_extra_listeners(server, settings)
 
-    from conveyor.entrypoints.background_workers import start_background_workers
-    workers = start_background_workers(loop, server, settings, runner)
-    usage_refresh = workers.usage_refresh
-    agent_retention_worker = workers.agent_retention_worker
-    delegation_worker = workers.delegation_worker
-    relay_consumer = workers.relay_consumer
-    try:
-        loop.run_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if usage_refresh is not None:
-            usage_refresh.cancel()
-        if agent_retention_worker is not None:
-            agent_retention_worker.cancel()
-        if delegation_worker is not None:
-            delegation_worker.stop()
-        if relay_consumer is not None:
-            relay_consumer.stop()
-        server.shutdown()
-        server.server_close()
-        loop.stop()
-        loop.close()
+    run_console(
+        settings,
+        build_server=lambda control, loop: WebConsoleServer(
+            (settings.conveyor_web_host, settings.conveyor_web_port),
+            WebConsoleHandler,
+            control=control,
+            loop=loop,
+            token=settings.conveyor_web_token,
+        ),
+        label="Conveyor Web Console",
+    )
 
 
 if __name__ == "__main__":

@@ -1871,11 +1871,13 @@ async def _commands(msg, port, _runner, _settings, _arg):
     from handlers.chat import chat_enabled
 
     text = "Codex Bot\n"
+    from runner.types import configured_sandbox
+    sandbox = configured_sandbox()
     if _settings is not None and chat_enabled(_settings):
-        text += "直接发文字 → 对话模型回复；需要动手时转 Codex（danger-full-access）\n"
+        text += f"直接发文字 → 对话模型回复；需要动手时转 Codex（{sandbox}）\n"
         text += "/deep → 把上一个问题交给 Codex 用工具深入查\n"
     else:
-        text += "直接发文字 → 交给 Codex 处理（danger-full-access）\n"
+        text += f"直接发文字 → 交给 Codex 处理（{sandbox}）\n"
     text += "记 xxx / /memo xxx → 写 MEMORY.md（不经 Codex）\n"
     text += "/status /last /diff /apply /discard /cancel\n"
     text += "/jobs [n] /memory [date] [cat] /journal [n]\n"

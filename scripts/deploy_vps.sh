@@ -62,6 +62,22 @@ clean_live_checkout() {
     --quiet
 }
 
+# The web console assets are no longer shipped in the repository, so every
+# deploy has to build them on the target host. Node.js (npm) is therefore a
+# hard deploy requirement; fail before cutover rather than ship a revision
+# whose console cannot be served.
+build_web_console() {
+  local root="$1"
+  command -v npm >/dev/null 2>&1 \
+    || die "npm not found: web/dist is not tracked in git, so the console must be built on the deploy host (install Node.js 22+)"
+  log "Building web console in ${root}/web ..."
+  ( cd "${root}/web" && npm ci --no-audit --no-fund && npm run build ) || return 1
+  [[ -f "${root}/web/dist/index.html" ]] || {
+    log "ERROR: ${root}/web/dist/index.html is missing after the build" >&2
+    return 1
+  }
+}
+
 write_smoke_fixture() {
   local root="$1"
   cat > "${root}/.env.test" <<EOF
@@ -208,6 +224,9 @@ log "Candidate interpreter: ${CANDIDATE_PYTHON} ($("${CANDIDATE_PYTHON}" -V 2>&1
 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 \
   "${CANDIDATE}/.venv/bin/python" -m pip install -q -r "${CANDIDATE}/requirements.txt"
 
+# A revision whose console cannot be built must never reach the live checkout.
+build_web_console "${CANDIDATE}" || die "Candidate web console build FAILED; live checkout was not changed"
+
 # Candidate smoke uses isolated placeholders only; it never needs production secrets.
 write_smoke_fixture "${CANDIDATE}"
 (
@@ -303,6 +322,9 @@ fi
 log "Syncing production Python dependencies..."
 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 .venv/bin/python -m pip install -q -r requirements.txt \
   || rollback_release "dependency sync"
+
+log "Building production web console..."
+build_web_console "${DEPLOY_PATH}" || rollback_release "web console build"
 
 # GTK bindings for the desktop chat window, only where that service exists. Non-fatal:
 # a missing build dependency must not block the deploy (the service check reports it).
