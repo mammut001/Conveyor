@@ -77,6 +77,14 @@ def check_provider_models(settings: Settings) -> CheckResult:
     env_key = str(provider.get("env_key") or "OPENAI_API_KEY")
     key = os.getenv(env_key)
     if not key:
+        # Keys saved from the web console may only be in the private overlay file.
+        try:
+            from conveyor.core.provider_config import _read_env_value, env_path
+
+            key = _read_env_value(env_path(), env_key)
+        except Exception:
+            key = None
+    if not key:
         return CheckResult("provider", False, f"{env_key} is not set (provider={provider_id})")
 
     base_url = provider.get("base_url") or ""
