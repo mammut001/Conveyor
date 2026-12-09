@@ -304,6 +304,41 @@ async def _test_unparseable_day_is_legacy() -> CheckResult:
         return CheckResult(name, False, f"raised {type(exc).__name__}: {exc}")
 
 
+async def _test_supervisor_dir_preserved() -> CheckResult:
+    """worktrees/supervisor (goal worktrees) is protected even though it is not a day- dir."""
+    name = "clean: supervisor/ dir is protected from legacy GC"
+    try:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            settings = _make_settings(tmp)
+            (settings.codex_task_root / "worktrees").mkdir(parents=True, exist_ok=True)
+            today = date(2026, 6, 4)
+            runner = CodexRunner(settings)
+            _pin_today(runner, today)
+            removed = _stub_remove_worktree(runner)
+
+            _make_daily_worktree(settings, today)
+            sup_dir = _make_legacy_worktree(settings, "supervisor")
+            goal_wt = sup_dir / "sup-abc"
+            goal_wt.mkdir(parents=True)
+            (goal_wt / "unmerged.txt").write_text("active goal work\n", encoding="utf-8")
+            _make_legacy_worktree(settings, "wt-stray")
+
+            summary = await runner.clean_old_worktrees(keep_days=7)
+            wt_root = settings.codex_task_root / "worktrees"
+            if sup_dir in removed or not sup_dir.exists():
+                return CheckResult(name, False, "supervisor/ was selected or removed")
+            if not (goal_wt / "unmerged.txt").exists():
+                return CheckResult(name, False, "supervisor goal worktree content was removed")
+            if set(removed) != {wt_root / "wt-stray"}:
+                return CheckResult(name, False, f"unexpected removes: {sorted(p.name for p in removed)}")
+            if "1 legacy worktrees" not in summary:
+                return CheckResult(name, False, f"unexpected summary: {summary!r}")
+            return CheckResult(name, True, "supervisor/ kept with its contents; only the stray removed")
+    except Exception as exc:
+        return CheckResult(name, False, f"raised {type(exc).__name__}: {exc}")
+
+
 # ---- entrypoint ----------------------------------------------------------
 
 async def main() -> int:
@@ -315,6 +350,7 @@ async def main() -> int:
         _test_uncompressed_skip,
         _test_legacy_always_removed,
         _test_unparseable_day_is_legacy,
+        _test_supervisor_dir_preserved,
     ):
         results.append(await test())
     ok = print_results(results)
