@@ -59,7 +59,6 @@ _EXECUTOR_ZH_LABELS: dict[str, str] = {
     "command-code": "Command Code",
     "codex": "Codex CLI",
     "antigravity": "Antigravity",
-    "pipishrimp": "pi-shrimp",
     "chat": "对话模型",
 }
 _NAVIGATION_ONLY_ACTIONS = frozenset({
