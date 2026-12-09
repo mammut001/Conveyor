@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from conveyor.core import provider_config
 from conveyor.core.provider_config import (
     _read_env_value,
+    activate_provider,
     env_path,
     get_provider_config,
     get_saved_provider_credentials,
@@ -138,6 +140,150 @@ class ProviderConfigTests(unittest.TestCase):
                 os.environ.pop("STEPFUN_API_KEY", None)
                 with self.assertRaisesRegex(ValueError, "api_key is required"):
                     self._save(root, env_key="STEPFUN_API_KEY", api_key="")
+
+
+class SavedProvidersTests(unittest.TestCase):
+    def _settings(self, root: Path) -> SimpleNamespace:
+        codex = root / ".codex"
+        codex.mkdir(exist_ok=True)
+        return SimpleNamespace(codex_memory_root=codex)
+
+    def _save(self, settings, env: Path, provider_id: str, env_key: str, key: str, model: str, base_url: str) -> None:
+        save_provider_config(settings, {
+            "provider_id": provider_id, "provider_name": provider_id.title(),
+            "model": model, "base_url": base_url, "wire_api": "chat",
+            "reasoning_effort": "low", "env_key": env_key, "api_key": key,
+        })
+
+    def test_saved_providers_lists_all_tables_with_active_flag_and_hints(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                self._save(settings, env, "qwen", "QWEN_API_KEY", "sk-qwen-2222", "qwen-max", "https://dashscope.example/v1")
+                result = get_provider_config(settings)
+                saved = result["saved_providers"]
+                # File order: the most recently saved provider is written first.
+                self.assertEqual([item["provider_id"] for item in saved], ["qwen", "deepseek"])
+                self.assertEqual([item["active"] for item in saved], [True, False])
+                self.assertEqual(saved[0]["api_key_hint"], "••••2222")
+                self.assertEqual(saved[1]["api_key_hint"], "••••1111")
+                self.assertTrue(all(item["api_key_configured"] for item in saved))
+                self.assertEqual(saved[0]["model"], "qwen-max")
+                self.assertEqual(saved[1]["model"], "deepseek-chat")
+                self.assertEqual(saved[1]["base_url"], "https://api.deepseek.com/v1")
+                self.assertNotIn("sk-deepseek-1111", repr(result))
+                self.assertNotIn("sk-qwen-2222", repr(result))
+
+    def test_saved_provider_without_key_is_reported_unconfigured(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            (settings.codex_memory_root / "config.toml").write_text(
+                'model = "m"\nmodel_provider = "a"\n\n[model_providers.a]\nname = "A"\n'
+                'base_url = "https://a.example/v1"\nenv_key = "A_API_KEY"\nwire_api = "chat"\n\n'
+                '[model_providers.empty]\n'
+            )
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(root / ".env")}, clear=True):
+                saved = get_provider_config(settings)["saved_providers"]
+            self.assertEqual([item["provider_id"] for item in saved], ["a", "empty"])
+            self.assertFalse(saved[0]["api_key_configured"])
+            self.assertEqual(saved[0]["api_key_hint"], "")
+            self.assertEqual(saved[0]["model"], "m")  # active provider falls back to top-level model
+            self.assertEqual(saved[1]["model"], "")
+
+    def test_activate_switches_provider_and_keeps_unrelated_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                self._save(settings, env, "qwen", "QWEN_API_KEY", "sk-qwen-2222", "qwen-max", "https://dashscope.example/v1")
+                config_file = settings.codex_memory_root / "config.toml"
+                config_file.write_text(config_file.read_text() + '\n[projects."/srv/repo"]\ntrust_level = "trusted"\n')
+                result = activate_provider(settings, "deepseek")
+                text = config_file.read_text()
+                self.assertEqual(result["provider_id"], "deepseek")
+                self.assertEqual(result["model"], "deepseek-chat")
+                self.assertEqual(result["reasoning_effort"], "low")
+                self.assertIn('[projects."/srv/repo"]', text)
+                self.assertEqual(text.count("model_reasoning_effort ="), 1)
+                self.assertEqual(text.count("[model_providers.deepseek]"), 1)
+
+                result = activate_provider(settings, "qwen", "qwen-plus")
+                text = config_file.read_text()
+                self.assertEqual(result["provider_id"], "qwen")
+                self.assertEqual(result["model"], "qwen-plus")
+                self.assertEqual(result["reasoning_effort"], "low")
+                self.assertEqual(re.findall(r"^model = ", text, re.MULTILINE), ["model = "])  # no duplicate top-level line
+                self.assertIn('model = "qwen-plus"', text)
+                self.assertIn('model_provider = "qwen"', text)
+                self.assertIn('[projects."/srv/repo"]', text)
+                self.assertEqual([item["model"] for item in result["saved_providers"]], ["qwen-plus", "deepseek-chat"])
+                self.assertNotIn("sk-qwen-2222", repr(result))
+
+    def test_remembered_model_is_reused_when_model_omitted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                self._save(settings, env, "qwen", "QWEN_API_KEY", "sk-qwen-2222", "qwen-max", "https://dashscope.example/v1")
+                result = activate_provider(settings, "deepseek")
+                self.assertEqual(result["model"], "deepseek-chat")
+                result = activate_provider(settings, "qwen")
+                self.assertEqual(result["model"], "qwen-max")
+                self.assertEqual(result["provider_id"], "qwen")
+
+    def test_activate_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                with self.assertRaisesRegex(ValueError, "没有找到这个服务商"):
+                    activate_provider(settings, "missing")
+                with self.assertRaises(ValueError):
+                    activate_provider(settings, "Bad Id!")
+                # Saved table without a key and without a remembered model: model error comes first.
+                (settings.codex_memory_root / "config.toml").write_text(
+                    (settings.codex_memory_root / "config.toml").read_text()
+                    + '\n[model_providers.nokey]\nname = "NoKey"\nbase_url = "https://nokey.example/v1"\nenv_key = "NOKEY_API_KEY"\nwire_api = "chat"\n'
+                )
+                with self.assertRaisesRegex(ValueError, "请先为这个服务商选择一个模型"):
+                    activate_provider(settings, "nokey")
+                with self.assertRaisesRegex(ValueError, "这个服务商还没有添加密钥"):
+                    activate_provider(settings, "nokey", "some-model")
+                # A local service needs no key.
+                (settings.codex_memory_root / "config.toml").write_text(
+                    (settings.codex_memory_root / "config.toml").read_text()
+                    + '\n[model_providers.ollama]\nname = "Ollama"\nbase_url = "http://localhost:11434/v1"\nenv_key = "OLLAMA_API_KEY"\nwire_api = "chat"\n'
+                )
+                self.assertEqual(activate_provider(settings, "ollama", "llama3")["model"], "llama3")
+
+    def test_repeated_saves_do_not_duplicate_remembered_models_table(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                self._save(settings, env, "qwen", "QWEN_API_KEY", "sk-qwen-2222", "qwen-max", "https://dashscope.example/v1")
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "", "deepseek-reasoner", "https://api.deepseek.com/v1")
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "", "deepseek-chat", "https://api.deepseek.com/v1")
+                text = (settings.codex_memory_root / "config.toml").read_text()
+                self.assertEqual(text.count("[conveyor_provider_models]"), 1)
+                self.assertEqual(text.count("deepseek = "), 1)
+                self.assertEqual(text.count("qwen = "), 1)
+                self.assertNotIn("api_key", text)
+                self.assertNotIn("sk-", text)
+                models = {item["provider_id"]: item["model"] for item in get_provider_config(settings)["saved_providers"]}
+                self.assertEqual(models, {"deepseek": "deepseek-chat", "qwen": "qwen-max"})
 
 
 class ChatTierFallbackTests(unittest.TestCase):

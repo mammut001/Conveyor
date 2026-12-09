@@ -23,6 +23,10 @@ _PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 _ASSIGNMENT_RE = re.compile(r'^\s*([A-Za-z0-9_-]+)\s*=\s*"((?:\\.|[^"\\])*)"\s*(?:#.*)?$')
 _SECTION_RE = re.compile(r"^\s*\[([^]]+)]\s*(?:#.*)?$")
+_KEY_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
+# Last model used with each provider, kept outside [model_providers.*] (codex reads those tables).
+_REMEMBERED_SECTION = "conveyor_provider_models"
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
 def _decode_toml_string(value: str) -> str:
@@ -53,6 +57,8 @@ def _parse_simple_config(text: str) -> tuple[dict[str, str], dict[str, dict[str,
         match = _SECTION_RE.match(line)
         if match:
             section = match.group(1)
+            if section.startswith("model_providers."):
+                providers.setdefault(section[len("model_providers."):], {})
             continue
         assignment = _ASSIGNMENT_RE.match(line)
         if not assignment:
@@ -65,6 +71,72 @@ def _parse_simple_config(text: str) -> tuple[dict[str, str], dict[str, dict[str,
             provider_id = section[len("model_providers."):]
             providers.setdefault(provider_id, {})[key] = value
     return top, providers
+
+
+def _parse_remembered_models(text: str) -> dict[str, str]:
+    models: dict[str, str] = {}
+    section = ""
+    for line in text.splitlines():
+        match = _SECTION_RE.match(line)
+        if match:
+            section = match.group(1)
+            continue
+        assignment = _ASSIGNMENT_RE.match(line)
+        if section == _REMEMBERED_SECTION and assignment:
+            key, raw = assignment.groups()
+            models[key] = _decode_toml_string(raw)
+    return models
+
+
+def _set_remembered_model(text: str, provider_id: str, model: str) -> str:
+    """Set one provider's entry in [conveyor_provider_models]; other lines stay untouched."""
+    entry = f"{provider_id} = {_toml_string(model)}"
+    output: list[str] = []
+    header_index: int | None = None
+    in_section = False
+    for line in text.splitlines():
+        match = _SECTION_RE.match(line)
+        if match:
+            in_section = match.group(1) == _REMEMBERED_SECTION
+            if in_section and header_index is None:
+                header_index = len(output)
+            output.append(line)
+            continue
+        assignment = _ASSIGNMENT_RE.match(line)
+        if in_section and assignment and assignment.group(1) == provider_id:
+            continue
+        output.append(line)
+    if header_index is None:
+        body = "\n".join(output).strip()
+        return (body + "\n\n" if body else "") + f"[{_REMEMBERED_SECTION}]\n{entry}\n"
+    insert_at = header_index + 1
+    for index in range(header_index + 1, len(output)):
+        if _SECTION_RE.match(output[index]):
+            break
+        if _ASSIGNMENT_RE.match(output[index]):
+            insert_at = index + 1
+    output.insert(insert_at, entry)
+    return "\n".join(output) + "\n"
+
+
+def _set_top_level_keys(text: str, values: dict[str, str]) -> str:
+    """Rewrite only the given top-level (before any [section]) keys; everything else is kept."""
+    output: list[str] = []
+    seen: set[str] = set()
+    in_top = True
+    for line in text.splitlines():
+        if _SECTION_RE.match(line):
+            in_top = False
+        key_match = _KEY_LINE_RE.match(line) if in_top else None
+        if key_match and key_match.group(1) in values:
+            name = key_match.group(1)
+            if name not in seen:
+                seen.add(name)
+                output.append(f"{name} = {_toml_string(values[name])}")
+            continue
+        output.append(line)
+    missing = [f"{name} = {_toml_string(value)}" for name, value in values.items() if name not in seen]
+    return "\n".join(missing + output) + "\n"
 
 
 def secrets_overlay_path() -> Path:
@@ -116,6 +188,12 @@ def chat_model_configured(settings: Any) -> bool:
     return bool(model and key)
 
 
+def _key_hint(secret: str | None) -> str:
+    if secret and len(secret) >= 4:
+        return f"••••{secret[-4:]}"
+    return "••••" if secret else ""
+
+
 def get_provider_config(settings: Any) -> dict[str, Any]:
     path = config_path(settings)
     text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
@@ -138,11 +216,31 @@ def get_provider_config(settings: Any) -> dict[str, Any]:
         **effective,
         "config_revision": revision,
         "api_key_configured": bool(secret),
-        "api_key_hint": f"••••{secret[-4:]}" if secret and len(secret) >= 4 else ("••••" if secret else ""),
+        "api_key_hint": _key_hint(secret),
         "config_path": str(path),
         # Any usable chat model, not only the one saved through 模型设置.
         "chat_model_configured": bool(secret and effective["model"]) or chat_model_configured(settings),
     }
+    remembered = _parse_remembered_models(text)
+    result["saved_providers"] = []
+    for saved_id, saved in providers.items():
+        saved_env = saved.get("env_key") or "OPENAI_API_KEY"
+        saved_secret = os.getenv(saved_env) or _read_env_value(env_path(), saved_env)
+        is_active = saved_id == provider_id
+        model_name = remembered.get(saved_id, "")
+        if not model_name and is_active:
+            model_name = effective["model"]
+        result["saved_providers"].append({
+            "provider_id": saved_id,
+            "provider_name": saved.get("name", saved_id),
+            "base_url": saved.get("base_url", ""),
+            "wire_api": saved.get("wire_api", "responses"),
+            "env_key": saved_env,
+            "api_key_configured": bool(saved_secret),
+            "api_key_hint": _key_hint(saved_secret),
+            "model": model_name,
+            "active": is_active,
+        })
     try:
         from conveyor.core.provider_health import get_provider_health
         result["health"] = get_provider_health(settings).snapshot(provider_id, revision)
@@ -310,7 +408,8 @@ def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, An
         raise ValueError("api_key is required because no key is currently configured")
     path = config_path(settings)
     existing = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-    _atomic_write(path, _replace_provider_config(existing, values))
+    new_text = _replace_provider_config(existing, values)
+    _atomic_write(path, _set_remembered_model(new_text, values["provider_id"], values["model"]))
     if values["api_key"]:
         try:
             _update_env(env_path(), values["env_key"], values["api_key"])
@@ -328,6 +427,37 @@ def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, An
     try:
         from conveyor.core.provider_health import get_provider_health
         get_provider_health(settings).reset(values["provider_id"])
+    except Exception:
+        pass
+    return get_provider_config(settings)
+
+
+def activate_provider(settings: Any, provider_id: str, model: str | None = None) -> dict[str, Any]:
+    """Make a saved provider the active one (top-level model_provider + model)."""
+    pid = str(provider_id or "").strip().lower()
+    if not _PROVIDER_ID_RE.fullmatch(pid):
+        raise ValueError("provider_id must start with a letter and contain only a-z, 0-9, _ or -")
+    path = config_path(settings)
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    _top, providers = _parse_simple_config(text)
+    if pid not in providers:
+        raise ValueError("没有找到这个服务商")
+    provider = providers[pid]
+    chosen = str(model or "").strip() or _parse_remembered_models(text).get(pid, "").strip()
+    if not chosen:
+        raise ValueError("请先为这个服务商选择一个模型")
+    if len(chosen) > 120:
+        raise ValueError("model must be 1-120 characters")
+    env_key = provider.get("env_key") or "OPENAI_API_KEY"
+    secret = os.getenv(env_key) or _read_env_value(env_path(), env_key)
+    is_local = urlparse(provider.get("base_url", "")).hostname in _LOCAL_HOSTS
+    if not secret and not is_local:
+        raise ValueError("这个服务商还没有添加密钥")
+    new_text = _set_top_level_keys(text, {"model": chosen, "model_provider": pid})
+    _atomic_write(path, _set_remembered_model(new_text, pid, chosen))
+    try:
+        from conveyor.core.provider_health import get_provider_health
+        get_provider_health(settings).reset(pid)
     except Exception:
         pass
     return get_provider_config(settings)

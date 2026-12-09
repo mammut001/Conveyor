@@ -18,7 +18,9 @@ from conveyor.core.redaction import redact_text, truncate
 from conveyor.core.runtime_control import COMMAND_CANCEL, get_runtime_control
 from conveyor.core.transcript_store import get_transcript_store, session_identity
 from conveyor.core.refinement_store import RefinementStore
-from conveyor.core.provider_config import chat_model_configured, get_provider_config, save_provider_config
+from conveyor.core.provider_config import (
+    activate_provider, chat_model_configured, get_provider_config, save_provider_config,
+)
 
 
 class WebControl:
@@ -79,6 +81,15 @@ class WebControl:
     def update_provider_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Atomically persist the provider and its optional replacement key."""
         return save_provider_config(self.settings, payload)
+
+    def activate_provider_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Choose which saved provider (and model) the console uses."""
+        model = payload.get("model")
+        return activate_provider(
+            self.settings,
+            str(payload.get("provider_id") or ""),
+            None if model is None else str(model),
+        )
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         item = self.queue.job_snapshot(job_id)

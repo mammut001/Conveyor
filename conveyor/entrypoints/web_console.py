@@ -1871,6 +1871,20 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 except Exception:
                     logger.warning("Failed clearing worker checks after provider update", exc_info=True)
                 self._json(HTTPStatus.OK, {"ok": True, "config": result})
+            elif parsed.path == "/api/config/provider/activate":
+                payload = body if isinstance(body, dict) else {}
+                try:
+                    result = self.server.control.activate_provider_config(payload)
+                except ValueError as exc:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                # Choosing another provider makes the last worker check describe the wrong setup: clear it.
+                try:
+                    from conveyor.agents import workers as workers_mod
+                    workers_mod.clear_worker_checks(self.server.control.settings)
+                except Exception:
+                    logger.warning("Failed clearing worker checks after provider activation", exc_info=True)
+                self._json(HTTPStatus.OK, {"ok": True, "config": result})
             elif parsed.path == "/api/config/intent-decider":
                 settings = getattr(self.server.control, "settings", None)
                 if settings is None:
