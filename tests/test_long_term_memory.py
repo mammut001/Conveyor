@@ -28,6 +28,7 @@ def _settings(tmp: Path, **overrides) -> Settings:
     defaults = {
         "telegram_bot_token": "fake-token",
         "telegram_allowed_user_id": 12345,
+        "lark_allowed_open_id": "ou_owner",
         "codex_workspace_root": tmp / "ws",
         "codex_bin": "codex",
         "codex_task_root": tmp / "tasks",

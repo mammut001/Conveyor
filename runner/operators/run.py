@@ -26,7 +26,7 @@ from uuid import uuid4
 from runner._paths import RUNNER_HOME
 from runner.attachments import prompt_images
 from runner.file_lock import file_lock, async_gate
-from runner.types import Job, JobMode, JobState, ProgressCallback
+from runner.types import Job, JobMode, JobState, ProgressCallback, sandbox_network_enabled
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
@@ -558,6 +558,11 @@ def _codex_command(self, job: Job) -> list[str]:
         # One comma-joined value followed by a flag, so the variadic
         # --image option cannot swallow the trailing "-" (stdin prompt).
         command[2:2] = ["--image", ",".join(str(p) for p in images)]
+    if job.sandbox == "workspace-write" and sandbox_network_enabled():
+        # Codex disables network in workspace-write unless this key is set;
+        # jobs need it for package installs and web fetches. It goes last so
+        # the flag right after --image's value stays a long option.
+        command[-1:-1] = ["-c", "sandbox_workspace_write.network_access=true"]
     return command
 
 

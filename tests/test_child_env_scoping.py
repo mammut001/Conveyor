@@ -27,6 +27,9 @@ def _make_settings(root: Path, **kwargs) -> Settings:
         "codex_retry_429_delays_seconds": (),
         "codex_memory_root": state_root / "memory",
         "user_timezone": "UTC",
+        # These tests cover the provider-key scoping flag, which only applies
+        # when the strict allowlist is off.
+        "env_isolation": False,
     }
     defaults.update(kwargs)
     return Settings(**defaults)

@@ -130,9 +130,10 @@ def build_default_vps_node(
 ) -> NodeInfo:
     """Construct the always-on VPS node.
 
-    The VPS is online because the bot is running on it; there is
-    no heartbeat protocol at the moment. ``last_seen_at`` is
-    ``None`` (intentional — the VPS is the host itself).
+    The VPS is online because the bot is running on it, so it records no
+    heartbeat; ``last_seen_at`` stays ``None`` (intentional — the VPS is the
+    host itself). Desktop nodes do report heartbeats through
+    ``nodes/state.record_heartbeat``.
     """
     return NodeInfo(
         node_id=node_id,

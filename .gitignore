@@ -6,6 +6,7 @@ __pycache__/
 
 # Local virtualenv (VPS uses its own; the local one is just for memo_smoke et al)
 .venv/
+.venv*/
 venv/
 
 # Local env files. The VPS .env is never in the repo (deploy.sh excludes it).
@@ -65,6 +66,7 @@ menubar-agent/build/
 /$HOME
 /.workbuddy
 web/node_modules/
+web/dist/
 vendor/pi/node_modules/
 web/test-results/
 web/playwright-report/

@@ -8,27 +8,22 @@ added here.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import sys
-import threading
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlparse
 
 from conveyor.core.config import load_runtime_settings
-from handlers.job_queue import get_job_queue
 from conveyor.core.logging_setup import configure_logging
 from conveyor.core.redaction import redact_text
-from runner import CodexRunner, create_runtime_runner
 from conveyor.entrypoints.web_console import (
     WebConsoleHandler,
     WebConsoleServer,
-    start_extra_listeners,
+    run_console,
     validate_codex_bin,
     validate_web_config,
 )
-from conveyor.web.web_control import WebControl
 from conveyor.desktop.web_takeover import WebTakeover
 
 logger = logging.getLogger("conveyor.web")
@@ -154,67 +149,19 @@ def main() -> None:
         "enabled" if settings.conveyor_takeover_enabled else "disabled",
     )
 
-    # Tool modules import each other. Finish registration on the startup thread
-    # before HTTP and background workers can concurrently import the registry.
-    from personal_tools.registry import register_personal_tools
-    register_personal_tools()
-
-    runner = create_runtime_runner(settings)
-    queue = get_job_queue()
-    queue.configure(settings, runner, recover=False)
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    control = WebControl(settings, runner, queue)
     takeover = WebTakeover(settings)
-    server = TakeoverWebConsoleServer(
-        (settings.conveyor_web_host, settings.conveyor_web_port),
-        TakeoverWebConsoleHandler,
-        control=control,
-        loop=loop,
-        token=settings.conveyor_web_token,
-        takeover=takeover,
+    run_console(
+        settings,
+        build_server=lambda control, loop: TakeoverWebConsoleServer(
+            (settings.conveyor_web_host, settings.conveyor_web_port),
+            TakeoverWebConsoleHandler,
+            control=control,
+            loop=loop,
+            token=settings.conveyor_web_token,
+            takeover=takeover,
+        ),
+        label="Conveyor Web Workbench",
     )
-    thread = threading.Thread(
-        target=server.serve_forever,
-        name="conveyor-web-http",
-        daemon=True,
-    )
-    thread.start()
-    from conveyor.entrypoints.background_workers import start_background_workers
-    workers = start_background_workers(loop, server, settings, runner)
-    usage_refresh = workers.usage_refresh
-    agent_retention_worker = workers.agent_retention_worker
-    delegation_worker = workers.delegation_worker
-    relay_consumer = workers.relay_consumer
-    logger.info(
-        "Conveyor Web Workbench listening on http://%s:%d",
-        settings.conveyor_web_host,
-        settings.conveyor_web_port,
-    )
-    start_extra_listeners(server, settings)
-    try:
-        loop.run_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        worker_tasks = []
-        if usage_refresh is not None:
-            usage_refresh.cancel()
-        if agent_retention_worker is not None:
-            agent_retention_worker.cancel()
-            worker_tasks.append(agent_retention_worker)
-        if delegation_worker is not None:
-            delegation_worker.stop()
-            if delegation_worker.task is not None:
-                worker_tasks.append(delegation_worker.task)
-        if worker_tasks:
-            loop.run_until_complete(asyncio.gather(*worker_tasks, return_exceptions=True))
-        if relay_consumer is not None:
-            relay_consumer.stop()
-        server.shutdown()
-        server.server_close()
-        loop.stop()
-        loop.close()
 
 
 if __name__ == "__main__":

@@ -1106,27 +1106,32 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
         )
 
     # 7d. Audit row + honest payload.
-    if not _record_audit(
+    audit_recorded = _record_audit(
         settings,
         scope,
         source_branch=source_branch,
         target_branch=target_branch,
         merge_commit=merge_commit,
-    ):
-        # The merge itself is done and reported honestly; the missing audit row
-        # is an operator-visible error, not a reason to lie about the merge.
+    )
+    payload = {
+        "merged": True,
+        "target_branch": target_branch,
+        "merge_commit": merge_commit,
+        "files_changed": _merge_file_count(settings, main_path, merge_commit),
+        "audit_recorded": audit_recorded,
+    }
+    if not audit_recorded:
+        # The merge itself is done and reported honestly; a missing audit row
+        # must reach the owner instead of only the log, or the one record of
+        # what landed on the default branch is the operator's memory.
         log.error(
             "merge of %s into %s succeeded but no audit row was written (worktree %s)",
             source_branch,
             target_branch,
             scope["worktree_id"],
         )
-    return {
-        "merged": True,
-        "target_branch": target_branch,
-        "merge_commit": merge_commit,
-        "files_changed": _merge_file_count(settings, main_path, merge_commit),
-    }
+        payload["warning"] = "合并已经完成，但审计记录没有写进去；请手动记下这次合并的提交。"
+    return payload
 
 
 def merge_worktree(settings: Any, worktree_id: Any, body: Any) -> dict[str, Any]:

@@ -87,6 +87,10 @@ class Settings:
     conveyor_web_extra_hosts: tuple[str, ...] = ()
     conveyor_web_port: int = 8787
     conveyor_web_token: str | None = None  # SENSITIVE
+    # The console serves plain HTTP. Binding anything that is not a loopback or
+    # private address needs this explicit acknowledgement, because the bearer
+    # token would otherwise travel unencrypted over the internet.
+    conveyor_web_allow_plaintext: bool = False
     conveyor_event_retention_per_job: int = 2000
     # Gmail App Password backend (P3.3). All optional; gmail.status reports
     # missing config gracefully. OAuth is a future phase.
@@ -261,7 +265,7 @@ class Settings:
     skills_enabled: bool = False
     workflows_enabled: bool = False
     child_env_scope_provider_keys: bool = False
-    env_isolation: bool = False
+    env_isolation: bool = True
     egress_proxy_enabled: bool = False
     egress_allowlist: str = ""
     egress_allow_private_cidrs: str = ""
@@ -586,6 +590,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         ),
         "conveyor_web_port": _int_env("CONVEYOR_WEB_PORT", 8787),
         "conveyor_web_token": os.getenv("CONVEYOR_WEB_TOKEN") or None,
+        "conveyor_web_allow_plaintext": os.getenv("CONVEYOR_WEB_ALLOW_PLAINTEXT", "false").strip().lower() in ("true", "1", "yes", "on"),
         "conveyor_event_retention_per_job": _int_env("CONVEYOR_EVENT_RETENTION_PER_JOB", 2000),
         # Gmail App Password backend (P3.3)
         "gmail_backend": os.getenv("GMAIL_BACKEND") or None,
@@ -817,7 +822,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "workflows_enabled": os.getenv(
             "CONVEYOR_WORKFLOWS_ENABLED", "false"
         ).strip().lower() in ("true", "1", "yes", "on"),
-        "env_isolation": os.getenv("CONVEYOR_ENV_ISOLATION", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "env_isolation": os.getenv("CONVEYOR_ENV_ISOLATION", "true").strip().lower() in ("true", "1", "yes", "on"),
         "egress_proxy_enabled": os.getenv("CONVEYOR_EGRESS_PROXY", "false").strip().lower() in ("true", "1", "yes", "on"),
         "egress_allowlist": os.getenv("CONVEYOR_EGRESS_ALLOWLIST", "").strip(),
         "egress_allow_private_cidrs": os.getenv("CONVEYOR_EGRESS_ALLOW_PRIVATE_CIDRS", "").strip(),
