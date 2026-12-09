@@ -1,8 +1,10 @@
 """Safe, minimal editing of the active Codex provider configuration."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -13,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+
+logger = logging.getLogger(__name__)
 
 _TOP_LEVEL_KEYS = ("model", "model_provider", "model_reasoning_effort")
 _PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
@@ -63,7 +67,15 @@ def _parse_simple_config(text: str) -> tuple[dict[str, str], dict[str, dict[str,
     return top, providers
 
 
-def _read_env_value(path: Path, key: str) -> str | None:
+def secrets_overlay_path() -> Path:
+    """Private file for API keys when the real .env cannot be written (e.g. owned by another user)."""
+    configured = os.getenv("CONVEYOR_PROVIDER_SECRETS_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".local" / "share" / "conveyor" / "provider-secrets.env"
+
+
+def _lookup_env_file(path: Path, key: str) -> str | None:
     if not path.exists():
         return None
     prefix = f"{key}="
@@ -71,6 +83,15 @@ def _read_env_value(path: Path, key: str) -> str | None:
         if raw.startswith(prefix):
             return raw[len(prefix):].strip().strip("'\"") or None
     return None
+
+
+def _read_env_value(path: Path, key: str) -> str | None:
+    if path.resolve() == env_path():
+        # The overlay wins: it only holds keys written because .env was not writable.
+        overlay_value = _lookup_env_file(secrets_overlay_path(), key)
+        if overlay_value:
+            return overlay_value
+    return _lookup_env_file(path, key)
 
 
 def _config_revision(values: dict[str, str]) -> str:
@@ -253,6 +274,33 @@ def _update_env(path: Path, key: str, value: str) -> None:
     _atomic_write(path, "\n".join(updated) + "\n", existing_mode)
 
 
+def _is_unwritable(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EROFS)
+
+
+def _save_overlay_key(key: str, value: str) -> None:
+    overlay = secrets_overlay_path()
+    try:
+        if not overlay.parent.exists():
+            overlay.parent.mkdir(parents=True, mode=0o700)
+        _update_env(overlay, key, value)
+    except OSError:
+        # Deliberately no chained cause: keep the key out of any traceback text.
+        raise ValueError("无法保存 API key：服务器上的配置文件不可写") from None
+
+
+def _remove_env_key(path: Path, key: str) -> None:
+    if not path.exists():
+        return
+    prefix = f"{key}="
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    kept = [line for line in lines if not line.startswith(prefix)]
+    if len(kept) == len(lines):
+        return
+    existing_mode = stat.S_IMODE(path.stat().st_mode) & 0o600
+    _atomic_write(path, "\n".join(kept) + "\n" if kept else "", existing_mode)
+
+
 def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, Any]:
     values = _validate(payload)
     existing_key = os.getenv(values["env_key"]) or _read_env_value(env_path(), values["env_key"])
@@ -264,7 +312,18 @@ def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, An
     existing = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
     _atomic_write(path, _replace_provider_config(existing, values))
     if values["api_key"]:
-        _update_env(env_path(), values["env_key"], values["api_key"])
+        try:
+            _update_env(env_path(), values["env_key"], values["api_key"])
+        except OSError as exc:
+            if not _is_unwritable(exc):
+                raise
+            _save_overlay_key(values["env_key"], values["api_key"])
+        else:
+            # A stale overlay value must never shadow the key just written to .env.
+            try:
+                _remove_env_key(secrets_overlay_path(), values["env_key"])
+            except OSError:
+                logger.warning("Could not clear stale provider key from secrets overlay")
         os.environ[values["env_key"]] = values["api_key"]
     try:
         from conveyor.core.provider_health import get_provider_health
