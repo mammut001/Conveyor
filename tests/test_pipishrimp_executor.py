@@ -77,6 +77,10 @@ elif mode == "exit3":
     print(json.dumps(result), flush=True)
     sys.stderr.write("boom\n")
     sys.exit(3)
+elif mode == "raw_exit1":
+    for item in result:
+        print(item if isinstance(item, str) else json.dumps(item), flush=True)
+    sys.exit(1)
 '''
 
 
@@ -132,6 +136,25 @@ def _base_env(tmp: Path, **extra: str) -> dict[str, str]:
     }
     env.update(extra)
     return env
+
+
+_RESULT_FAILED_EMPTY = {
+    "costUsd": None, "durationMs": 255, "exitCode": 1, "filesChanged": [], "isError": True,
+    "result": "", "sessionId": "sess-1", "status": "failed", "toolCalls": 0, "type": "result", "usage": None,
+}
+# Provider rejection as pipishrimp streams it: an error event, then the result record.
+_ERR_EVENT_PROVIDER = (
+    '{"sessionId":"sess-1","turnId":"turn-1","seq":1,"type":"error","error":"model stream failed: '
+    'provider http error: {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"not_found_error\\",'
+    '\\"message\\":\\"model: no-such-model-xyz\\"},\\"request_id\\":\\"req_1\\"}"}'
+)
+_ERR_EVENT_WITH_KEY = (
+    '{"sessionId":"sess-1","turnId":"turn-1","seq":1,"type":"error","error":"model stream failed: '
+    'provider http error: invalid x-api-key sk-ant-abc123def456ghi789"}'
+)
+_RESULT_ACCEPTED = dict(_RESULT_OK, status="accepted", isError=False, exitCode=0, result="OK")
+_RESULT_ACCEPT_FAILED = dict(_RESULT_OK, status="failed", isError=True, exitCode=1,
+                             result="accept check failed: exit status 1")
 
 
 class PipishrimpExecutorTestBase(unittest.TestCase):
@@ -249,6 +272,56 @@ class PipishrimpParserTests(unittest.TestCase):
         self.assertTrue(meta2["is_error"])
         self.assertEqual(meta2["error"], "stopped")
 
+    def test_accepted_status_is_success(self) -> None:
+        text, meta = _parse_pipishrimp_stream(self._ndjson(_RESULT_ACCEPTED))
+        self.assertEqual(text, "OK")
+        self.assertFalse(meta["is_error"])
+        self.assertEqual(meta["subtype"], "success")
+        self.assertNotIn("error_kind", meta)
+
+    def test_accepted_status_with_is_error_still_fails(self) -> None:
+        _, meta = _parse_pipishrimp_stream(self._ndjson(dict(_RESULT_ACCEPTED, isError=True)))
+        self.assertTrue(meta["is_error"])
+
+    def test_failed_accept_uses_result_text_as_error(self) -> None:
+        text, meta = _parse_pipishrimp_stream(self._ndjson(_RESULT_ACCEPT_FAILED))
+        self.assertEqual(text, "accept check failed: exit status 1")
+        self.assertTrue(meta["is_error"])
+        self.assertEqual(meta["error"], "accept check failed: exit status 1")
+        self.assertEqual(meta["error_kind"], "executor_error")
+
+    def test_provider_error_event_surfaces_when_result_text_empty(self) -> None:
+        text, meta = _parse_pipishrimp_stream(
+            _ERR_EVENT_PROVIDER + "\n" + json.dumps(_RESULT_FAILED_EMPTY) + "\n")
+        self.assertEqual(text, "")
+        self.assertTrue(meta["is_error"])
+        self.assertIn("not_found_error", meta["error"])
+        self.assertIn("model: no-such-model-xyz", meta["error"])
+        self.assertEqual(meta["error_kind"], "provider_error")
+
+    def test_result_text_wins_over_error_event(self) -> None:
+        _, meta = _parse_pipishrimp_stream(self._ndjson(
+            {"type": "error", "error": "earlier event"}, dict(_RESULT_FAILED_EMPTY, result="real detail")))
+        self.assertEqual(meta["error"], "real detail")
+        self.assertEqual(meta["error_kind"], "executor_error")
+
+    def test_error_event_without_provider_marker_is_executor_error(self) -> None:
+        _, meta = _parse_pipishrimp_stream(self._ndjson(
+            {"type": "error", "error": {"code": "boom"}}, _RESULT_FAILED_EMPTY))
+        self.assertEqual(meta["error_kind"], "executor_error")
+        self.assertIn('"code": "boom"', meta["error"])
+
+    def test_error_event_text_is_redacted(self) -> None:
+        _, meta = _parse_pipishrimp_stream(self._ndjson(
+            {"type": "error", "error": "provider http error: sk-ant-abc123def456ghi789"}, _RESULT_FAILED_EMPTY))
+        self.assertNotIn("sk-ant-abc123def456ghi789", meta["error"])
+        self.assertIn("[REDACTED]", meta["error"])
+
+    def test_no_error_event_and_empty_result_keeps_status_fallback(self) -> None:
+        _, meta = _parse_pipishrimp_stream(self._ndjson(_RESULT_FAILED_EMPTY))
+        self.assertEqual(meta["error"], "pipishrimp status failed")
+        self.assertEqual(meta["error_kind"], "executor_error")
+
 
 class PipishrimpRunTests(PipishrimpExecutorTestBase):
     def setUp(self) -> None:
@@ -287,6 +360,33 @@ class PipishrimpRunTests(PipishrimpExecutorTestBase):
         result = self._run(ANALYST, self._fake("no_result"))
         self.assertFalse(result.success)
         self.assertIn("no result record", result.error)
+
+    def test_accepted_run_succeeds(self) -> None:
+        result = self._run(ANALYST, self._fake("ok", _RESULT_ACCEPTED))
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(result.output, "OK")
+        self.assertFalse(result.evidence.get("meta", {}).get("is_error"))
+
+    def test_failed_accept_run_fails_with_result_text(self) -> None:
+        result = self._run(ANALYST, self._fake("raw_exit1", [json.dumps(_RESULT_ACCEPT_FAILED)]))
+        self.assertFalse(result.success)
+        self.assertIn("accept check failed: exit status 1", result.error)
+
+    def test_provider_error_event_reaches_execution_error(self) -> None:
+        result = self._run(ANALYST, self._fake("raw_exit1", [_ERR_EVENT_PROVIDER, json.dumps(_RESULT_FAILED_EMPTY)]))
+        self.assertFalse(result.success)
+        self.assertIn("not_found_error", result.error)
+        self.assertIn("model: no-such-model-xyz", result.error)
+        self.assertNotEqual(result.error, "pipishrimp status failed")
+        meta = result.evidence.get("meta", {})
+        self.assertEqual(meta.get("error_kind"), "provider_error")
+
+    def test_provider_error_detail_is_redacted_end_to_end(self) -> None:
+        result = self._run(ANALYST, self._fake("raw_exit1", [_ERR_EVENT_WITH_KEY, json.dumps(_RESULT_FAILED_EMPTY)]))
+        self.assertFalse(result.success)
+        self.assertIn("provider http error", result.error)
+        self.assertNotIn("sk-ant-abc123def456ghi789", result.error)
+        self.assertNotIn("sk-ant-abc123def456ghi789", json.dumps(result.evidence))
 
     def test_non_zero_exit_fails(self) -> None:
         result = self._run(IMPLEMENTER, self._fake("exit3"))

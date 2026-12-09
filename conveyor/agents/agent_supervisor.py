@@ -5205,13 +5205,20 @@ def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     return final_text, meta
 
 
+_PIPISHRIMP_SUCCESS_STATUSES = frozenset({"complete", "accepted"})
+
+
 def _parse_pipishrimp_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     """Parse ``pipishrimp run --json`` NDJSON: the last ``type == "result"`` record wins.
 
-    ``isError`` or a status other than ``complete`` marks the run failed, with the
-    result text as the error. Usage is reported as ``meta['usage']`` in the
-    snake_case keys the usage accounting reads; cache-write tokens are not counted
-    as cached input.
+    Statuses ``complete`` and ``accepted`` (``--accept`` passed) are successes. Any
+    other status, or ``isError`` true, marks the run failed. The failure detail is
+    the result text; when that is empty, the last ``type == "error"`` event's text
+    (e.g. a provider rejection emitted before the result record) is used instead.
+    That detail lands in ``meta['error']`` and ``meta['error_kind']`` is set to
+    ``provider_error`` or ``executor_error``. Usage is reported as ``meta['usage']``
+    in the snake_case keys the usage accounting reads; cache-write tokens are not
+    counted as cached input.
     """
     missing = {
         "is_error": True,
@@ -5222,6 +5229,7 @@ def _parse_pipishrimp_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     if not isinstance(stdout, str):
         return "", missing
     record: dict[str, Any] | None = None
+    last_error_event = ""
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -5230,14 +5238,23 @@ def _parse_pipishrimp_stream(stdout: str) -> tuple[str, dict[str, Any]]:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and obj.get("type") == "result":
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "result":
             record = obj
+        elif obj.get("type") == "error":
+            err = obj.get("error")
+            if err is None:
+                continue
+            err_text = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)
+            if err_text.strip():
+                last_error_event = err_text.strip()
     if record is None:
         return "", missing
 
     text = str(record.get("result") or "")
     status = str(record.get("status") or "")
-    is_error = bool(record.get("isError")) or status != "complete"
+    is_error = bool(record.get("isError")) or status not in _PIPISHRIMP_SUCCESS_STATUSES
     usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
     raw_usage: dict[str, Any] = {
         "input_tokens": usage.get("inputTokens"),
@@ -5265,8 +5282,11 @@ def _parse_pipishrimp_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     if clean_usage:
         meta["usage"] = clean_usage
     if is_error:
-        detail = redact_text(text.strip()) or f"pipishrimp status {status or 'unknown'}"
+        result_detail = redact_text(text.strip())
+        event_detail = redact_text(last_error_event) if last_error_event else ""
+        detail = result_detail or event_detail or f"pipishrimp status {status or 'unknown'}"
         meta["error"] = detail[:300]
+        meta["error_kind"] = "provider_error" if "provider http error" in detail else "executor_error"
     return text, meta
 
 
