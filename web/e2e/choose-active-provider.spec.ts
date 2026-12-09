@@ -17,9 +17,17 @@ function providerConfig(rows: SavedRow[]) {
   }
 }
 
-async function installApi(page: Page) {
+type InstallOptions = {
+  /** Replaces the default saved rows. */
+  rows?: SavedRow[]
+  /** Makes POST /api/config/provider/activate fail with this status and server error text. */
+  activateFailure?: { status: number; error: string }
+}
+
+async function installApi(page: Page, options: InstallOptions = {}) {
   const activateBodies: Record<string, unknown>[] = []
-  const rows: SavedRow[] = [
+  const saveBodies: Record<string, unknown>[] = []
+  const rows: SavedRow[] = options.rows ?? [
     {
       provider_id: 'deepseek', provider_name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', wire_api: 'chat',
       env_key: 'DEEPSEEK_API_KEY', api_key_configured: true, api_key_hint: '••••8a34', model: 'deepseek-chat', active: true,
@@ -51,9 +59,14 @@ async function installApi(page: Page) {
     if (path === '/api/events/stream') return route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: '' })
     if (path === '/api/computer/status') return json({ armed: false, arm_remaining_seconds: 0, screenshots: [], screen_preview_enabled: false })
     if (path === '/api/config/provider' && method === 'GET') return json({ config: providerConfig(rows) })
+    if (path === '/api/config/provider' && method === 'POST') {
+      saveBodies.push(request.postDataJSON() as Record<string, unknown>)
+      return json({ config: providerConfig(rows) })
+    }
     if (path === '/api/config/provider/activate' && method === 'POST') {
       const body = request.postDataJSON() as { provider_id: string; model?: string }
       activateBodies.push(body)
+      if (options.activateFailure) return json({ error: options.activateFailure.error }, options.activateFailure.status)
       for (const row of rows) {
         row.active = row.provider_id === body.provider_id
         if (row.active && body.model) row.model = body.model
@@ -63,7 +76,7 @@ async function installApi(page: Page) {
     return json({ items: [], approvals: [], sessions: [], jobs: [], skills: [], workflows: [], messages: [], nodes: [], approvals_count: 0 })
   })
 
-  return { activateBodies }
+  return { activateBodies, saveBodies }
 }
 
 async function openSettings(page: Page) {
@@ -102,5 +115,103 @@ test.describe('已添加的服务商 (choose the active provider)', () => {
     await expect(deepseekRow.getByText('当前使用')).toHaveCount(0)
     await expect(deepseekRow.getByRole('button', { name: '启用 DeepSeek' })).toBeVisible()
     await expect(section.getByRole('status')).toHaveText('已切换到 OpenAI，从下一条消息开始生效')
+  })
+
+  test('a saved row with no model borrows the preset model when 启用 is pressed', async ({ page }) => {
+    const { activateBodies } = await installApi(page, {
+      rows: [
+        {
+          provider_id: 'deepseek', provider_name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', wire_api: 'chat',
+          env_key: 'DEEPSEEK_API_KEY', api_key_configured: true, api_key_hint: '••••8a34', model: 'deepseek-chat', active: true,
+        },
+        {
+          provider_id: 'openai', provider_name: 'OpenAI', base_url: 'https://api.openai.com/v1', wire_api: 'responses',
+          env_key: 'OPENAI_API_KEY', api_key_configured: true, api_key_hint: '••••ab12', model: '', active: false,
+        },
+      ],
+    })
+    const dialog = await openSettings(page)
+    const section = dialog.getByRole('region', { name: '已添加的服务商' })
+    const openaiRow = section.locator('.saved-provider-row', { hasText: 'OpenAI' })
+    await expect(openaiRow.getByText('未选择模型')).toBeVisible()
+
+    await section.getByRole('button', { name: '启用 OpenAI' }).click()
+    await expect.poll(() => activateBodies.length).toBe(1)
+    // The first model of the OpenAI preset, not an empty model.
+    expect(activateBodies[0]).toEqual({ provider_id: 'openai', model: 'gpt-6.1-sol' })
+    await expect(openaiRow.getByText('当前使用')).toBeVisible()
+  })
+
+  test('a server 400 with a Chinese sentence is shown as is, without 请稍后再试', async ({ page }) => {
+    const { activateBodies } = await installApi(page, {
+      activateFailure: { status: 400, error: '这个服务商还没有添加密钥' },
+    })
+    const dialog = await openSettings(page)
+    const section = dialog.getByRole('region', { name: '已添加的服务商' })
+
+    await section.getByRole('button', { name: '启用 OpenAI' }).click()
+    await expect.poll(() => activateBodies.length).toBe(1)
+    const alert = section.getByRole('alert')
+    await expect(alert).toHaveText('这个服务商还没有添加密钥')
+    await expect(alert).not.toContainText('请稍后再试')
+  })
+
+  test('a row with no model and no preset shows the hint and sends no request', async ({ page }) => {
+    const { activateBodies } = await installApi(page, {
+      rows: [
+        {
+          provider_id: 'deepseek', provider_name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', wire_api: 'chat',
+          env_key: 'DEEPSEEK_API_KEY', api_key_configured: true, api_key_hint: '••••8a34', model: 'deepseek-chat', active: true,
+        },
+        {
+          provider_id: 'my-local', provider_name: '本地模型', base_url: 'http://127.0.0.1:9000/v1', wire_api: 'chat',
+          env_key: 'MY_LOCAL_API_KEY', api_key_configured: true, api_key_hint: '••••0001', model: '', active: false,
+        },
+      ],
+    })
+    const dialog = await openSettings(page)
+    const section = dialog.getByRole('region', { name: '已添加的服务商' })
+
+    await section.getByRole('button', { name: '启用 本地模型' }).click()
+    await expect(section.getByRole('alert')).toHaveText('这个服务商还没有选模型：点它的名字，在下面选好模型后保存。')
+    expect(activateBodies).toHaveLength(0)
+  })
+
+  test('a saved provider loaded from the list saves without retyping its key', async ({ page }) => {
+    const { saveBodies } = await installApi(page)
+    const dialog = await openSettings(page)
+    const section = dialog.getByRole('region', { name: '已添加的服务商' })
+
+    // OpenAI's key is already stored (api_key_configured), so loading it and saving with an empty key is fine.
+    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => saveBodies.length).toBe(1)
+    expect(saveBodies[0].provider_id).toBe('openai')
+    expect(saveBodies[0].env_key).toBe('OPENAI_API_KEY')
+    expect(saveBodies[0].api_key).toBe('')
+    await expect(dialog.getByText('换了服务商，需要填写它的 API 密钥')).toHaveCount(0)
+    await expect(dialog.getByText('还没有配置密钥，请填写')).toHaveCount(0)
+  })
+
+  test('a loaded provider with no stored key still asks for its API key', async ({ page }) => {
+    const { saveBodies } = await installApi(page, {
+      rows: [
+        {
+          provider_id: 'deepseek', provider_name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', wire_api: 'chat',
+          env_key: 'DEEPSEEK_API_KEY', api_key_configured: true, api_key_hint: '••••8a34', model: 'deepseek-chat', active: true,
+        },
+        {
+          provider_id: 'openai', provider_name: 'OpenAI', base_url: 'https://api.openai.com/v1', wire_api: 'chat',
+          env_key: 'OPENAI_API_KEY', api_key_configured: false, api_key_hint: '', model: 'gpt-4.1', active: false,
+        },
+      ],
+    })
+    const dialog = await openSettings(page)
+    const section = dialog.getByRole('region', { name: '已添加的服务商' })
+
+    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog.getByText('换了服务商，需要填写它的 API 密钥（OPENAI_API_KEY）')).toBeVisible()
+    expect(saveBodies).toHaveLength(0)
   })
 })
