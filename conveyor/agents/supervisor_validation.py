@@ -110,7 +110,7 @@ def _detect_node(root: Path) -> list[dict[str, Any]]:
     if _real(test_script) and _NPM_DEFAULT_TEST_MARKER not in test_script:
         out.append(_candidate(
             cid=f"{pm}-test",
-            label="运行测试",
+            label=f"运行测试（{pm} test）",
             argv=[pm, "test", "--silent"],
             reason="项目里配好了测试命令",
         ))
@@ -150,7 +150,7 @@ def _detect_python(root: Path) -> list[dict[str, Any]]:
     if reason:
         return [_candidate(
             cid="pytest",
-            label="运行测试",
+            label="运行测试（pytest）",
             argv=["python3", "-m", "pytest", "-q"],
             reason=reason,
         )]
@@ -163,7 +163,7 @@ def _detect_python(root: Path) -> list[dict[str, Any]]:
         if has_tests:
             return [_candidate(
                 cid="unittest",
-                label="运行测试",
+                label="运行测试（unittest）",
                 argv=["python3", "-m", "unittest", "discover", "-s", "tests"],
                 reason="这个仓库里有测试文件",
             )]
@@ -177,7 +177,7 @@ def _detect_makefile(root: Path) -> list[dict[str, Any]]:
     if _MAKE_TEST_RE.search(text):
         return [_candidate(
             cid="make-test",
-            label="运行测试",
+            label="运行测试（make test）",
             argv=["make", "test"],
             reason="项目里配好了测试命令",
         )]
@@ -188,7 +188,7 @@ def _detect_go(root: Path) -> list[dict[str, Any]]:
     if (root / "go.mod").is_file():
         return [_candidate(
             cid="go-test",
-            label="运行测试",
+            label="运行测试（go test）",
             argv=["go", "test", "./..."],
             reason="这是一个 Go 项目",
         )]
@@ -199,7 +199,7 @@ def _detect_rust(root: Path) -> list[dict[str, Any]]:
     if (root / "Cargo.toml").is_file():
         return [_candidate(
             cid="cargo-test",
-            label="运行测试",
+            label="运行测试（cargo test）",
             argv=["cargo", "test", "--quiet"],
             reason="这是一个 Rust 项目",
         )]

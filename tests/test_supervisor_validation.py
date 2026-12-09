@@ -273,7 +273,7 @@ class DetectCandidatesTests(unittest.TestCase):
         )
         cands = _by_id(val.detect_candidates(str(d)))
         self.assertEqual(_ids(list(cands.values())), ["unittest", "check-script"])
-        self.assertEqual(cands["unittest"]["label"], "运行测试")
+        self.assertEqual(cands["unittest"]["label"], "运行测试（unittest）")
         self.assertEqual(
             cands["unittest"]["argv"],
             ["python3", "-m", "unittest", "discover", "-s", "tests"],
@@ -294,6 +294,7 @@ class DetectCandidatesTests(unittest.TestCase):
         (d / "Makefile").write_text("test:\n\t@true\n", encoding="utf-8")
         cands = _by_id(val.detect_candidates(str(d)))
         self.assertEqual(cands["make-test"]["argv"], ["make", "test"])
+        self.assertEqual(cands["make-test"]["label"], "运行测试（make test）")
         # A target like `mytest:` must NOT match.
         d2 = self._repo("make-no")
         (d2 / "Makefile").write_text("build:\n\t@true\nmytest:\n\t@true\n", encoding="utf-8")
