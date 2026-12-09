@@ -4073,7 +4073,26 @@ def _child_env(settings: Any, *, executors: str) -> dict[str, str]:
     if executors == "operator-validation":
         env = dict(env)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return env
+    return _without_git_credentials(env)
+
+
+def _without_git_credentials(env: dict[str, str]) -> dict[str, str]:
+    """Stop an executor from pushing with the owner's saved GitHub login.
+
+    HOME is passed through, so ``gh`` and git's credential helper would
+    otherwise find the owner's login on disk. Point ``gh`` at an empty config
+    dir and clear git's credential helpers. Commits still work (user.name and
+    user.email are untouched); only authenticated pushes fail.
+    """
+    import tempfile
+    out = dict(env)
+    out["GH_CONFIG_DIR"] = os.path.join(tempfile.gettempdir(), "conveyor-no-gh-config")
+    os.makedirs(out["GH_CONFIG_DIR"], mode=0o700, exist_ok=True)
+    out["GIT_TERMINAL_PROMPT"] = "0"
+    out["GIT_CONFIG_COUNT"] = "1"
+    out["GIT_CONFIG_KEY_0"] = "credential.helper"
+    out["GIT_CONFIG_VALUE_0"] = ""
+    return out
 
 
 def _apply_pi_child_env(env: dict[str, str], settings: Any, selection: Any) -> Any:
