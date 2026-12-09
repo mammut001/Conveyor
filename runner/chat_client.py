@@ -34,6 +34,13 @@ _EXPANDED_MAX_TOKENS = 16384
 
 _REASONING_FIELDS = ("reasoning", "reasoning_content")
 
+# (base_url, model) pairs whose provider rejected the ``temperature`` field.
+# Once remembered, later calls leave ``temperature`` out up front.
+_TEMPERATURE_REJECTED: set[tuple[str, str]] = set()
+_TEMPERATURE_REJECTION_HINTS = (
+    "deprecated", "not supported", "unsupported", "not allowed", "unknown parameter", "unrecognized",
+)
+
 # A provider the machine cannot reach at all (DNS failure, refused connection,
 # no route): the owner needs to check the 接口地址, not wait.
 _CONNECTION_ERROR_RE = re.compile(
@@ -142,11 +149,31 @@ def _strip_attached_metadata(messages: list[dict]) -> list[dict]:
     return cleaned
 
 
+def _temperature_key(config: ChatConfig) -> tuple[str, str]:
+    return (config.base_url, config.model)
+
+
+def _sends_temperature(config: ChatConfig) -> bool:
+    return _temperature_key(config) not in _TEMPERATURE_REJECTED
+
+
+def _is_temperature_rejection(status: int, body_text: str) -> bool:
+    """True when a 400 says the provider does not accept the ``temperature`` field."""
+    if status != 400:
+        return False
+    lowered = (body_text or "").lower()
+    if "temperature" not in lowered:
+        return False
+    return any(hint in lowered for hint in _TEMPERATURE_REJECTION_HINTS)
+
+
 def _payload(config: ChatConfig, messages: list[dict], stream: bool, tools=None) -> dict:
     payload: dict[str, Any] = {
-        "model": config.model, "messages": _strip_attached_metadata(messages), "temperature": config.temperature,
+        "model": config.model, "messages": _strip_attached_metadata(messages),
         "max_tokens": config.max_tokens, "stream": stream,
     }
+    if _sends_temperature(config):
+        payload["temperature"] = config.temperature
     effort = clean_reasoning_effort(config.reasoning_effort)
     if effort:
         payload["reasoning_effort"] = effort
@@ -172,6 +199,39 @@ def _provider_error(obj: Any) -> None:
     base = obj.get("base_resp") if isinstance(obj, dict) else None
     if isinstance(base, dict) and base.get("status_code"):
         raise ChatError(f"provider error: {base}")
+
+
+def _provider_message(body_text: str) -> str:
+    """The provider's error.message when the body is JSON, else the raw body."""
+    try:
+        obj = json.loads(body_text)
+    except (TypeError, ValueError):
+        return body_text or ""
+    if isinstance(obj, dict):
+        err = obj.get("error")
+        if isinstance(err, dict) and isinstance(err.get("message"), str):
+            return err["message"]
+        if isinstance(err, str):
+            return err
+        if isinstance(obj.get("message"), str):
+            return obj["message"]
+    return body_text or ""
+
+
+def _http_error_text(status: int, body_text: str, api_key: str | None) -> str:
+    """``HTTP <code>: <short redacted provider message>``; the code token stays first."""
+    detail = " ".join(_provider_message(body_text).split())
+    detail = _clean_chat_error(detail, api_key)[:160]
+    return f"HTTP {status}: {detail}" if detail else f"HTTP {status}"
+
+
+async def _response_body(response: httpx.Response) -> str:
+    """Body of an error response; a streamed body is read first. Empty on failure."""
+    try:
+        await response.aread()
+        return response.text
+    except Exception:
+        return ""
 
 
 def owner_chat_error_text(raw: str) -> str:
@@ -283,7 +343,16 @@ async def _stream_attempt(
                 json=_payload(dataclasses.replace(config, max_tokens=max_tokens), messages, True),
                 headers=_headers(config, True),
             ) as response:
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    body = await _response_body(response)
+                    if (
+                        response.status_code == 400 and _sends_temperature(config)
+                        and _is_temperature_rejection(400, body)
+                    ):
+                        _TEMPERATURE_REJECTED.add(_temperature_key(config))
+                        return await _stream_attempt(config, messages, queue, max_tokens, state)
+                    await queue.put(("error", _http_error_text(response.status_code, body, config.api_key)))
+                    return None
                 if "text/event-stream" not in response.headers.get("Content-Type", "").lower():
                     obj = json.loads(await response.aread())
                     _provider_error(obj)
@@ -311,7 +380,8 @@ async def _stream_attempt(
     except httpx.TimeoutException:
         await queue.put(("error", "chat request timed out"))
     except httpx.HTTPStatusError as exc:
-        await queue.put(("error", f"HTTP {exc.response.status_code}"))
+        body = await _response_body(exc.response)
+        await queue.put(("error", _http_error_text(exc.response.status_code, body, config.api_key)))
     except Exception as exc:
         await queue.put(("error", _clean_chat_error(str(exc), config.api_key)))
     else:
@@ -375,11 +445,20 @@ async def _complete_response(
         else dataclasses.replace(config, max_tokens=max_tokens)
     )
     async with httpx.AsyncClient(timeout=effective.timeout, follow_redirects=True) as client:
+        url = f"{effective.base_url}/chat/completions"
         response = await client.post(
-            f"{effective.base_url}/chat/completions", json=_payload(effective, messages, False, tools),
-            headers=_headers(effective, False),
+            url, json=_payload(effective, messages, False, tools), headers=_headers(effective, False),
         )
-        response.raise_for_status()
+        if (
+            response.status_code == 400 and _sends_temperature(effective)
+            and _is_temperature_rejection(400, response.text)
+        ):
+            _TEMPERATURE_REJECTED.add(_temperature_key(effective))
+            response = await client.post(
+                url, json=_payload(effective, messages, False, tools), headers=_headers(effective, False),
+            )
+        if response.status_code >= 400:
+            raise ChatError(_http_error_text(response.status_code, response.text, config.api_key))
         try:
             obj = response.json()
         except ValueError as exc:
@@ -420,6 +499,6 @@ async def complete_chat(config: ChatConfig, messages: list[dict], tools: list[di
     except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
         raise ChatError("chat request timed out") from exc
     except httpx.HTTPStatusError as exc:
-        raise ChatError(f"HTTP {exc.response.status_code}") from exc
+        raise ChatError(_http_error_text(exc.response.status_code, exc.response.text, config.api_key)) from exc
     except Exception as exc:
         raise ChatError(_clean_chat_error(str(exc), config.api_key)) from None
