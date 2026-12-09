@@ -183,7 +183,7 @@ test.describe('已添加的服务商 (choose the active provider)', () => {
     const section = dialog.getByRole('region', { name: '已添加的服务商' })
 
     // OpenAI's key is already stored (api_key_configured), so loading it and saving with an empty key is fine.
-    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).locator('.saved-provider-info').click()
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(() => saveBodies.length).toBe(1)
     expect(saveBodies[0].provider_id).toBe('openai')
@@ -209,7 +209,7 @@ test.describe('已添加的服务商 (choose the active provider)', () => {
     const dialog = await openSettings(page)
     const section = dialog.getByRole('region', { name: '已添加的服务商' })
 
-    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await section.locator('.saved-provider-row', { hasText: 'OpenAI' }).locator('.saved-provider-info').click()
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect(dialog.getByText('换了服务商，需要填写它的 API 密钥（OPENAI_API_KEY）')).toBeVisible()
     expect(saveBodies).toHaveLength(0)

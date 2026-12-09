@@ -69,6 +69,9 @@ jobs:
       - name: Install bundled Pi (vendor/pi)
         run: bash scripts/install_pi.sh
 
+      - name: Build web console (tests read web/dist)
+        run: cd web && npm ci --no-audit --no-fund && npm run build
+
       - name: Compile Python
         run: .venv/bin/python -m compileall -q .
 
@@ -137,6 +140,9 @@ jobs:
 
       - name: Install bundled Pi (vendor/pi)
         run: bash scripts/install_pi.sh
+
+      - name: Build web console (tests read web/dist)
+        run: cd web && npm ci --no-audit --no-fund && npm run build
 
       - name: Compile Python
         run: .venv/bin/python -m compileall -q .
