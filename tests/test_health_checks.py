@@ -30,6 +30,9 @@ _PROVIDER_ENV = ("MINIMAX_API_KEY", "MINIMAX_BASE_URL", "DEEPSEEK_API_KEY", "OPE
 
 def _clean_env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _PROVIDER_ENV}
+    # Keep the provider check hermetic: never read a real .env or overlay file.
+    env["CONVEYOR_ENV_FILE"] = "/nonexistent/conveyor-test.env"
+    env["CONVEYOR_PROVIDER_SECRETS_FILE"] = "/nonexistent/conveyor-test-secrets.env"
     env.update(extra)
     return env
 
@@ -73,6 +76,26 @@ class ProviderCheckTests(unittest.TestCase):
             result = harness_common.check_provider_models(self.settings)
         self.assertFalse(result.ok)
         self.assertIn("deepseek-flash not listed", result.detail)
+
+    def test_key_saved_only_in_private_overlay_is_found(self) -> None:
+        seen: dict[str, str] = {}
+
+        def fake_urlopen(request, timeout=0):
+            seen["auth"] = request.get_header("Authorization")
+            return io.BytesIO(json.dumps({"data": [{"id": "deepseek-flash"}]}).encode())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "provider-secrets.env"
+            overlay.write_text("DEEPSEEK_API_KEY=abc\n", encoding="utf-8")
+            env = _clean_env(CONVEYOR_PROVIDER_SECRETS_FILE=str(overlay))
+            with mock.patch.object(harness_common, "_codex_provider_config", return_value=self.deepseek), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+                result = harness_common.check_provider_models(self.settings)
+        self.assertNotIn("is not set", result.detail)
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(seen["auth"], "Bearer abc")
+        self.assertNotIn("abc", result.detail)
 
     def test_no_provider_and_no_key_is_not_a_failure(self) -> None:
         with mock.patch.object(harness_common, "_codex_provider_config", return_value=("", {}, None)), \

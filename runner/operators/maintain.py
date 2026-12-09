@@ -23,6 +23,10 @@ from zoneinfo import ZoneInfo
 # Module-level constants (also on CodexRunner class shell)
 
 MEMORY_FILENAME = "MEMORY.md"
+# Entries under <task_root>/worktrees that are NOT job worktrees and must never
+# be removed by GC. "supervisor" holds every supervisor-managed worktree (active
+# goals and unmerged work), see conveyor/agents/supervisor_service.py.
+PROTECTED_WORKTREE_DIRS = frozenset({"supervisor"})
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
@@ -49,7 +53,11 @@ async def clean_old_worktrees(self, keep_days: int = 7) -> str:
     daily: list[tuple[date, Path]] = []
     legacy: list[Path] = []
     for wt in worktrees_root.iterdir():
-        if not wt.is_dir() or wt.name == f"{self.DAILY_WORKTREE_PREFIX}{today_str}":
+        if wt.is_symlink() or not wt.is_dir():
+            continue
+        if wt.name in PROTECTED_WORKTREE_DIRS:
+            continue
+        if wt.name == f"{self.DAILY_WORKTREE_PREFIX}{today_str}":
             continue
         m = re.match(rf"{self.DAILY_WORKTREE_PREFIX}(\d{{4}}-\d{{2}}-\d{{2}})$", wt.name)
         if m:
