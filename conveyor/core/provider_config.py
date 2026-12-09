@@ -119,6 +119,18 @@ def _set_remembered_model(text: str, provider_id: str, model: str) -> str:
     return "\n".join(output) + "\n"
 
 
+def _remember_outgoing_model(old_text: str, new_text: str, new_provider_id: str) -> str:
+    """Keep the provider being switched away from usable: remember its model if nothing is remembered yet."""
+    top, _providers = _parse_simple_config(old_text)
+    old_provider = top.get("model_provider", "").strip()
+    old_model = top.get("model", "").strip()
+    if not old_provider or old_provider == new_provider_id or not old_model:
+        return new_text
+    if old_provider in _parse_remembered_models(old_text):
+        return new_text
+    return _set_remembered_model(new_text, old_provider, old_model)
+
+
 def _set_top_level_keys(text: str, values: dict[str, str]) -> str:
     """Rewrite only the given top-level (before any [section]) keys; everything else is kept."""
     output: list[str] = []
@@ -409,6 +421,7 @@ def save_provider_config(settings: Any, payload: dict[str, Any]) -> dict[str, An
     path = config_path(settings)
     existing = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
     new_text = _replace_provider_config(existing, values)
+    new_text = _remember_outgoing_model(existing, new_text, values["provider_id"])
     _atomic_write(path, _set_remembered_model(new_text, values["provider_id"], values["model"]))
     if values["api_key"]:
         try:
@@ -454,6 +467,7 @@ def activate_provider(settings: Any, provider_id: str, model: str | None = None)
     if not secret and not is_local:
         raise ValueError("这个服务商还没有添加密钥")
     new_text = _set_top_level_keys(text, {"model": chosen, "model_provider": pid})
+    new_text = _remember_outgoing_model(text, new_text, pid)
     _atomic_write(path, _set_remembered_model(new_text, pid, chosen))
     try:
         from conveyor.core.provider_health import get_provider_health
