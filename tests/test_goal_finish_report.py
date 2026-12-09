@@ -676,5 +676,144 @@ class GoalFinishReportTests(unittest.TestCase):
         self.assertNotIn("最后一轮 通过", txt_two)
 
 
+    def test_integrity_section_in_finish_report_only_for_modified_verification_files(self) -> None:
+        goal = {
+            "id": "goal-integrity-1",
+            "repo_id": "repo-x",
+            "worktree_id": "wt-x",
+            "repo_name": "integ-proj",
+            "state": goals_mod.GOAL_ACHIEVED,
+            "updated_at": "2026-12-09T00:00:00Z",
+            "title": "integrity",
+            "outcome": "integrity",
+        }
+        wt_dir = str(self.root)
+        modified = {"files": [
+            {"path": "tests/test_money.py", "status": "M", "additions": 3, "deletions": 1},
+            {"path": "src/money.py", "status": "M", "additions": 2, "deletions": 0},
+        ]}
+        added_only = {"files": [
+            {"path": "tests/test_new_money.py", "status": "A", "additions": 9, "deletions": 0},
+        ]}
+        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", wt_dir, True)), \
+                patch.object(goals_mod, "get_goal_diff", return_value=modified):
+            goals_mod._INTEGRITY_CACHE.clear()
+            text = goals_mod.build_finish_report_text(self.settings, dict(goal))
+        self.assertIn("⚠ 请复核：这个目标改动了验证相关文件，已达成的结论可能不可靠。", text)
+        self.assertIn("- 已有测试被修改：tests/test_money.py", text)
+        self.assertNotIn("src/money.py", text)
+
+        goals_mod._INTEGRITY_CACHE.clear()
+        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", wt_dir, True)), \
+                patch.object(goals_mod, "get_goal_diff", return_value=added_only):
+            text_added = goals_mod.build_finish_report_text(self.settings, dict(goal, id="goal-integrity-2"))
+        self.assertNotIn("⚠", text_added)
+        self.assertNotIn("请复核", text_added)
+
+        # Diff source failing must never break the report.
+        goals_mod._INTEGRITY_CACHE.clear()
+        with patch.object(goals_mod, "_scope_paths", side_effect=RuntimeError("gone")):
+            text_broken = goals_mod.build_finish_report_text(self.settings, dict(goal, id="goal-integrity-3"))
+        self.assertIn("目标结束了：已达成。", text_broken)
+        self.assertNotIn("请复核", text_broken)
+
+    def test_integrity_reaches_evaluator_prompt_and_goal_json(self) -> None:
+        goal = {
+            "id": "goal-integrity-4",
+            "repo_id": "repo-x",
+            "worktree_id": "wt-x",
+            "state": goals_mod.GOAL_ACHIEVED,
+            "updated_at": "2026-12-09T01:00:00Z",
+            "title": "integrity",
+            "outcome": "integrity",
+            "mode": goals_mod.GOAL_MODE_OUTCOME,
+            "max_iterations": 3,
+        }
+        modified = {"files": [{"path": "scripts/check.sh", "status": "M"}]}
+        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", str(self.root), True)), \
+                patch.object(goals_mod, "get_goal_diff", return_value=modified):
+            goals_mod._INTEGRITY_CACHE.clear()
+            prompt = goals_mod._build_eval_prompt(dict(goal, state="running"), [], self.settings)
+            enriched = goals_mod._enrich_goal_dict(dict(goal), [], settings=self.settings)
+            running = goals_mod._enrich_goal_dict(dict(goal, state="running"), [], settings=self.settings)
+            no_settings = goals_mod._enrich_goal_dict(dict(goal), [])
+        self.assertIn("验证相关文件改动（由执行方在本目标中改动，请复核）", prompt)
+        self.assertIn("检查脚本被改动：scripts/check.sh", prompt)
+        self.assertEqual(enriched["integrity_warnings"], ["检查脚本被改动：scripts/check.sh"])
+        self.assertEqual(running["integrity_warnings"], [])
+        self.assertEqual(no_settings["integrity_warnings"], [])
+
+        # Clean diff: no prompt section, empty list.
+        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", str(self.root), True)), \
+                patch.object(goals_mod, "get_goal_diff", return_value={"files": []}):
+            clean_prompt = goals_mod._build_eval_prompt(dict(goal, state="running"), [], self.settings)
+        self.assertNotIn("验证相关文件改动", clean_prompt)
+
+
+class IntegrityWarningsTests(unittest.TestCase):
+    def test_modified_existing_test_warns(self) -> None:
+        self.assertEqual(
+            goals_mod.integrity_warnings([{"path": "tests/test_money.py", "status": "M"}]),
+            ["已有测试被修改：tests/test_money.py"],
+        )
+
+    def test_added_test_file_does_not_warn(self) -> None:
+        self.assertEqual(
+            goals_mod.integrity_warnings([{"path": "tests/test_new.py", "status": "A"}]), [],
+        )
+
+    def test_modified_check_script_uses_check_wording(self) -> None:
+        self.assertEqual(
+            goals_mod.integrity_warnings([{"path": "scripts/check.sh", "status": "M"}]),
+            ["检查脚本被改动：scripts/check.sh"],
+        )
+
+    def test_deleted_and_renamed_verification_files_warn(self) -> None:
+        out = goals_mod.integrity_warnings([
+            {"path": "tests/test_old.py", "status": "D"},
+            {"path": "tests/test_b.py", "status": "R"},
+            {"path": ".github/workflows/ci.yml", "status": "M"},
+            {"path": "pytest.ini", "status": "D"},
+        ])
+        self.assertEqual(out, [
+            "已有测试被删除：tests/test_old.py",
+            "已有测试被重命名：tests/test_b.py",
+            "验证配置被改动：.github/workflows/ci.yml",
+            "验证配置被删除：pytest.ini",
+        ])
+
+    def test_non_test_source_changes_do_not_warn(self) -> None:
+        files = [
+            {"path": "conveyor/agents/money.py", "status": "M"},
+            {"path": "scripts/deploy.sh", "status": "M"},
+            {"path": "web/src/App.tsx", "status": "M"},
+            {"path": "docs/testing.md", "status": "M"},
+        ]
+        self.assertEqual(goals_mod.integrity_warnings(files), [])
+
+    def test_js_spec_files_and_windows_paths(self) -> None:
+        out = goals_mod.integrity_warnings([
+            {"path": "web/src/x.spec.tsx", "status": "M"},
+            {"path": "Tests\\Test_Win.py", "status": "M"},
+        ])
+        self.assertEqual(out, [
+            "已有测试被修改：web/src/x.spec.tsx",
+            "已有测试被修改：Tests/Test_Win.py",
+        ])
+
+    def test_cap_at_eight_lines(self) -> None:
+        files = [{"path": f"tests/test_{i}.py", "status": "M"} for i in range(20)]
+        out = goals_mod.integrity_warnings(files)
+        self.assertEqual(len(out), 8)
+        self.assertEqual(out[0], "已有测试被修改：tests/test_0.py")
+
+    def test_unknown_or_empty_input_returns_empty(self) -> None:
+        self.assertEqual(goals_mod.integrity_warnings(None), [])
+        self.assertEqual(goals_mod.integrity_warnings([]), [])
+        self.assertEqual(goals_mod.integrity_warnings("tests/test_x.py"), [])
+        self.assertEqual(goals_mod.integrity_warnings([None, 3, {"status": "M"}, {"path": "", "status": "M"}]), [])
+        self.assertEqual(goals_mod.integrity_warnings([{"path": "tests/x.py", "status": "?"}]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
