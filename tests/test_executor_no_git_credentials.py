@@ -17,7 +17,7 @@ class ExecutorGitCredentialTests(unittest.TestCase):
         self.assertEqual(os.listdir(env["GH_CONFIG_DIR"]), [])
 
     def test_every_executor_gets_the_scrub(self):
-        for name in ("antigravity", "pi", "pipishrimp", "claude", "operator-validation"):
+        for name in ("antigravity", "pi", "claude", "operator-validation"):
             try:
                 env = sup._child_env(SimpleNamespace(), executors=name)
             except Exception:

@@ -4045,7 +4045,6 @@ def _child_env(settings: Any, *, executors: str) -> dict[str, str]:
     from conveyor.core import subprocess_env
     from conveyor.browser.egress_proxy import proxy_env
     pi_selection = None
-    pipishrimp_provider = None
     if executors in ("antigravity", "operator-validation"):
         grants: set[str] = set()
     elif executors == "pi":
@@ -4055,12 +4054,6 @@ def _child_env(settings: Any, *, executors: str) -> dict[str, str]:
         from runner.pi_agent import resolve_pi_provider
         pi_selection = resolve_pi_provider(settings, model_fallback="", chat_model=False)
         grants = set()
-    elif executors == "pipishrimp":
-        # Same rule as Pi: no allowlist grant, only the saved provider's own key
-        # is set below. No saved provider means the child gets no key at all.
-        from conveyor.core.provider_config import get_saved_provider
-        pipishrimp_provider = get_saved_provider(settings)
-        grants = set()
     else:
         grants = set(subprocess_env.model_grants(settings, claude=executors == "claude"))
         if executors == "command-code":
@@ -4068,8 +4061,6 @@ def _child_env(settings: Any, *, executors: str) -> dict[str, str]:
     env = proxy_env(subprocess_env.build_child_env(grants=grants), settings)
     if pi_selection is not None:
         _apply_pi_child_env(env, settings, pi_selection)
-    if pipishrimp_provider is not None:
-        env[str(pipishrimp_provider["env_key"])] = str(pipishrimp_provider["api_key"])
     if executors == "operator-validation":
         env = dict(env)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -4712,105 +4703,10 @@ class PiExecutor:
         return cancel_execution(self.settings, execution_id)
 
 
-def resolve_pipishrimp_bin(settings: Any) -> str:
-    """CONVEYOR_PIPISHRIMP_BIN, then PATH, then ~/.local/bin, then the bare name."""
-    configured = os.getenv("CONVEYOR_PIPISHRIMP_BIN", "").strip()
-    if configured:
-        return configured
-    found = shutil.which("pipishrimp")
-    if found:
-        return found
-    local = Path("~/.local/bin/pipishrimp").expanduser()
-    if local.is_file():
-        return str(local)
-    return "pipishrimp"
-
-
-# Hosts whose API is the CLI's own default, so ``--base-url`` is left off for them.
-_PIPISHRIMP_DEFAULT_HOSTS = frozenset({"api.openai.com", "api.anthropic.com", "api.deepseek.com"})
-
-
-class PipishrimpExecutor:
-    """Opt-in ``pipishrimp run`` headless CLI as a Supervisor executor.
-
-    Never part of AUTO_EXECUTOR_ORDER: an owner has to select it explicitly.
-    The prompt goes over stdin (``-``), the saved 模型设置 provider supplies
-    ``--provider``/``--model``/``--base-url``, and its API key reaches the child
-    only through its own ``env_key`` variable, never on argv. Permission mode
-    follows the role: read-only for analyst/reviewer, write for implementer,
-    deny for everything else.
-    """
-    name = "pipishrimp"
-
-    def __init__(self, settings: Any) -> None:
-        self.settings = settings
-        self.binary = resolve_pipishrimp_bin(settings)
-
-    def available(self) -> tuple[bool, str]:
-        if not _executable_exists(self.binary):
-            log.debug("pipishrimp executor unavailable: binary %r not found", self.binary)
-            return False, NOT_INSTALLED_REASON.format(name="pi-shrimp")
-        from conveyor.core.provider_config import get_saved_provider
-        if get_saved_provider(self.settings) is None:
-            return False, "pi-shrimp 还没有可用的模型提供商，请去「设置 → 模型设置」填好接口地址、模型名称和密钥。"
-        return True, "ok"
-
-    def _argv(self, role: RoleConfig, cwd: str | None = None) -> list[str]:
-        from conveyor.core.provider_config import get_saved_provider
-        provider = get_saved_provider(self.settings)
-        if provider is None:
-            raise SupervisorStateError("pi-shrimp 还没有可用的模型提供商")
-        role_name = (role.name or "").strip().lower()
-        if role_name in ("analyst", "reviewer"):
-            mode = "allow-read-only"
-        elif role_name == "implementer":
-            mode = "allow-all"
-        else:
-            mode = "deny"
-        model = (role.model or provider["model"]).strip()
-        argv = [
-            self.binary, "run", "--json", "-q", "--no-plugins", "--no-context-files",
-            "-C", str(cwd or ""),
-            "--permission-mode", mode,
-            "--provider", provider["provider_id"],
-            "--model", model,
-        ]
-        from urllib.parse import urlparse
-        host = (urlparse(provider["base_url"]).hostname or "").lower()
-        if host not in _PIPISHRIMP_DEFAULT_HOSTS:
-            argv.extend(["--base-url", provider["base_url"]])
-        argv.append("-")
-        return argv
-
-    async def run(self, *, role: RoleConfig, prompt: str, worktree_path: str,
-                  timeout_seconds: int, task_id: str = "",
-                  context: ExecutionContext | None = None) -> ExecutionResult:
-        ok, reason = self.available()
-        if not ok:
-            return ExecutionResult(
-                success=False,
-                error=reason,
-                evidence={"meta": {"error_kind": "executor_unavailable"}},
-                started_at=_utc_now(),
-                finished_at=_utc_now(),
-            )
-        return await _spawn_cli(
-            self.settings, role=role, prompt=prompt,
-            worktree_path=worktree_path, timeout_seconds=timeout_seconds,
-            argv_builder=self._argv, executors="pipishrimp",
-            parser=_parse_pipishrimp_stream, task_id=task_id, context=context,
-            stdin_bytes=prompt.encode("utf-8", "replace"))
-
-    async def cancel(self, execution_id: str) -> bool:
-        return cancel_execution(self.settings, execution_id)
-
-
 def get_executor(settings: Any, name: str) -> Executor:
     name = (name or "").strip().lower()
     if name == "claude":
         return ClaudeExecutor(settings)
-    if name == "pipishrimp":
-        return PipishrimpExecutor(settings)
     if name == "command-code":
         return CommandCodeExecutor(settings)
     if name == "codex":
@@ -5222,91 +5118,6 @@ def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     if usage_totals:
         meta["usage"] = usage_totals
     return final_text, meta
-
-
-_PIPISHRIMP_SUCCESS_STATUSES = frozenset({"complete", "accepted"})
-
-
-def _parse_pipishrimp_stream(stdout: str) -> tuple[str, dict[str, Any]]:
-    """Parse ``pipishrimp run --json`` NDJSON: the last ``type == "result"`` record wins.
-
-    Statuses ``complete`` and ``accepted`` (``--accept`` passed) are successes. Any
-    other status, or ``isError`` true, marks the run failed. The failure detail is
-    the result text; when that is empty, the last ``type == "error"`` event's text
-    (e.g. a provider rejection emitted before the result record) is used instead.
-    That detail lands in ``meta['error']`` and ``meta['error_kind']`` is set to
-    ``provider_error`` or ``executor_error``. Usage is reported as ``meta['usage']``
-    in the snake_case keys the usage accounting reads; cache-write tokens are not
-    counted as cached input.
-    """
-    missing = {
-        "is_error": True,
-        "subtype": "missing_result",
-        "error": "pipishrimp produced no result record",
-        "error_kind": "executor_error",
-    }
-    if not isinstance(stdout, str):
-        return "", missing
-    record: dict[str, Any] | None = None
-    last_error_event = ""
-    for line in stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if obj.get("type") == "result":
-            record = obj
-        elif obj.get("type") == "error":
-            err = obj.get("error")
-            if err is None:
-                continue
-            err_text = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)
-            if err_text.strip():
-                last_error_event = err_text.strip()
-    if record is None:
-        return "", missing
-
-    text = str(record.get("result") or "")
-    status = str(record.get("status") or "")
-    is_error = bool(record.get("isError")) or status not in _PIPISHRIMP_SUCCESS_STATUSES
-    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
-    raw_usage: dict[str, Any] = {
-        "input_tokens": usage.get("inputTokens"),
-        "output_tokens": usage.get("outputTokens"),
-    }
-    if "cacheReadTokens" in usage:
-        raw_usage["cached_input_tokens"] = usage.get("cacheReadTokens")
-    meta: dict[str, Any] = {
-        "is_error": is_error,
-        "subtype": "agent_error" if is_error else "success",
-        "error": "",
-        "status": status,
-        "exit_code": record.get("exitCode"),
-        "cost_usd": record.get("costUsd"),
-        "duration_ms": record.get("durationMs"),
-        "files_changed": list(record.get("filesChanged") or []),
-        "tool_calls": record.get("toolCalls"),
-        "session_id": record.get("sessionId"),
-        "model": usage.get("model"),
-        "inputTokens": usage.get("inputTokens"),
-        "outputTokens": usage.get("outputTokens"),
-        "cacheWriteTokens": usage.get("cacheWriteTokens"),
-    }
-    clean_usage = _normalize_usage(raw_usage)
-    if clean_usage:
-        meta["usage"] = clean_usage
-    if is_error:
-        result_detail = redact_text(text.strip())
-        event_detail = redact_text(last_error_event) if last_error_event else ""
-        detail = result_detail or event_detail or f"pipishrimp status {status or 'unknown'}"
-        meta["error"] = detail[:300]
-        meta["error_kind"] = "provider_error" if "provider http error" in detail else "executor_error"
-    return text, meta
 
 
 def _build_argv_for_spawn(argv_builder: Any, role: RoleConfig, cwd: str | None) -> list[str]:
