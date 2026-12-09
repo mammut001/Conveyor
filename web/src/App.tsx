@@ -2566,6 +2566,12 @@ function validateProvider(draft: ProviderDraft, keyConfigured: boolean, keyOptio
 }
 
 // Name prefixes the server refuses for 密钥名称 (provider_config.py _RUNTIME_PREFIXES).
+/** A saved row already holds a key under this key name, so the form needs no key typed again. */
+function hasStoredKey(config: ProviderConfig | null, envKey: string) {
+  const name = envKey.trim().toUpperCase()
+  return Boolean(name && config?.saved_providers?.some(row => row.api_key_configured && row.env_key.trim().toUpperCase() === name))
+}
+
 const RESERVED_ENV_PREFIXES = ['LD_', 'PYTHON', 'CONVEYOR_', 'CODEX_', 'GIT_', 'NODE_', 'PI_', 'SSL_', 'REQUESTS_', 'CURL_', 'HTTP', 'NO_PROXY', 'PATH', 'HOME', 'SHELL', 'TELEGRAM_', 'LARK_']
 
 /** 服务商代号 for a custom provider: from 显示名称, else from the 接口地址 host. Always [a-z][a-z0-9-]{0,39}. */
@@ -2715,7 +2721,7 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
 
   // The saved key belongs to the saved key name. After picking a different provider, the saved key hint no longer applies.
   const sameKeyName = draft.env_key.trim().toUpperCase() === (config?.env_key || '').trim().toUpperCase()
-  const keyMissingForNewService = !sameKeyName && !draft.api_key.trim() && !isLocalBaseUrl(draft.base_url)
+  const keyMissingForNewService = !sameKeyName && !draft.api_key.trim() && !isLocalBaseUrl(draft.base_url) && !hasStoredKey(config, draft.env_key)
 
   const activePreset =
     selectedPreset === 'custom'
@@ -2806,15 +2812,24 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
   /** 启用: makes a saved provider the one chat uses. Only the server's returned config is trusted. */
   async function activateSavedProvider(row: SavedProvider) {
     if (activatingId) return
-    setActivatingId(row.provider_id)
     setActivateNote('')
     setActivateError(null)
+    // A row saved without a model borrows the preset's first model; with no preset model there is nothing to send.
+    const model = row.model.trim() || PROVIDER_PRESETS.find(preset => preset.provider_id === row.provider_id)?.models[0] || ''
+    if (!model) {
+      setActivateError({ text: '这个服务商还没有选模型：点它的名字，在下面选好模型后保存。' })
+      return
+    }
+    setActivatingId(row.provider_id)
     try {
-      const model = row.model.trim()
-      await onActivate(model ? { provider_id: row.provider_id, model } : { provider_id: row.provider_id })
+      await onActivate({ provider_id: row.provider_id, model })
       setActivateNote(`已切换到 ${row.provider_name || row.provider_id}，从下一条消息开始生效`)
     } catch (reason) {
-      setActivateError(describeFailure(reason instanceof Error ? reason.message : '', '切换服务商没有成功，请稍后再试。'))
+      const message = (reason instanceof Error ? reason.message : '').trim()
+      // A complete Chinese sentence from the server is shown as is; network and other failures keep the boilerplate.
+      setActivateError(/[一-鿿]/.test(message) && !/failed to fetch|networkerror|load failed|network request failed/i.test(message)
+        ? { text: message }
+        : describeFailure(message, '切换服务商没有成功，请稍后再试。'))
     } finally {
       setActivatingId(null)
     }
@@ -2949,9 +2964,10 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
     event.preventDefault()
     if (saving || !config) return
     const filled = withDerivedIdentity(draft)
-    const errors = validateProvider(filled, config.api_key_configured, presetKeyOptional(filled.provider_id))
+    const keyStored = hasStoredKey(config, filled.env_key)
+    const errors = validateProvider(filled, config.api_key_configured || keyStored, presetKeyOptional(filled.provider_id))
     const filledKeyName = filled.env_key.trim().toUpperCase()
-    if (filledKeyName !== (config.env_key || '').trim().toUpperCase() && !filled.api_key.trim() && !isLocalBaseUrl(filled.base_url)) {
+    if (filledKeyName !== (config.env_key || '').trim().toUpperCase() && !filled.api_key.trim() && !isLocalBaseUrl(filled.base_url) && !keyStored) {
       errors.api_key = `换了服务商，需要填写它的 API 密钥（${filledKeyName}）`
     }
     setFieldErrors(errors); setError(null); setSaved(false)

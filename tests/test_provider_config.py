@@ -286,6 +286,71 @@ class SavedProvidersTests(unittest.TestCase):
                 self.assertEqual(models, {"deepseek": "deepseek-chat", "qwen": "qwen-max"})
 
 
+    def _write_legacy_anthropic_config(self, settings: SimpleNamespace, active_model: str = "claude-sonnet-5-5", remembered: str = "") -> Path:
+        # Configured before the feature existed: no [conveyor_provider_models] table for the active provider.
+        config_file = settings.codex_memory_root / "config.toml"
+        config_file.write_text(
+            f'model = "{active_model}"\nmodel_provider = "anthropic"\nmodel_reasoning_effort = "low"\n\n'
+            '[model_providers.anthropic]\nname = "Anthropic"\nbase_url = "https://api.anthropic.example/v1"\n'
+            'env_key = "ANTHROPIC_API_KEY"\nwire_api = "chat"\n\n'
+            '[model_providers.deepseek]\nname = "DeepSeek"\nbase_url = "https://api.deepseek.com/v1"\n'
+            'env_key = "DEEPSEEK_API_KEY"\nwire_api = "chat"\n'
+            + (f'\n[conveyor_provider_models]\n{remembered}\n' if remembered else "")
+        )
+        (settings.codex_memory_root.parent / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-test-3333\nDEEPSEEK_API_KEY=sk-deepseek-1111\n")
+        return config_file
+
+    def test_save_remembers_previously_active_provider_model(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                config_file = self._write_legacy_anthropic_config(settings)
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                saved = {item["provider_id"]: item for item in get_provider_config(settings)["saved_providers"]}
+                self.assertEqual(saved["anthropic"]["model"], "claude-sonnet-5-5")
+                self.assertFalse(saved["anthropic"]["active"])
+                self.assertEqual(saved["deepseek"]["model"], "deepseek-chat")
+                self.assertTrue(saved["deepseek"]["active"])
+                self.assertEqual(config_file.read_text().count("anthropic = "), 1)
+                result = activate_provider(settings, "anthropic")
+                self.assertEqual(result["provider_id"], "anthropic")
+                self.assertEqual(result["model"], "claude-sonnet-5-5")
+
+    def test_activate_remembers_previously_active_provider_model(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._write_legacy_anthropic_config(settings)
+                result = activate_provider(settings, "deepseek", "m")
+                self.assertEqual(result["provider_id"], "deepseek")
+                saved = {item["provider_id"]: item for item in result["saved_providers"]}
+                self.assertEqual(saved["anthropic"]["model"], "claude-sonnet-5-5")
+                self.assertFalse(saved["anthropic"]["active"])
+                result = activate_provider(settings, "anthropic")
+                self.assertEqual(result["provider_id"], "anthropic")
+                self.assertEqual(result["model"], "claude-sonnet-5-5")
+
+    def test_remembering_outgoing_model_does_not_overwrite_existing_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = self._settings(root)
+            env = root / ".env"
+            with patch.dict(os.environ, {"CONVEYOR_ENV_FILE": str(env)}, clear=True):
+                self._write_legacy_anthropic_config(settings, active_model="claude-new", remembered='anthropic = "claude-old"')
+                self._save(settings, env, "deepseek", "DEEPSEEK_API_KEY", "sk-deepseek-1111", "deepseek-chat", "https://api.deepseek.com/v1")
+                text = (settings.codex_memory_root / "config.toml").read_text()
+                self.assertEqual(text.count("anthropic = "), 1)
+                self.assertIn('anthropic = "claude-old"', text)
+                self.assertNotIn('anthropic = "claude-new"', text)
+                activate_provider(settings, "anthropic")
+                text = (settings.codex_memory_root / "config.toml").read_text()
+                self.assertEqual(text.count("anthropic = "), 1)
+                self.assertEqual(get_provider_config(settings)["model"], "claude-old")
+
 class ChatTierFallbackTests(unittest.TestCase):
     def test_fallback_used_when_only_provider_is_saved(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
