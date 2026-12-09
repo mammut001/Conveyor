@@ -575,6 +575,109 @@
   font-weight: 600;
 }
 
+/* 已添加的服务商: the saved providers, one of them active */
+.primary-interface .provider-settings .saved-providers-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding-top: 4px;
+}
+.primary-interface .provider-settings .saved-providers-head h3 {
+  margin: 0;
+  color: #1f2328;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.primary-interface .provider-settings .saved-providers-hint {
+  margin: 2px 0 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.primary-interface .provider-settings .saved-providers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.primary-interface .provider-settings .saved-provider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  background: #fff;
+}
+.primary-interface .provider-settings .saved-provider-row.is-active {
+  border-color: #b45539;
+  background: #fdf6f3;
+}
+.primary-interface .provider-settings .saved-provider-info {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.primary-interface .provider-settings .saved-provider-info:hover .saved-provider-name { text-decoration: underline; }
+.primary-interface .provider-settings .saved-provider-name {
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.primary-interface .provider-settings .saved-provider-model {
+  color: #374151;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.primary-interface .provider-settings .saved-provider-key { color: #646b78; font-size: 12px; }
+.primary-interface .provider-settings .saved-provider-key.is-missing { color: #b54708; }
+.primary-interface .provider-settings .saved-provider-badge {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #b45539;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.primary-interface .provider-settings .saved-provider-activate {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 999px;
+  background: #f9fafb;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.primary-interface .provider-settings .saved-provider-activate:hover:not(:disabled) {
+  background: #f2f4f7;
+  border-color: #98a2b3;
+  color: #1f2328;
+}
+.primary-interface .provider-settings .saved-provider-activate:disabled { opacity: .55; cursor: not-allowed; }
+.primary-interface .provider-settings .saved-providers-error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
+.primary-interface .provider-settings .saved-providers-error small { color: #646b78; font-size: 12px; overflow-wrap: anywhere; }
+.primary-interface .provider-settings .saved-providers-note { margin: 0; color: #15803d; font-size: 13px; font-weight: 500; }
+
 /* Live request address under 接口地址 */
 .primary-interface .provider-settings .provider-endpoint-preview {
   margin: 0;
@@ -883,6 +986,9 @@
   .primary-interface .provider-settings .form-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .primary-interface .provider-settings .form-grid .wide { grid-column: auto; }
   .primary-interface .provider-settings .provider-preset-chip { min-height: 40px; padding: 6px 14px; font-size: 14px; }
+  .primary-interface .provider-settings .saved-provider-row { flex-wrap: wrap; }
+  .primary-interface .provider-settings .saved-provider-activate { min-height: 44px; padding: 6px 16px; font-size: 14px; }
+  .primary-interface .provider-settings .saved-provider-info { flex-basis: 100%; }
   .primary-interface .provider-settings .provider-model-row { flex-direction: column; align-items: stretch; }
   .primary-interface .provider-settings .provider-fetch-models-btn { min-height: 44px; width: 100%; }
   /* 16px keeps iOS from zooming into the field. */

@@ -34,7 +34,8 @@ WEB_SEARCH_BACKEND=brave     # recommended: grounds time-sensitive answers
 ```
 
 Unset chat values fall back to `MINIMAX_BASE_URL` / `MINIMAX_API_KEY` /
-`MINIMAX_CHAT_MODEL`. With the mode `off`, or without a key and model,
+`MINIMAX_CHAT_MODEL`. These pins override the provider chosen in 模型设置; leave them unset to follow the dialog.
+With the mode `off`, or without a key and model,
 behavior is exactly the previous one. Any chat failure (network, timeout,
 HTTP error, empty answer) falls back to Codex.
 

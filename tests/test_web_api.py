@@ -31,6 +31,12 @@ class FakeControl:
     def update_provider_config(self, payload):
         return {**payload, "api_key": None, "api_key_configured": True, "api_key_hint": "••••5678"}
 
+    def activate_provider_config(self, payload):
+        if payload.get("provider_id") != "deepseek":
+            raise ValueError("没有找到这个服务商")
+        return {"provider_id": "deepseek", "model": payload.get("model") or "deepseek-chat",
+                "saved_providers": [{"provider_id": "deepseek", "active": True}]}
+
     def list_sessions(self):
         return [{"id": "web-a", "title": "Session"}]
 
@@ -181,6 +187,19 @@ class WebApiTests(unittest.TestCase):
         })
         self.assertEqual(status, 200)
         self.assertNotIn("sk-secret-value", json.dumps(result))
+
+    def test_provider_activate_returns_config_or_400(self):
+        status, result = self.request("POST", "/api/config/provider/activate", {"provider_id": "deepseek"})
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["config"]["model"], "deepseek-chat")
+        status, result = self.request("POST", "/api/config/provider/activate", {"provider_id": "deepseek", "model": "deepseek-reasoner"})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["config"]["model"], "deepseek-reasoner")
+        status, result = self.request("POST", "/api/config/provider/activate", {"provider_id": "missing"})
+        self.assertEqual(status, 400)
+        self.assertEqual(result["error"], "没有找到这个服务商")
+        self.assertEqual(self.request("POST", "/api/config/provider/activate", {"provider_id": "deepseek"}, authorized=False)[0], 401)
 
     def test_realtime_connect_event_and_reconnect_cursor(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

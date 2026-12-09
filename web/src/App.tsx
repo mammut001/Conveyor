@@ -126,6 +126,12 @@ type ProviderConfig = {
   api_key_configured: boolean; api_key_hint: string; config_path: string
   /** Any usable chat model on the server, including one configured by env vars. */
   chat_model_configured?: boolean
+  /** Every provider the owner has added; exactly one is `active` (the one chat uses). */
+  saved_providers?: SavedProvider[]
+}
+type SavedProvider = {
+  provider_id: string; provider_name: string; base_url: string; wire_api: 'responses' | 'chat'; env_key: string
+  api_key_configured: boolean; api_key_hint: string; model: string; active: boolean
 }
 
 const statusOrder = ['running', 'queued', 'interrupted', 'failed', 'cancelled', 'completed']
@@ -2383,6 +2389,10 @@ export default function App() {
       onSave={async payload => {
         const result = await api<{ config: ProviderConfig }>('/api/config/provider', { method: 'POST', body: JSON.stringify(payload) })
         setProviderConfig(result.config)
+      }}
+      onActivate={async payload => {
+        const result = await api<{ config: ProviderConfig }>('/api/config/provider/activate', { method: 'POST', body: JSON.stringify(payload) })
+        setProviderConfig(result.config)
       }} />}
   </main>
 }
@@ -2659,13 +2669,17 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 /** The first chips are always visible; the rest sit behind 更多服务商. */
 const PRIMARY_PROVIDER_PRESET_COUNT = 6
 
-function ProviderSettings({ config, loadError, system, token, focusSection = null, onOpenSecrets, onClose, onRetry, onSave }: {
+function ProviderSettings({ config, loadError, system, token, focusSection = null, onOpenSecrets, onClose, onRetry, onSave, onActivate }: {
   config: ProviderConfig | null; loadError: string; system: SystemStatus | null; token: string; focusSection?: 'intent' | null; onOpenSecrets: () => void; onClose: () => void; onRetry: () => void
   onSave: (payload: Record<string, string>) => Promise<void>
+  onActivate: (payload: { provider_id: string; model?: string }) => Promise<void>
 }) {
   const [draft, setDraft] = useState<ProviderDraft>(() => providerDraft(config))
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [activatingId, setActivatingId] = useState<string | null>(null)
+  const [activateNote, setActivateNote] = useState('')
+  const [activateError, setActivateError] = useState<{ text: string; detail?: string } | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [error, setError] = useState<{ text: string; detail?: string } | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ProviderField, string>>>({})
@@ -2774,6 +2788,36 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
     }))
     setFieldErrors({})
     setFetchedModels([]); setFetchModelsNote(''); setFetchModelsError(''); setFetchModelsDetail('')
+  }
+
+  /** Clicking a saved row's name fills the form below with that provider, for editing. */
+  function loadSavedProvider(row: SavedProvider) {
+    setSaved(false)
+    setSelectedPreset('')
+    setDraft(previous => ({
+      ...previous,
+      provider_id: row.provider_id, provider_name: row.provider_name, base_url: row.base_url,
+      wire_api: row.wire_api, env_key: row.env_key, model: row.model || '',
+    }))
+    setFieldErrors({})
+    setFetchedModels([]); setFetchModelsNote(''); setFetchModelsError(''); setFetchModelsDetail('')
+  }
+
+  /** 启用: makes a saved provider the one chat uses. Only the server's returned config is trusted. */
+  async function activateSavedProvider(row: SavedProvider) {
+    if (activatingId) return
+    setActivatingId(row.provider_id)
+    setActivateNote('')
+    setActivateError(null)
+    try {
+      const model = row.model.trim()
+      await onActivate(model ? { provider_id: row.provider_id, model } : { provider_id: row.provider_id })
+      setActivateNote(`已切换到 ${row.provider_name || row.provider_id}，从下一条消息开始生效`)
+    } catch (reason) {
+      setActivateError(describeFailure(reason instanceof Error ? reason.message : '', '切换服务商没有成功，请稍后再试。'))
+    } finally {
+      setActivatingId(null)
+    }
   }
 
   async function fetchProviderModels() {
@@ -2989,6 +3033,43 @@ function ProviderSettings({ config, loadError, system, token, focusSection = nul
         : <div className="settings-loading" role="status">加载中…</div>)
       : <form onSubmit={event => void submit(event)} noValidate>
         <div className="sheet-body">
+          {config.saved_providers && config.saved_providers.length > 0 && (
+            <section className="saved-providers-section" aria-labelledby="saved-providers-title">
+              <div className="saved-providers-head">
+                <h3 id="saved-providers-title">已添加的服务商</h3>
+                <p className="saved-providers-hint">聊天、任务和理解指令之外的聊天回复都会用当前使用的服务商。</p>
+              </div>
+              <ul className="saved-providers-list">
+                {config.saved_providers.map(row => {
+                  const name = row.provider_name || row.provider_id
+                  const keyText = row.api_key_configured ? `密钥 ${row.api_key_hint || '已添加'}` : '未添加密钥'
+                  return (
+                    <li key={row.provider_id} className={`saved-provider-row ${row.active ? 'is-active' : ''}`}>
+                      <button type="button" className="saved-provider-info" onClick={() => loadSavedProvider(row)} title="载入到下面的表单编辑">
+                        <span className="saved-provider-name">{name}</span>
+                        <span className="saved-provider-model">{row.model || '未选择模型'}</span>
+                        <span className={`saved-provider-key ${row.api_key_configured ? '' : 'is-missing'}`}>{keyText}</span>
+                      </button>
+                      {row.active
+                        ? <span className="saved-provider-badge">当前使用</span>
+                        : <button
+                            type="button"
+                            className="saved-provider-activate"
+                            aria-label={`启用 ${name}`}
+                            disabled={!row.api_key_configured || activatingId !== null}
+                            title={row.api_key_configured ? undefined : '先添加密钥'}
+                            onClick={() => void activateSavedProvider(row)}
+                          >
+                            {activatingId === row.provider_id ? '切换中…' : '启用'}
+                          </button>}
+                    </li>
+                  )
+                })}
+              </ul>
+              {activateError && <p className="saved-providers-error" role="alert">{activateError.text}{activateError.detail && <small> {activateError.detail}</small>}</p>}
+              {activateNote && <p className="saved-providers-note" role="status">{activateNote}</p>}
+            </section>
+          )}
           <div className="provider-presets-section" role="group" aria-label="服务商预设">
             <span className="provider-presets-label">服务商预设：</span>
             <div className="provider-presets-chips">
