@@ -457,7 +457,12 @@ def _goal_usage(settings: Any, iterations: list[dict[str, Any]]) -> dict[str, in
     return total
 
 
-def _enrich_goal_dict(goal: dict[str, Any], iterations: list[dict[str, Any]]) -> dict[str, Any]:
+def _enrich_goal_dict(
+    goal: dict[str, Any],
+    iterations: list[dict[str, Any]],
+    *,
+    settings: Any = None,
+) -> dict[str, Any]:
     rounds_total = sum(1 for it in iterations if _iteration_ran(it))
     rounds_passed = sum(
         1 for it in iterations
@@ -467,6 +472,9 @@ def _enrich_goal_dict(goal: dict[str, Any], iterations: list[dict[str, Any]]) ->
     enriched["rounds_passed"] = rounds_passed
     enriched["rounds_total"] = rounds_total
     enriched["remaining_seconds"] = _compute_remaining_seconds(enriched.get("deadline_at"))
+    enriched["integrity_warnings"] = []
+    if settings is not None and str(enriched.get("state") or "") in INTEGRITY_STATES:
+        enriched["integrity_warnings"] = _goal_integrity_warnings(settings, enriched)
     return enriched
 
 
@@ -978,7 +986,7 @@ def list_goals(settings: Any) -> list[dict[str, Any]]:
     for row in rows:
         raw_goal = _goal_row_to_dict(row)
         iters = _iterations(settings, raw_goal["id"])
-        goal = _enrich_goal_dict(raw_goal, iters)
+        goal = _enrich_goal_dict(raw_goal, iters, settings=settings)
         goal["usage"] = _goal_usage(settings, iters)
         goal["iterations_used"] = len(iters)
         goals.append(goal)
@@ -996,7 +1004,7 @@ def get_goal(settings: Any, goal_id: str) -> dict[str, Any]:
             continue
         task = ags.get_task(settings, task_id)
         item["task_state"] = str(task.get("state") or "") if task else "missing"
-    goal = _enrich_goal_dict(raw_goal, iterations)
+    goal = _enrich_goal_dict(raw_goal, iterations, settings=settings)
     goal["usage"] = _goal_usage(settings, iterations)
     goal["iterations"] = iterations
     goal["iterations_used"] = len(iterations)
@@ -1607,6 +1615,138 @@ def _resolve_report_iterations(settings: Any, goal: dict[str, Any]) -> list[dict
     return []
 
 
+# ---------------------------------------------------------------------------
+# integrity warnings: the agent may have edited the checks that judged it
+# ---------------------------------------------------------------------------
+
+INTEGRITY_STATES = (GOAL_ACHIEVED, GOAL_WAITING_USER, "exhausted", GOAL_STOPPED, GOAL_FAILED)
+MAX_INTEGRITY_LINES = 8
+_INTEGRITY_LINE_CHARS = 200
+_INTEGRITY_CACHE_MAX = 512
+_INTEGRITY_CACHE: dict[tuple[str, str], list[str]] = {}
+_INTEGRITY_TEST_SUFFIXES = (
+    ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+    ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+)
+_INTEGRITY_CONFIG_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "makefile")
+_INTEGRITY_CATEGORY_NAMES = {
+    "test": ("已有测试", {"M": "被修改", "D": "被删除", "R": "被重命名"}),
+    "check": ("检查脚本", {"M": "被改动", "D": "被删除", "R": "被重命名"}),
+    "config": ("验证配置", {"M": "被改动", "D": "被删除", "R": "被重命名"}),
+}
+
+
+def _integrity_category(path: str) -> str:
+    """Return 'test' / 'check' / 'config' for a verification-related path, '' otherwise."""
+    lowered = path.replace("\\", "/").strip().lower()
+    if not lowered:
+        return ""
+    name = lowered.rsplit("/", 1)[-1]
+    if lowered.startswith("tests/") or lowered.startswith("test/"):
+        return "test"
+    if lowered.startswith(".github/workflows/"):
+        return "config"
+    if lowered.startswith("scripts/") and (name.startswith("check") or name.startswith("verify")):
+        return "check"
+    if (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py"):
+        return "test"
+    if name.endswith(_INTEGRITY_TEST_SUFFIXES):
+        return "test"
+    if name in _INTEGRITY_CONFIG_NAMES:
+        return "config"
+    return ""
+
+
+def integrity_warnings(files: Any) -> list[str]:
+    """Warn about changed verification files (tests, check script, test/CI config).
+
+    `files` is the `files` list of a worktree diff payload: dicts with `path` and a
+    `status` letter (A/M/D/R/?). Only modified, deleted or renamed entries warn: a
+    newly added test file is normal. Pure and deterministic; never raises.
+    """
+    if not isinstance(files, (list, tuple)):
+        return []
+    lines: list[str] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or "").strip().upper()[:1]
+        if status not in ("M", "D", "R"):
+            continue
+        raw_path = str(entry.get("path") or "").replace("\\", "/").strip()
+        category = _integrity_category(raw_path)
+        if not category:
+            continue
+        noun, verbs = _INTEGRITY_CATEGORY_NAMES[category]
+        lines.append(f"{noun}{verbs[status]}：{raw_path}")
+        if len(lines) >= MAX_INTEGRITY_LINES:
+            break
+    return lines
+
+
+def _goal_integrity_warnings(
+    settings: Any,
+    goal: dict[str, Any],
+    *,
+    state: str | None = None,
+    cached: bool = True,
+) -> list[str]:
+    """Best-effort integrity warnings for a goal's whole-goal diff. Never raises.
+
+    Returns [] when the goal has no id, its worktree is unmanaged or missing, or
+    anything fails. Results are cached by (goal id, updated_at) when `cached`.
+    """
+    try:
+        if settings is None:
+            return []
+        goal_id = str(goal.get("id") or "").strip()
+        if not goal_id:
+            return []
+        key = (goal_id, str(goal.get("updated_at") or ""))
+        if cached and key in _INTEGRITY_CACHE:
+            return list(_INTEGRITY_CACHE[key])
+        _repo_path, worktree_path, managed = _scope_paths(settings, goal)
+        if not managed or not Path(worktree_path).is_dir():
+            lines: list[str] = []
+        else:
+            payload = get_goal_diff(settings, goal_id)
+            lines = integrity_warnings(payload.get("files") or [])
+        if cached:
+            if len(_INTEGRITY_CACHE) >= _INTEGRITY_CACHE_MAX:
+                _INTEGRITY_CACHE.clear()
+            _INTEGRITY_CACHE[key] = list(lines)
+        return list(lines)
+    except Exception:
+        log.debug("integrity warnings skipped for goal", exc_info=True)
+        return []
+
+
+def _integrity_report_lines(settings: Any, goal: dict[str, Any], state: str) -> list[str]:
+    if state not in INTEGRITY_STATES:
+        return []
+    warnings = _goal_integrity_warnings(settings, goal, state=state)
+    if not warnings:
+        return []
+    return [
+        "⚠ 请复核：这个目标改动了验证相关文件，已达成的结论可能不可靠。",
+        *(f"- {line}" for line in warnings),
+    ]
+
+
+def _integrity_prompt_lines(settings: Any, goal: dict[str, Any]) -> list[str]:
+    warnings = _goal_integrity_warnings(settings, goal, cached=False)
+    if not warnings:
+        return []
+    return [
+        "",
+        "--- 验证相关文件改动（由执行方在本目标中改动，请复核）---",
+        *(line[:_INTEGRITY_LINE_CHARS] for line in warnings),
+        "注意：如果检查脚本或已有测试被削弱（放宽断言、删除用例、跳过检查、改动检查脚本），"
+        "即使 owner 的检查全部通过，也不要直接判为 achieved，应在 reason 里说明。",
+        "-------------------------",
+    ]
+
+
 def _is_check_script_entry(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
@@ -1825,6 +1965,11 @@ def _build_finish_report_bundle(
         lines.append(f"改动在工作目录 {scope['branch']}，还没有合并到主分支。")
     else:
         lines.append("没有产生改动。")
+
+    try:
+        lines.extend(_integrity_report_lines(settings, goal, eff_state))
+    except Exception:
+        log.debug("integrity report section skipped", exc_info=True)
 
     return "\n".join(lines), scope
 
@@ -2700,6 +2845,10 @@ def _build_eval_prompt(
         f"目标标题：{goal['title']}",
         f"运行模式：{'持续改进（每次通过检查后继续做下一个最有价值的小改进，直到截止时间）' if is_continuous else '达标即停'}",
     ]
+    try:
+        lines.extend(_integrity_prompt_lines(settings, goal))
+    except Exception:
+        log.debug("integrity prompt section skipped", exc_info=True)
     if retry_message:
         lines.append("")
         lines.append("--- 评估出错，请重试 ---")
