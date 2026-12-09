@@ -69,6 +69,8 @@ _UI_EXPOSED_EXECUTORS: tuple[tuple[str, str], ...] = (
     ("command-code", "Command Code"),
     ("codex", "Codex CLI"),
     ("antigravity", "Antigravity"),
+    # Opt-in only: not in AUTO_EXECUTOR_ORDER, so it is never picked automatically.
+    ("pipishrimp", "pi-shrimp"),
 )
 _OVERRIDABLE_ROLES = frozenset({"analyst", "implementer", "reviewer"})
 _INFLIGHT_STATES = frozenset({
