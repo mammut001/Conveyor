@@ -171,7 +171,12 @@ class CancelClearsOrphanTests(unittest.TestCase):
         control.settings = SimpleNamespace()
         control.runner = SimpleNamespace()
         calls = []
-        control.queue = SimpleNamespace(reclaim_orphaned=lambda job_id: calls.append(job_id) or reclaimed)
+
+        async def start_next():
+            calls.append("start_next")
+
+        control.queue = SimpleNamespace(reclaim_orphaned=lambda job_id: calls.append(job_id) or reclaimed,
+                                        start_next=start_next)
         control.get_job = lambda job_id: {"id": job_id, "state": "running", "metadata": {}}
         return control, calls
 
@@ -187,12 +192,24 @@ class CancelClearsOrphanTests(unittest.TestCase):
         ok, message = self._cancel(control)
         self.assertTrue(ok)
         self.assertIn("已标记为中断", message)
-        self.assertEqual(calls, ["q9"])
+        self.assertEqual(calls, ["q9", "start_next"])  # the waiting job is started
+
+    def test_a_failing_start_next_still_reports_the_clear(self):
+        control, _ = self._control(True)
+
+        async def broken():
+            raise RuntimeError("runner gone")
+
+        control.queue.start_next = broken
+        ok, message = self._cancel(control)
+        self.assertTrue(ok)
+        self.assertIn("已标记为中断", message)
 
     def test_live_or_unknown_job_keeps_the_old_answer(self):
-        control, _ = self._control(False)
+        control, calls = self._control(False)
         ok, message = self._cancel(control)
         self.assertFalse(ok)
+        self.assertEqual(calls, ["q9"])
         self.assertIn("no live execution owner", message)
 
 
