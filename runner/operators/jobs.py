@@ -334,7 +334,7 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                 status_summary = await self._git(
                     ["status", "--short"], cwd=apply_root, check=False
                 )
-                safe_summary = redact_text(status_summary.strip())
+                safe_summary = redact_text(status_summary.rstrip())
 
                 closed = None
                 if guard is not None and guard.active:
