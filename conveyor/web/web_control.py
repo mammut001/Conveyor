@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import os
 import shutil
@@ -21,6 +22,8 @@ from conveyor.core.refinement_store import RefinementStore
 from conveyor.core.provider_config import (
     activate_provider, chat_model_configured, get_provider_config, save_provider_config,
 )
+
+logger = logging.getLogger("conveyor.web")
 
 
 class WebControl:
@@ -585,6 +588,13 @@ class WebControl:
             # owner pressing 停止 must be able to clear it.
             reclaim = getattr(self.queue, "reclaim_orphaned", None)
             if reclaim is not None and reclaim(job_id):
+                # The lane is free now; start whatever was waiting behind it.
+                start_next = getattr(self.queue, "start_next", None)
+                if start_next is not None:
+                    try:
+                        await start_next()
+                    except Exception:
+                        logger.warning("Could not start the next job after clearing %s", job_id, exc_info=True)
                 return True, f"任务 {job_id} 已经没有在运行（服务重启过），已标记为中断。"
             return False, "Running job has no live execution owner yet; retry after the runner starts streaming."
         command = control.submit(job_id, owner_id, COMMAND_CANCEL)

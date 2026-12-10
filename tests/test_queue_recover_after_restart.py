@@ -137,6 +137,26 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         self.assertFalse(self.first.reclaim_orphaned(job.id))
         self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.RUNNING)
 
+    def test_next_dequeue_clears_an_orphan_that_startup_missed(self):
+        # Startup ran while a child still worked in the worktree; it then exits.
+        job = self._running_job_owned_by_dead_process(self.wt)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=self.wt)
+        second = JobQueue()
+        second.configure(self.settings, self.runner, recover=True)
+        self.assertEqual(asyncio.run(second.get_job(job.id)).state, QueueJobState.RUNNING)
+        child.kill()
+        child.wait()
+        asyncio.run(second.dequeue(require_idle=True))
+        self.assertEqual(asyncio.run(second.get_job(job.id)).state, QueueJobState.INTERRUPTED)
+        self.assertEqual(json.loads(self.record.read_text())["state"], "failed")
+
+    def test_dequeue_leaves_a_live_owners_job_alone(self):
+        msg = InboundMessage(channel="web", operator_id="op", chat_id="chat", message_id=None, text="job")
+        ok, _, job = asyncio.run(self.first.enqueue("run", "job", msg, NullPort(), self.runner))
+        asyncio.run(self.first.dequeue(require_idle=True))  # owned by this live process
+        asyncio.run(self.first.dequeue(require_idle=True))
+        self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.RUNNING)
+
     def test_job_without_worktree_keeps_manual_recovery(self):
         job = self._running_job_owned_by_dead_process(None)
         self.assertEqual(self._state_after_restart(job), QueueJobState.RUNNING)
@@ -151,7 +171,12 @@ class CancelClearsOrphanTests(unittest.TestCase):
         control.settings = SimpleNamespace()
         control.runner = SimpleNamespace()
         calls = []
-        control.queue = SimpleNamespace(reclaim_orphaned=lambda job_id: calls.append(job_id) or reclaimed)
+
+        async def start_next():
+            calls.append("start_next")
+
+        control.queue = SimpleNamespace(reclaim_orphaned=lambda job_id: calls.append(job_id) or reclaimed,
+                                        start_next=start_next)
         control.get_job = lambda job_id: {"id": job_id, "state": "running", "metadata": {}}
         return control, calls
 
@@ -167,12 +192,24 @@ class CancelClearsOrphanTests(unittest.TestCase):
         ok, message = self._cancel(control)
         self.assertTrue(ok)
         self.assertIn("已标记为中断", message)
-        self.assertEqual(calls, ["q9"])
+        self.assertEqual(calls, ["q9", "start_next"])  # the waiting job is started
+
+    def test_a_failing_start_next_still_reports_the_clear(self):
+        control, _ = self._control(True)
+
+        async def broken():
+            raise RuntimeError("runner gone")
+
+        control.queue.start_next = broken
+        ok, message = self._cancel(control)
+        self.assertTrue(ok)
+        self.assertIn("已标记为中断", message)
 
     def test_live_or_unknown_job_keeps_the_old_answer(self):
-        control, _ = self._control(False)
+        control, calls = self._control(False)
         ok, message = self._cancel(control)
         self.assertFalse(ok)
+        self.assertEqual(calls, ["q9"])
         self.assertIn("no live execution owner", message)
 
 
