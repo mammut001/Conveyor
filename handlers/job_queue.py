@@ -588,7 +588,32 @@ class JobQueue:
                 f"提示: {queued_job.prompt_preview}"
             ), queued_job
 
+    def _reclaim_orphans(self) -> None:
+        """Interrupt RUNNING jobs that nothing runs any more.
+
+        Startup recovery can run while the killed process's children are
+        still exiting, so it may leave such a job RUNNING. Checking again
+        whenever the next job is picked keeps it from blocking its lane.
+        """
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, owner_pid, owner_identity FROM queued_jobs WHERE state = 'running'"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            # Cheap test first: a live owner (this or another process) is skipped
+            # before any /proc scan.
+            if _owner_alive(row["owner_pid"], row["owner_identity"]) is True:
+                continue
+            self.reclaim_orphaned(row["id"])
+
     async def dequeue(self, *, require_idle: bool = False) -> QueuedJob | None:
+        try:
+            self._reclaim_orphans()
+        except Exception:
+            logger.warning("Orphaned job check failed", exc_info=True)
         async with self._lock:
             conn = self._get_conn()
             try:
