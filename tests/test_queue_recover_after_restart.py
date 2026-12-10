@@ -137,6 +137,26 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         self.assertFalse(self.first.reclaim_orphaned(job.id))
         self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.RUNNING)
 
+    def test_next_dequeue_clears_an_orphan_that_startup_missed(self):
+        # Startup ran while a child still worked in the worktree; it then exits.
+        job = self._running_job_owned_by_dead_process(self.wt)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=self.wt)
+        second = JobQueue()
+        second.configure(self.settings, self.runner, recover=True)
+        self.assertEqual(asyncio.run(second.get_job(job.id)).state, QueueJobState.RUNNING)
+        child.kill()
+        child.wait()
+        asyncio.run(second.dequeue(require_idle=True))
+        self.assertEqual(asyncio.run(second.get_job(job.id)).state, QueueJobState.INTERRUPTED)
+        self.assertEqual(json.loads(self.record.read_text())["state"], "failed")
+
+    def test_dequeue_leaves_a_live_owners_job_alone(self):
+        msg = InboundMessage(channel="web", operator_id="op", chat_id="chat", message_id=None, text="job")
+        ok, _, job = asyncio.run(self.first.enqueue("run", "job", msg, NullPort(), self.runner))
+        asyncio.run(self.first.dequeue(require_idle=True))  # owned by this live process
+        asyncio.run(self.first.dequeue(require_idle=True))
+        self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.RUNNING)
+
     def test_job_without_worktree_keeps_manual_recovery(self):
         job = self._running_job_owned_by_dead_process(None)
         self.assertEqual(self._state_after_restart(job), QueueJobState.RUNNING)
