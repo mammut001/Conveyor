@@ -111,9 +111,57 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         self.addCleanup(child.kill)
         self.assertEqual(self._state_after_restart(job), QueueJobState.RUNNING)
 
+    def test_stop_button_reclaims_an_orphaned_job(self):
+        job = self._running_job_owned_by_dead_process(self.wt)
+        self.assertTrue(self.first.reclaim_orphaned(job.id))
+        self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.INTERRUPTED)
+        self.assertFalse(self.first.reclaim_orphaned(job.id))  # already terminal
+
+    def test_stop_button_leaves_a_job_with_a_survivor_alone(self):
+        job = self._running_job_owned_by_dead_process(self.wt)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=self.wt)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertFalse(self.first.reclaim_orphaned(job.id))
+        self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.RUNNING)
+
     def test_job_without_worktree_keeps_manual_recovery(self):
         job = self._running_job_owned_by_dead_process(None)
         self.assertEqual(self._state_after_restart(job), QueueJobState.RUNNING)
+
+
+class CancelClearsOrphanTests(unittest.TestCase):
+    """The web 停止 path uses the queue's reclaim when no execution owner exists."""
+
+    def _control(self, reclaimed: bool):
+        from conveyor.web.web_control import WebControl
+        control = WebControl.__new__(WebControl)
+        control.settings = SimpleNamespace()
+        control.runner = SimpleNamespace()
+        calls = []
+        control.queue = SimpleNamespace(reclaim_orphaned=lambda job_id: calls.append(job_id) or reclaimed)
+        control.get_job = lambda job_id: {"id": job_id, "state": "running", "metadata": {}}
+        return control, calls
+
+    def _cancel(self, control):
+        from unittest.mock import patch
+        fake_runtime = SimpleNamespace(owner_for_job=lambda _job_id: None)
+        with patch("conveyor.core.job_lanes.runner_of_job", return_value=None), \
+                patch("conveyor.web.web_control.get_runtime_control", return_value=fake_runtime):
+            return asyncio.run(control.cancel_job("q9"))
+
+    def test_orphan_is_cleared_with_a_chinese_message(self):
+        control, calls = self._control(True)
+        ok, message = self._cancel(control)
+        self.assertTrue(ok)
+        self.assertIn("已标记为中断", message)
+        self.assertEqual(calls, ["q9"])
+
+    def test_live_or_unknown_job_keeps_the_old_answer(self):
+        control, _ = self._control(False)
+        ok, message = self._cancel(control)
+        self.assertFalse(ok)
+        self.assertIn("no live execution owner", message)
 
 
 if __name__ == "__main__":

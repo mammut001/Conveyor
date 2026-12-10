@@ -108,6 +108,22 @@ def _job_worktree(metadata_json: str | None) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _orphaned(row: Any) -> bool:
+    """A RUNNING row whose owner and every child process are verifiably gone.
+
+    A different boot proves it. On the same boot a dead recorded owner (a
+    service restart; a recycled PID has another identity) is not enough on
+    its own, since orphaned children could still change the worktree. With
+    no live process working in the job's worktree the job is over and must
+    not block its lane forever. Unknown owners or worktrees stay RUNNING.
+    """
+    alive = _owner_alive(row["owner_pid"], row["owner_identity"])
+    if alive is None and row["owner_pid"] and row["owner_identity"]:
+        if _worktree_in_use(_job_worktree(row["metadata_json"])) is False:
+            return True
+    return alive is False
+
+
 class QueueJobState(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -374,16 +390,7 @@ class JobQueue:
                         "SELECT id, owner_pid, owner_identity, metadata_json "
                         "FROM queued_jobs WHERE state = 'running'"
                     ).fetchall():
-                        alive = _owner_alive(row["owner_pid"], row["owner_identity"])
-                        if alive is None and row["owner_pid"] and row["owner_identity"]:
-                            # Same boot, recorded owner gone (e.g. a service
-                            # restart; a recycled PID has another identity).
-                            # Its children are only a risk while one still
-                            # works in the job's worktree; with none left the
-                            # job is over and must not block its lane forever.
-                            if _worktree_in_use(_job_worktree(row["metadata_json"])) is False:
-                                alive = False
-                        if alive is False:
+                        if _orphaned(row):
                             conn.execute(
                                 "UPDATE queued_jobs SET state = 'interrupted', "
                                 "finished_at = ?, updated_at = ?, position = 0 "
@@ -678,6 +685,32 @@ class JobQueue:
             logger.info("Job %s cancelled from queue", job_id)
             self._emit("task.cancelled", job_id, {})
             return True, f"已取消队列任务 {job_id}"
+
+    def reclaim_orphaned(self, job_id: str) -> bool:
+        """Mark a RUNNING job interrupted if nothing is running it any more."""
+        conn = self._get_conn()
+        try:
+            with conn:
+                row = conn.execute(
+                    "SELECT owner_pid, owner_identity, metadata_json FROM queued_jobs "
+                    "WHERE id = ? AND state = 'running'",
+                    (job_id,),
+                ).fetchone()
+                if row is None or not _orphaned(row):
+                    return False
+                now_str = datetime.now(timezone.utc).isoformat()
+                cursor = conn.execute(
+                    "UPDATE queued_jobs SET state = 'interrupted', finished_at = ?, updated_at = ?, "
+                    "position = 0 WHERE id = ? AND state = 'running'",
+                    (now_str, now_str, job_id),
+                )
+                if cursor.rowcount == 0:
+                    return False
+        finally:
+            conn.close()
+        logger.info("Job %s had no live process left; marked interrupted", job_id)
+        self._emit("task.interrupted", job_id, {"reason": "orphaned"})
+        return True
 
     def bind_runtime_job(self, queue_job_id: str, runtime_job: Any) -> None:
         """Bind queue/runtime identity and resolve refinement reuse at start time."""
