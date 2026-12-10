@@ -588,7 +588,7 @@ class JobQueue:
                 f"提示: {queued_job.prompt_preview}"
             ), queued_job
 
-    def _reclaim_orphans(self) -> None:
+    def reclaim_orphans(self) -> None:
         """Interrupt RUNNING jobs that nothing runs any more.
 
         Startup recovery can run while the killed process's children are
@@ -611,7 +611,7 @@ class JobQueue:
 
     async def dequeue(self, *, require_idle: bool = False) -> QueuedJob | None:
         try:
-            self._reclaim_orphans()
+            self.reclaim_orphans()
         except Exception:
             logger.warning("Orphaned job check failed", exc_info=True)
         async with self._lock:
