@@ -213,5 +213,51 @@ class CancelClearsOrphanTests(unittest.TestCase):
         self.assertIn("no live execution owner", message)
 
 
+class SubmitClearsOrphansFirstTests(unittest.TestCase):
+    """The submit path must clear orphans before deciding the lane is busy.
+
+    Run 4 of the testbed restart test: the lane check short-circuited before
+    dequeue, so the new job queued behind an orphan that nobody cleared.
+    """
+
+    def test_reclaim_runs_before_the_busy_check(self):
+        from unittest.mock import patch
+        from handlers import jobs
+
+        order = []
+        queued = SimpleNamespace(id="q2")
+
+        class FakeQueue:
+            queue_length = 0
+
+            def reclaim_orphans(self):
+                order.append("reclaim")
+
+            @property
+            def has_running_job(self):
+                order.append("busy?")
+                return True
+
+            def can_start(self, _job_id):
+                return False
+
+            async def enqueue(self, **_kwargs):
+                return True, "queued", queued
+
+        class Port:
+            async def reply(self, *_args, **_kwargs):
+                return None
+
+        settings = SimpleNamespace(conveyor_max_jobs_per_hour=1000, conveyor_max_pending_jobs=20)
+        runner = SimpleNamespace(settings=settings)
+        msg = InboundMessage(channel="web", operator_id="op-reclaim", chat_id="c", message_id=None, text="hi")
+        with patch("handlers.job_queue.get_job_queue", return_value=FakeQueue()), \
+                patch("conveyor.agents.agent_context.enabled", return_value=False):
+            ok, _, job = asyncio.run(jobs.submit_codex_job(msg, Port(), runner, prompt="hi"))
+        self.assertTrue(ok)
+        self.assertIs(job, queued)
+        self.assertEqual(order[:2], ["reclaim", "busy?"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -181,7 +181,12 @@ async def submit_codex_job(
         port.on_job_submitted(queued_job)
 
     # SQLite is authoritative because Telegram, Feishu and Web can be
-    # separate processes sharing one queue.
+    # separate processes sharing one queue. A job left RUNNING by a restart
+    # would make its lane look busy forever, so clear such orphans first.
+    try:
+        queue.reclaim_orphans()
+    except Exception:
+        logger.warning("Orphaned job check failed", exc_info=True)
     if queue.has_running_job and not queue.can_start(queued_job.id):
         # Its lane is busy (or the parallel limit is reached): it stays queued.
         await _note_queued(port, msg, queue_msg)
