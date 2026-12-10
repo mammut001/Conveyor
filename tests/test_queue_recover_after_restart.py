@@ -69,6 +69,7 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.settings = SimpleNamespace(codex_memory_root=self.root,
+                                        codex_task_root=self.root / "tasks",
                                         conveyor_max_pending_jobs=20,
                                         conveyor_event_retention_per_job=100)
         self.runner = SimpleNamespace(current_job=None)
@@ -84,6 +85,11 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         asyncio.run(self.first.dequeue(require_idle=True))
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         meta = {"worktree_path": str(worktree)} if worktree else {}
+        meta["runtime_job_id"] = "20261210-000000-abcdef12"
+        record = self.root / "tasks" / "logs" / meta["runtime_job_id"]
+        record.mkdir(parents=True, exist_ok=True)
+        (record / "job.json").write_text(json.dumps({"state": "running", "lane": "x"}))
+        self.record = record / "job.json"
         conn = self.first._get_conn()
         try:
             with conn:
@@ -103,6 +109,10 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
     def test_idle_worktree_is_interrupted(self):
         job = self._running_job_owned_by_dead_process(self.wt)
         self.assertEqual(self._state_after_restart(job), QueueJobState.INTERRUPTED)
+        # The runner's own record must stop saying running, or the lane stays blocked.
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("中断", record["error"])
 
     def test_worktree_still_used_by_a_survivor_stays_running(self):
         job = self._running_job_owned_by_dead_process(self.wt)
@@ -110,11 +120,13 @@ class SameBootRestartRecoveryTests(unittest.TestCase):
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
         self.assertEqual(self._state_after_restart(job), QueueJobState.RUNNING)
+        self.assertEqual(json.loads(self.record.read_text())["state"], "running")
 
     def test_stop_button_reclaims_an_orphaned_job(self):
         job = self._running_job_owned_by_dead_process(self.wt)
         self.assertTrue(self.first.reclaim_orphaned(job.id))
         self.assertEqual(asyncio.run(self.first.get_job(job.id)).state, QueueJobState.INTERRUPTED)
+        self.assertEqual(json.loads(self.record.read_text())["state"], "failed")
         self.assertFalse(self.first.reclaim_orphaned(job.id))  # already terminal
 
     def test_stop_button_leaves_a_job_with_a_survivor_alone(self):

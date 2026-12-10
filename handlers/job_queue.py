@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -397,6 +398,7 @@ class JobQueue:
                                 "WHERE id = ? AND state = 'running'",
                                 (now_str, now_str, row["id"]),
                             )
+                            self._close_runtime_record(row["metadata_json"], now_str)
                 row = conn.execute(
                     "SELECT value FROM queue_metadata WHERE key = 'paused'"
                 ).fetchone()
@@ -686,6 +688,37 @@ class JobQueue:
             self._emit("task.cancelled", job_id, {})
             return True, f"已取消队列任务 {job_id}"
 
+    def _close_runtime_record(self, metadata_json: str | None, now_str: str) -> None:
+        """Close the runner's own record of an interrupted job.
+
+        The runner refuses to start a job while any record in its lane says
+        ``running``, so a record left behind by a killed process would block
+        that agent's lane for good. Marked failed with a plain reason.
+        """
+        try:
+            runtime_id = str(json.loads(metadata_json or "{}").get("runtime_job_id") or "")
+        except (TypeError, ValueError, AttributeError):
+            return
+        root = getattr(self._settings, "codex_task_root", None)
+        if not runtime_id or root is None or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", runtime_id):
+            return
+        path = Path(root) / "logs" / runtime_id / "job.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("state") != "running":
+                return
+            data.update(
+                state="failed",
+                finished_at=now_str,
+                last_event="interrupted",
+                error="服务重启时中断，任务没有完成。",
+            )
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            logger.warning("Could not close runtime record %s", runtime_id, exc_info=True)
+
     def reclaim_orphaned(self, job_id: str) -> bool:
         """Mark a RUNNING job interrupted if nothing is running it any more."""
         conn = self._get_conn()
@@ -708,6 +741,7 @@ class JobQueue:
                     return False
         finally:
             conn.close()
+        self._close_runtime_record(row["metadata_json"], now_str)
         logger.info("Job %s had no live process left; marked interrupted", job_id)
         self._emit("task.interrupted", job_id, {"reason": "orphaned"})
         return True
