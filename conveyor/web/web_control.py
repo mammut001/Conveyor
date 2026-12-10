@@ -581,6 +581,11 @@ class WebControl:
         if not owner_id:
             owner_id = control.owner_for_job(job_id) or ""
         if not owner_id:
+            # A restart can leave a job RUNNING with nothing behind it; the
+            # owner pressing 停止 must be able to clear it.
+            reclaim = getattr(self.queue, "reclaim_orphaned", None)
+            if reclaim is not None and reclaim(job_id):
+                return True, f"任务 {job_id} 已经没有在运行（服务重启过），已标记为中断。"
             return False, "Running job has no live execution owner yet; retry after the runner starts streaming."
         command = control.submit(job_id, owner_id, COMMAND_CANCEL)
         emit_event(self.settings, "task.cancel_requested", job_id, {"command_id": command.id})
