@@ -70,6 +70,44 @@ def _owner_alive(pid: int | None, identity: str | None) -> bool | None:
     return None
 
 
+def _worktree_in_use(worktree: str | None, proc_root: Path = Path("/proc")) -> bool | None:
+    """Whether any live process still works inside ``worktree``.
+
+    True when some process's cwd is the worktree or below it, False when
+    /proc was readable and none is, None when it cannot be told (no path,
+    no /proc). Processes we may not inspect (other users) are skipped: a
+    job's children run as the service user, so they are always readable.
+    """
+    if not worktree:
+        return None
+    try:
+        target = Path(worktree).resolve()
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    prefix = str(target).rstrip("/") + "/"
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except OSError:
+            continue
+        cwd = cwd.removesuffix(" (deleted)")
+        if cwd == str(target) or cwd.startswith(prefix):
+            return True
+    return False
+
+
+def _job_worktree(metadata_json: str | None) -> str | None:
+    try:
+        metadata = json.loads(metadata_json or "{}")
+    except (TypeError, ValueError):
+        return None
+    value = metadata.get("worktree_path") if isinstance(metadata, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
 class QueueJobState(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -333,9 +371,19 @@ class JobQueue:
                     # Legacy/unknown owners remain running (manual recovery),
                     # rather than killing another live process's queue lease.
                     for row in conn.execute(
-                        "SELECT id, owner_pid, owner_identity FROM queued_jobs WHERE state = 'running'"
+                        "SELECT id, owner_pid, owner_identity, metadata_json "
+                        "FROM queued_jobs WHERE state = 'running'"
                     ).fetchall():
-                        if _owner_alive(row["owner_pid"], row["owner_identity"]) is False:
+                        alive = _owner_alive(row["owner_pid"], row["owner_identity"])
+                        if alive is None and row["owner_pid"] and row["owner_identity"]:
+                            # Same boot, recorded owner gone (e.g. a service
+                            # restart; a recycled PID has another identity).
+                            # Its children are only a risk while one still
+                            # works in the job's worktree; with none left the
+                            # job is over and must not block its lane forever.
+                            if _worktree_in_use(_job_worktree(row["metadata_json"])) is False:
+                                alive = False
+                        if alive is False:
                             conn.execute(
                                 "UPDATE queued_jobs SET state = 'interrupted', "
                                 "finished_at = ?, updated_at = ?, position = 0 "
