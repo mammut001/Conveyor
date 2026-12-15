@@ -7,10 +7,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import http.client
+import os
 import socket
 import ssl
 import threading
 import time
+
+
+def _client_ssl_context():
+    """Trust store for one outbound TLS handshake.
+
+    OpenSSL honors SSL_CERT_FILE inside set_default_verify_paths. LibreSSL
+    2.8, as shipped with macOS system Python 3.9, loads the system roots
+    instead and then rejects a fixture CA the tests point at with that
+    variable. Passing the file explicitly matches the documented env.
+    """
+    cafile = os.environ.get("SSL_CERT_FILE")
+    if cafile and os.path.isfile(cafile):
+        return ssl.create_default_context(cafile=cafile)
+    return ssl.create_default_context()
 
 
 MAX_BODY = 1024 * 1024
@@ -27,7 +42,7 @@ class SingleHopResponse:
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def __init__(self, hostname: str, port: int, ip: str):
         super().__init__(hostname, port=port, timeout=8,
-                         context=ssl.create_default_context())
+                         context=_client_ssl_context())
         self._pinned_ip = ip
         self._create_connection = self._dial_pinned_ip
 
