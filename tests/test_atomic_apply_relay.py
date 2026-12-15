@@ -207,8 +207,18 @@ class RelayFailClosedTests(unittest.TestCase):
         if approval_relay._notify_executor is not None:
             approval_relay._notify_executor.shutdown(wait=True)
             approval_relay._notify_executor = None
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
+        if sys.version_info >= (3, 10):
+            self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        else:
+            self.temp = tempfile.TemporaryDirectory()
+
+        def _cleanup_temp():
+            try:
+                self.temp.cleanup()
+            except OSError:
+                pass
+
+        self.addCleanup(_cleanup_temp)
         root = Path(self.temp.name)
         self.settings = SimpleNamespace(
             approval_relay_enabled=True, approval_inbox_enabled=True,
