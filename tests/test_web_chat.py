@@ -584,6 +584,85 @@ class WebChatTests(unittest.TestCase):
                 AgentStore(settings).archive(agent['id'])
                 self.assertEqual(self.request('GET',path)[0],404)
 
+    def test_conversation_index_orders_recent_activity_and_history_cards(self):
+        import os
+        from conveyor.core.config import Settings
+        from conveyor.agents.agents import AgentStore
+        from conveyor.core.transcript_store import get_transcript_store
+        from conveyor.web.web_agent_conversations_api import conversation_status
+        from conveyor.web.web_chat import build_history
+        self.assertEqual(conversation_status({'latest_job': {'state': 'running'}}, set(), 's'), 'working')
+        self.assertEqual(conversation_status({'latest_job': {'state': 'queued'}}, set(), 's'), 'working')
+        self.assertEqual(conversation_status({}, {'s'}, 's'), 'waiting')
+        self.assertEqual(conversation_status({}, set(), 's'), 'idle')
+        synthetic = build_history({'id': 's', 'messages': [], 'jobs': [{
+            'id': 'job-synth', 'state': 'completed', 'updated_at': '2026-01-02T00:00:00Z',
+            'changed_files': [{'path': 'a.py'}, {'path': 'b.py'}],
+            'metadata': {'additions': 4, 'deletions': 1},
+        }]})
+        self.assertEqual(synthetic[0]['kind'], 'change_card')
+        self.assertEqual(synthetic[0]['change_card']['files'], 2)
+        self.assertEqual(synthetic[0]['change_card']['additions'], 4)
+        self.assertEqual(synthetic[0]['change_card']['job_id'], 'job-synth')
+        again = build_history({'id': 's', 'messages': [{
+            'role': 'assistant', 'content': '', 'kind': 'change_card', 'created_at': 't',
+            'metadata': {'job_id': 'job-synth', 'files': 2, 'additions': 4, 'deletions': 1},
+        }], 'jobs': [{
+            'id': 'job-synth', 'state': 'completed', 'changed_files': [{'path': 'a.py'}],
+        }]})
+        self.assertEqual(sum(1 for item in again if item.get('kind') == 'change_card'), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(telegram_bot_token='test', telegram_allowed_user_id=1,
+                codex_workspace_root=root, codex_bin='codex', codex_task_root=root / 'tasks',
+                codex_model=None, codex_timeout_seconds=30, codex_retry_429_delays_seconds=(),
+                telegram_progress_seconds=1, codex_memory_root=root, user_timezone='UTC',
+                agents_enabled=True, chat_mode='auto', chat_api_key='test', chat_model='test')
+            flags = {'CONVEYOR_NAMED_AGENTS': '1', 'CONVEYOR_AGENT_CONTEXT': '1', 'CONVEYOR_AGENT_CHANNEL_ROUTING': '1'}
+            with patch.dict(os.environ, flags), patch.object(self.control, 'settings', settings):
+                self.assertEqual(self.request('GET', '/api/conversations', authorized=False)[0], 401)
+                older = AgentStore(settings).create({'name': 'Older', 'tools_allowlist': []})
+                newer = AgentStore(settings).create({'name': 'Newer', 'tools_allowlist': []})
+                status, body = self.request('GET', '/api/conversations')
+                self.assertEqual(status, 200)
+                rows = body['conversations']
+                self.assertGreaterEqual(len(rows), 2)
+                by_agent = {row['agent_id']: row for row in rows}
+                self.assertIn(older['id'], by_agent)
+                self.assertIn(newer['id'], by_agent)
+                sample = by_agent[newer['id']]
+                for key in ('session_id', 'preview', 'status', 'last_failed', 'agent_name', 'agent_color', 'origin_channel', 'last_activity', 'workspace_path'):
+                    self.assertIn(key, sample)
+                self.assertEqual(sample['agent_name'], 'Newer')
+                self.assertEqual(sample['status'], 'idle')
+                self.assertFalse(sample['last_failed'])
+                store = get_transcript_store(settings)
+                sid = sample['session_id']
+                store.append(sid, 'assistant', '账单对过了', kind='chat')
+                store.append(sid, 'assistant', '', kind='change_card', metadata={
+                    'job_id': 'job-live', 'files': 3, 'additions': 12, 'deletions': 4, 'state': 'completed',
+                })
+                store.append(sid, 'assistant', '', kind='delegation_card', metadata={
+                    'from_agent': newer['id'], 'to_agent': older['id'],
+                    'from_name': 'Newer', 'to_name': 'Older', 'status': 'leased', 'result': '对比写好了',
+                })
+                store.append(sid, 'assistant', 'provider exploded', kind='error')
+                _, listing = self.request('GET', '/api/conversations')
+                ordered = listing['conversations']
+                self.assertEqual(ordered[0]['session_id'], sid)
+                self.assertTrue(ordered[0]['last_failed'])
+                self.assertNotIn('provider exploded', ordered[0]['preview'])
+                self.assertIn('账单对过了', ordered[0]['preview'])
+                _, history = self.request('GET', '/api/chat/history?session_id=' + sid)
+                cards = {item.get('kind'): item for item in history['messages']}
+                self.assertEqual(cards['change_card']['change_card']['files'], 3)
+                self.assertEqual(cards['change_card']['change_card']['additions'], 12)
+                self.assertEqual(cards['change_card']['change_card']['deletions'], 4)
+                self.assertEqual(cards['delegation_card']['delegation_card']['from_name'], 'Newer')
+                self.assertEqual(cards['delegation_card']['delegation_card']['to_name'], 'Older')
+                self.assertEqual(cards['delegation_card']['delegation_card']['status'], 'leased')
+                self.assertEqual(cards['delegation_card']['delegation_card']['result'], '对比写好了')
+
     def test_history_unknown_session_is_empty_200(self):
         status, body = self.request("GET", "/api/chat/history?session_id=web%3Aweb-console%3Awebchat-doesnotexist")
         self.assertEqual(status, 200)

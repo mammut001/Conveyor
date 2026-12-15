@@ -32,6 +32,74 @@ def _public(settings, row):
             'last_activity': (last or {}).get('created_at') or created}
 
 
+def conversation_status(session, waiting, session_id):
+    """Same words as an agent row: waiting, working, or idle. Per this conversation."""
+    latest = (session or {}).get('latest_job') or {}
+    if session_id in waiting:
+        return 'waiting'
+    if latest.get('state') in ('running', 'queued'):
+        return 'working'
+    return 'idle'
+
+
+def _preview(control, settings, session_id):
+    """Newest real exchange, redacted. A failure stays a red dot, not the preview line."""
+    from conveyor.core.redaction import redact_text
+    from conveyor.web.web_control import _hidden_from_preview, _is_failure_row
+
+    store = get_transcript_store(settings)
+    last = store.last_message(session_id)
+    last_failed = bool(last) and _is_failure_row(last)
+    readable = last
+    if last and _hidden_from_preview(last):
+        readable = control._readable_message(session_id) if hasattr(control, '_readable_message') else None
+    preview = ' '.join(redact_text(str((readable or {}).get('content') or '')).split())[:160]
+    return preview, last_failed
+
+
+def list_recent(handler):
+    """Every visible conversation, newest activity first. Read-only."""
+    settings = getattr(handler.server.control, 'settings', None)
+    if not conversations.enabled(settings):
+        handler._json(HTTPStatus.NOT_FOUND, {'error': 'conversation unavailable'})
+        return
+    from conveyor.agents import agents
+    if not agents.enabled(settings):
+        handler._json(HTTPStatus.OK, {'conversations': []})
+        return
+    control = handler.server.control
+    try:
+        sessions = {str(item.get('id')): item for item in control.list_sessions(200, with_refinements=False)}
+        waiting = {str(item.get('session_id') or '') for item in control.list_approvals()}
+    except Exception:
+        sessions, waiting = {}, set()
+    rows = []
+    for agent in agents.AgentStore(settings).list():
+        if agent.get('archived'):
+            continue
+        try:
+            _, msg = _entry(handler, agent['id'])
+            convs = conversations.list_for_entry(settings, msg)
+        except (ValueError, PermissionError, LookupError):
+            continue
+        for row in convs:
+            public = _public(settings, row)
+            session_id = public['session_id']
+            preview, last_failed = _preview(control, settings, session_id)
+            public.update({
+                'agent_id': agent['id'],
+                'agent_name': agent.get('name') or '',
+                'agent_color': agent.get('color') or '',
+                'workspace_path': agent.get('workspace_path') or '',
+                'preview': preview,
+                'status': conversation_status(sessions.get(session_id), waiting, session_id),
+                'last_failed': last_failed,
+            })
+            rows.append(public)
+    rows.sort(key=lambda item: (item.get('last_activity') or '', item.get('id') or ''), reverse=True)
+    handler._json(HTTPStatus.OK, {'conversations': rows})
+
+
 def get(handler, query):
     try:
         settings, msg = _entry(handler, (query.get('agent_id') or [''])[0])

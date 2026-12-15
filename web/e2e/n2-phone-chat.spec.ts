@@ -44,6 +44,11 @@ async function fixture(page: Page, options: Options = {}) {
     if (path === '/api/agents') return json({ enabled: true, agents: [conveyor, finance, researcher, coder] })
     if (path === '/api/agent-screens/config') return json({ enabled: true, inbox: true, tasks: true })
     if (path === '/api/agent-screens') return json({ agent_id: url.searchParams.get('agent_id'), items: url.searchParams.get('view') === 'inbox' ? inbox : tasks })
+    if (path === '/api/conversations') return json({ conversations: [
+      { id: 'c-tg', title: 'Telegram 独立会话', origin_channel: 'telegram', session_id: telegramTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '昨晚的部署已经完成', status: 'idle', last_activity: iso(1) },
+      { id: 'c-plan', title: '发布计划', origin_channel: 'web', session_id: planTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '等你确认发布时间', status: 'waiting', last_activity: iso(5) },
+      { id: 'c-web', title: 'Web 会话（原有记录）', origin_channel: 'web', session_id: conveyor.session_id, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '本周服务器开销', status: 'idle', last_activity: iso(11) },
+    ] })
     if (path === '/api/agent-conversations') {
       const agentId = url.searchParams.get('agent_id')
       const agent = [conveyor, finance, researcher, coder].find(item => item.id === agentId) || conveyor
@@ -120,93 +125,57 @@ test('phone (390x844): the two chat rails are gone and 对话 gets the full widt
   await shot(page, 'phone-full-width', 390)
 })
 
-// The top 会话 picker is the phone way to switch: it lists every conversation the rail showed.
-test('phone (390x844): the 会话 picker switches to the Telegram conversation', async ({ page }) => {
+// The phone drawer is how you switch: it lists every conversation, Telegram included.
+test('phone (390x844): the conversation list switches to the Telegram conversation', async ({ page }) => {
   await openChat(page, 390, 844)
-
-  const trigger = page.getByRole('button', { name: /^当前会话/ })
-  await expect(trigger.locator('.chat-channel-tag')).toHaveText('网页')
-  await expect(trigger.locator('.chat-picker-title')).toHaveText('主会话')
-  await trigger.click()
-
-  const list = page.getByRole('listbox', { name: '选择会话' })
-  await expect(list).toBeVisible()
-  await expect(list.getByRole('option')).toHaveCount(3)
-  await expect(list.getByRole('option', { name: /网页.*主会话/ })).toHaveAttribute('aria-selected', 'true')
-  const telegram = list.getByRole('option', { name: /Telegram.*主会话/ })
-  await expect(telegram).toBeVisible()
-  await expect(list.getByRole('option', { name: /发布计划/ })).toBeVisible()
-
-  await telegram.click()
-  await expect(list).toBeHidden()
-  await expect(trigger).toHaveAttribute('data-session', telegramTopic)
-  await expect(trigger.locator('.chat-channel-tag')).toHaveText('Telegram')
-  // The other conversation has no history here, so its own welcome state shows.
+  await page.getByRole('button', { name: /^切换助手/ }).click()
+  const drawer = page.getByRole('dialog', { name: '助手' })
+  await expect(drawer.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
+  const list = drawer.locator('.conv-list')
+  await expect(list.locator('.conv-item')).toHaveCount(3)
+  const current = list.locator('.conv-item').filter({ hasText: 'Conveyor' }).filter({ hasNotText: '发布计划' }).filter({ hasNotText: 'TG' })
+  await expect(current).toHaveAttribute('aria-pressed', 'true')
+  await expect(list.locator('.conv-item').filter({ hasText: '发布计划' })).toBeVisible()
+  await list.locator('.conv-item').filter({ hasText: 'TG' }).click()
+  await expect(drawer).toBeHidden()
   await expect(page.getByRole('heading', { name: '和 Conveyor 聊点什么？' })).toBeVisible()
-
-  // Switching sessions keeps the full width (no rail sneaks back in).
   await noSidewaysScroll(page)
   const column2 = (await page.locator('.chat-panel-container').boundingBox())!
   expect(column2.width).toBeGreaterThanOrEqual(340)
   await shot(page, 'phone-session-switch', 390)
-
-  // …and back to the main web conversation.
-  await trigger.click()
-  await list.getByRole('option', { name: /网页.*主会话/ }).click()
-  await expect(trigger).toHaveAttribute('data-session', conveyor.session_id)
+  await page.getByRole('button', { name: /^切换助手/ }).click()
+  await current.click()
   await expect(page.getByRole('heading', { name: '本周服务器开销' })).toBeVisible()
 })
 
-// Desktop (1400x900): the rail duplicates the 当前会话 picker, so it starts collapsed (icon only),
-// expands on click, and the choice is remembered per browser.
-test('desktop (1400x900): the session rail starts collapsed, expands on click and is remembered', async ({ page }) => {
+// Desktop lists every conversation in the left column. Opening one is remembered after reload.
+test('desktop (1400x900): the conversation list opens any chat and remembers it', async ({ page }) => {
   await openChat(page, 1400, 900)
-
-  const rail = page.locator('.chat-topic-rail')
-  await expect(rail).toBeVisible()
-  await expect(rail).toHaveClass(/is-collapsed/)
-  await expect(page.getByRole('button', { name: '展开话题栏' })).toBeVisible()
-  const collapsed = (await rail.boundingBox())!
-  expect(collapsed.width).toBeLessThanOrEqual(44)
-  // Collapsed means the icon only: no session items behind it.
-  await expect(page.getByRole('button', { name: /^话题：/ })).toHaveCount(0)
-  expect(await page.evaluate(() => localStorage.getItem('conveyor-topic-rail-collapsed'))).toBeNull()
-
-  // Expanding shows the same conversations the picker lists, the Telegram one included.
-  await page.getByRole('button', { name: '展开话题栏' }).click()
-  await expect(rail).not.toHaveClass(/is-collapsed/)
-  await expect(page.getByRole('button', { name: '收起话题栏' })).toBeVisible()
-  const expanded = (await rail.boundingBox())!
-  expect(expanded.width).toBeGreaterThan(collapsed.width + 10)
-  await expect(page.getByRole('button', { name: '话题：网页 · 主会话' })).toHaveAttribute('aria-current', 'true')
-  await expect(page.getByRole('button', { name: '话题：Telegram · 主会话' })).toBeVisible()
-  await expect(page.getByRole('button', { name: '话题：网页 · 发布计划' })).toBeVisible()
-  expect(await page.evaluate(() => localStorage.getItem('conveyor-topic-rail-collapsed'))).toBe('0')
-  await shot(page, 'desktop-rail-expanded', 1400)
-
-  // The choice survives a reload (per browser, not per tab).
+  await expect(page.locator('.chat-topic-rail')).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: '话题栏' })).toHaveCount(0)
+  const list = page.locator('.conv-list')
+  await expect(list.locator('.conv-source').filter({ hasText: 'TG' })).toBeVisible()
+  await expect(list.locator('.conv-item').filter({ hasText: '发布计划' })).toBeVisible()
+  const current = list.locator('.conv-item').filter({ hasText: 'Conveyor' }).filter({ hasNotText: '发布计划' }).filter({ hasNotText: 'TG' })
+  await expect(current).toHaveAttribute('aria-pressed', 'true')
+  await shot(page, 'desktop-conversation-list', 1400)
+  await list.locator('.conv-item').filter({ hasText: 'TG' }).click()
+  await expect(page.getByRole('heading', { name: '和 Conveyor 聊点什么？' })).toBeVisible()
+  expect(await page.evaluate(() => sessionStorage.getItem('conveyor-open-conversation'))).toBe(telegramTopic)
   await page.reload()
   await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
-  await expect(page.locator('.chat-topic-rail')).not.toHaveClass(/is-collapsed/)
-  await expect(page.getByRole('button', { name: '话题：Telegram · 主会话' })).toBeVisible()
-
-  // Collapsing again is remembered too.
-  await page.getByRole('button', { name: '收起话题栏' }).click()
-  await expect(page.locator('.chat-topic-rail')).toHaveClass(/is-collapsed/)
-  expect(await page.evaluate(() => localStorage.getItem('conveyor-topic-rail-collapsed'))).toBe('1')
-  await page.reload()
-  await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
-  await expect(page.locator('.chat-topic-rail')).toHaveClass(/is-collapsed/)
-  await expect(page.getByRole('button', { name: '展开话题栏' })).toBeVisible()
-  await shot(page, 'desktop-rail-collapsed', 1400)
+  await expect(page.getByRole('heading', { name: '和 Conveyor 聊点什么？' })).toBeVisible()
+  await expect(page.locator('.conv-item').filter({ hasText: 'TG' })).toHaveAttribute('aria-pressed', 'true')
+  await shot(page, 'desktop-conversation-remembered', 1400)
 })
 
-// Widening a phone past 820px (tablet rotation) brings the collapsed rail back, not the wide one.
-test('resize from phone to desktop keeps the rail collapsed', async ({ page }) => {
+// Widening a phone past 820px shows the conversation list, not a topic rail.
+test('resize from phone to desktop shows the conversation list', async ({ page }) => {
   await openChat(page, 390, 844)
   await expect(page.locator('.chat-topic-rail')).toHaveCount(0)
+  await expect(page.locator('.conv-list')).toBeHidden()
   await page.setViewportSize({ width: 1400, height: 900 })
-  await expect(page.locator('.chat-topic-rail')).toBeVisible()
-  await expect(page.locator('.chat-topic-rail')).toHaveClass(/is-collapsed/)
-  await expect(page.getByRole('button', { name: '展开话题栏' })).toBeVisible()
+  await expect(page.locator('.chat-topic-rail')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
+  await expect(page.locator('.conv-source').filter({ hasText: 'TG' })).toBeVisible()
 })

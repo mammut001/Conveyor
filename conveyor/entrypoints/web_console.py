@@ -715,6 +715,10 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 return
         if self._is_api_path(path) and not self._require_auth():
             return
+        if path == "/api/conversations":
+            from conveyor.web.web_agent_conversations_api import list_recent
+            list_recent(self)
+            return
         if path == "/api/agent-conversations":
             from conveyor.web.web_agent_conversations_api import get
             get(self, parse_qs(parsed.query))

@@ -1,0 +1,102 @@
+.chat-stream-card {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid #eadfd8;
+  border-radius: 12px;
+  background: #fffaf7;
+  overflow-x: hidden;
+}
+.chat-stream-card-title {
+  margin: 0 0 8px;
+  color: #1f2328;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.chat-stream-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chat-stream-card-actions button {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 12px;
+}
+.chat-stream-card-outcome {
+  margin: 8px 0 0;
+  color: #3f4650;
+  font-size: 13px;
+}
+.chat-stream-card-diff,
+.chat-stream-card-result pre {
+  margin: 8px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+.chat-stream-card-result summary,
+.chat-stream-card-tech summary {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+}
+.conv-source {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #f3eee9;
+  color: #6b5346;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 16px;
+}
+.conv-load-note {
+  margin: 0 12px 8px;
+  color: #8a4b12;
+  font-size: 13px;
+}
+.conv-agent-menu {
+  position: absolute;
+  z-index: 5;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid #eadfd8;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(31, 35, 40, 0.12);
+}
+.conv-agent-menu button {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+}
+.chat-mention-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.chat-mention-list button {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 12px;
+}
+.primary-interface .sessions-panel .agent-list-heading { flex-wrap: wrap; }
+.primary-interface .sessions-panel .agent-list-heading .agent-new-btn {
+  min-height: 40px;
+  min-width: 40px;
+}
+.primary-interface .agent-item-title .conv-topic {
+  max-width: 7em;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

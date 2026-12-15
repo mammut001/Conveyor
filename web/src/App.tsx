@@ -2,6 +2,7 @@ import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, use
 import { ChatPanel, type ChatPanelProps } from './components/ChatPanel'
 const SupervisorWorkspace = lazy(() => import('./components/SupervisorWorkspace'))
 import { AgentWorkspace } from './components/AgentWorkspace'
+import { ConversationList, type ConversationRow } from './components/ConversationList'
 import { FormattedText } from './components/FormattedText'
 const InboxPanel = lazy(() => import('./components/InboxPanel').then(m => ({ default: m.InboxPanel })))
 const MemoryPanel = lazy(() => import('./components/MemoryPanel').then(m => ({ default: m.MemoryPanel })))
@@ -231,6 +232,12 @@ export default function App() {
   const agentStateRef = useRef(agentState)
   agentStateRef.current = agentState
   const [selectedAgentId, setSelectedAgentId] = useState(() => localStorage.getItem('conveyor-agent') || '')
+  // The conversation the left list opened. Empty means this assistant's main session.
+  const [conversationSession, setConversationSession] = useState(() => {
+    try { return sessionStorage.getItem('conveyor-open-conversation') || '' } catch { return '' }
+  })
+  const conversationSessionRef = useRef(conversationSession)
+  conversationSessionRef.current = conversationSession
   const [agentDialog, setAgentDialog] = useState<null | { agent?: Agent }>(null)
   const [agentTab, setAgentTab] = useState<'details' | 'library' | 'computer'>('details')
   // With agents on, the selected agent's one conversation is the session.
@@ -959,9 +966,10 @@ export default function App() {
       setSessions(taskSessions); setJobs(jobData.jobs); setApprovals(approvalData.approvals)
       setAuthenticated(true); setTokenDraft(''); setError('')
       setAgentState(agentData)
-      const pinned = agentData.enabled
-        ? (agentData.agents.find(agent => agent.id === (localStorage.getItem('conveyor-agent') || '')) || agentData.agents[0])?.session_id
-        : ''
+      const pinnedAgent = agentData.enabled
+        ? (agentData.agents.find(agent => agent.id === (localStorage.getItem('conveyor-agent') || '')) || agentData.agents[0])
+        : undefined
+      const pinned = agentData.enabled ? (conversationSessionRef.current || pinnedAgent?.session_id || '') : ''
       if (pinned) {
         // An agent's conversation is the session, whether or not it has messages yet.
         if (selectedSessionId !== pinned) { setSelectedSessionId(pinned); setSelectedJobId('') }
@@ -1469,10 +1477,24 @@ export default function App() {
     // The draft stays until the server accepts it, so a rejected token can be corrected in place.
     setToken(value)
   }
+  const rememberConversation = (sessionId: string) => {
+    conversationSessionRef.current = sessionId
+    setConversationSession(sessionId)
+    try { sessionStorage.setItem('conveyor-open-conversation', sessionId) } catch { /* storage unavailable */ }
+  }
   const selectAgent = (agent: Agent) => {
+    rememberConversation(agent.session_id)
     setSelectedAgentId(agent.id)
     localStorage.setItem('conveyor-agent', agent.id)
     selectSession(agent.session_id)
+    setView('chat')
+    setSessionsDrawerOpen(false)
+  }
+  const chooseConversation = (row: ConversationRow) => {
+    rememberConversation(row.session_id)
+    setSelectedAgentId(row.agent_id)
+    try { localStorage.setItem('conveyor-agent', row.agent_id) } catch { /* storage unavailable */ }
+    selectSession(row.session_id)
     setView('chat')
     setSessionsDrawerOpen(false)
   }
@@ -1882,7 +1904,9 @@ export default function App() {
       <aside ref={sessionsDrawerRef} id="shell-side-panel" tabIndex={sessionsDrawerOpen ? -1 : undefined} role={sessionsDrawerOpen ? 'dialog' : undefined} aria-modal={sessionsDrawerOpen ? true : undefined} aria-label={agentState.enabled ? '助手' : '会话'} className={`sessions-panel panel ${sessionsDrawerOpen ? 'drawer-open' : ''}`}>
         {/* In the phone drawer the list heading doubles as the drawer header (title, 新建, close). */}
         {agentState.enabled
-          ? <AgentList agents={agentState.agents} selectedId={selectedAgent?.id || ''} onSelect={selectAgent} onNew={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEdit={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />
+          ? (view === 'chat'
+            ? <ConversationList token={token} agents={agentState.agents} selectedSessionId={conversationSession || selectedAgent?.session_id || ''} onSelect={chooseConversation} onNewAgent={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEditAgent={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />
+            : <AgentList agents={agentState.agents} selectedId={selectedAgent?.id || ''} onSelect={selectAgent} onNew={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEdit={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />)
           : <>
         <div className="panel-heading session-list-heading"><h2>会话</h2><button type="button" className="agent-new-btn" onClick={() => { selectSession('', ''); setCreatingSession(true); setPrompt(''); setSessionsDrawerOpen(false); }} aria-label="新建会话" title="新建会话"><span aria-hidden="true">+</span> 新建</button>{listDrawerClose}</div>
         <div className="session-list">
@@ -1956,7 +1980,15 @@ export default function App() {
         )}
         <div className="stream-chat-column" style={{ display: view === 'chat' ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%', flex: '1 1 auto', overflow: 'hidden' }} aria-hidden={view !== 'chat'}>
           {selectedAgent
-            ? <AgentWorkspace key={selectedAgent.id} agent={selectedAgent} {...conversationProps} />
+            ? <AgentWorkspace key={selectedAgent.id} agent={selectedAgent} sessionId={conversationSession || selectedAgent.session_id} mentionAgents={agentState.agents.map(agent => ({ id: agent.id, name: agent.name }))} onAddressAgent={(agentId, rest) => {
+                const agent = agentState.agents.find(item => item.id === agentId)
+                if (!agent) return
+                rememberConversation(agent.session_id)
+                setSelectedAgentId(agent.id)
+                try { localStorage.setItem('conveyor-agent', agent.id) } catch { /* storage unavailable */ }
+                selectSession(agent.session_id)
+                setChatDraft(rest)
+              }} {...conversationProps} />
             : <ChatPanel key="free-chat" {...conversationProps} />}
         </div>
         <Suspense fallback={<p className="kn-loading">加载中…</p>}>
@@ -2291,7 +2323,7 @@ export default function App() {
         </ContextSection>
         {selectedAgent && <ContextSection title="助手设定" className="context-section--agent">
           <ClampedText className="agent-instructions" text={selectedAgent.instructions || '还没有设置长期指令。'} lines={4} />
-          {selectedAgent.workspace_path && <div className="agent-folder"><span>项目文件夹</span><code title={selectedAgent.workspace_path}>{selectedAgent.workspace_path}</code></div>}
+          {selectedAgent.workspace_path && <div className="agent-folder"><span>工作目录</span><code title={selectedAgent.workspace_path}>{selectedAgent.workspace_path}</code></div>}
           {selectedAgent.workspace_status === 'missing' && <p className="screen-request-status failed" role="alert">主机上找不到这个文件夹，修好之前这个助手的任务都会失败。</p>}
           {selectedAgent.workspace_status === 'not_git' && <p className="screen-request-status failed" role="alert">这个文件夹不是 Git 仓库的根目录，修好之前这个助手的任务都会失败。</p>}
           {!selectedAgent.workspace_path && !selectedAgent.is_default && <p className="screen-privacy-note">没有设置项目文件夹，任务会在共享工作区里运行。</p>}
