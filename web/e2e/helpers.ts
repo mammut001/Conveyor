@@ -30,6 +30,13 @@ export async function openPage(page: Page, label: string): Promise<void> {
   const area = AREAS.has(label) ? label : AREA_OF[label]
   if (area) {
     await bar.getByRole('button', { name: labelPattern(area) }).first().click()
+    // 收件箱 / 审批 are no longer tabs. 收件箱 opens the 定时任务 disclosure on the one 待处理 page.
+    if (label === '收件箱') {
+      const routines = page.locator('details.pending-routines')
+      if (!(await routines.evaluate(node => (node as HTMLDetailsElement).open))) await routines.locator('> summary').click()
+      return
+    }
+    if (label === '审批') return
     if (area !== label) await clickAreaTab(page, label)
     return
   }

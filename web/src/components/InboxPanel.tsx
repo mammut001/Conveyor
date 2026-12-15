@@ -1,5 +1,6 @@
 import React, { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { applyInboxDecision, isStale } from '../approvalFreshness';
+import { markInboxAllRead, markInboxRead, postError, postInboxApproval } from '../pending/actions';
 import { FormattedText } from './FormattedText';
 import {
   channelLabel, cronClock, describeCron, ErrorNote, formatDateTime, formatUpcoming, formatWhen, friendlyError,
@@ -349,11 +350,8 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
 
   const handleMarkRead = async (runId: number) => {
     try {
-      await fetch(`/api/inbox/${runId}/read`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
+      const posted = await markInboxRead(token, runId);
+      if (!posted.ok) throw postError(posted, '没能标成已读');
       setItems((prev) =>
         prev.map((it) => (it.id === runId ? { ...it, read_at: new Date().toISOString() } : it))
       );
@@ -366,11 +364,8 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
 
   const handleMarkAllRead = async () => {
     try {
-      await fetch('/api/inbox/read-all', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
+      const posted = await markInboxAllRead(token);
+      if (!posted.ok) throw postError(posted, '没能全部标为已读');
       setItems((prev) =>
         prev.map((it) => ({ ...it, read_at: it.read_at || new Date().toISOString() }))
       );
@@ -384,17 +379,9 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const handleApprovalDecision = async (approvalId: string, approve: boolean) => {
     setApprovalsInProgress((prev) => ({ ...prev, [approvalId]: approve ? 'approve' : 'reject' }));
     try {
-      const action = approve ? 'approve' : 'reject';
-      const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/${action}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: '{}',
-      });
-      if (!res.ok && res.status !== 404) throw await responseError(res);
-      const status = !res.ok ? 'expired' : approve ? 'approved' : 'denied';
+      const posted = await postInboxApproval(token, approvalId, approve);
+      if (!posted.ok && posted.status !== 404) throw postError(posted, approve ? '批准没有成功，请重试' : '拒绝没有成功，请重试');
+      const status = !posted.ok ? 'expired' : approve ? 'approved' : 'denied';
       // Drop an in-flight poll, then paint the decision before the refetch returns.
       fetchGen.current += 1;
       setItems((prev) => applyInboxDecision(prev, approvalId, status));
