@@ -39,6 +39,36 @@ export const VIEW_DESCRIPTIONS: Record<ShellView, string> = {
   workers: '写代码的 AI 工具，以及它们能不能用',
 }
 
+/** The three places the top bar offers, plus 设置 for configuration pages.
+ * Every old view still exists (and keeps its #hash URL); it just lives inside one area. */
+export type ShellArea = 'chat' | 'work' | 'pending' | 'settings'
+
+export const VIEW_AREA: Record<ShellView, ShellArea> = {
+  chat: 'chat',
+  code: 'work', tasks: 'work', workflows: 'work',
+  inbox: 'pending', approvals: 'pending',
+  memory: 'settings', teammate: 'settings', skills: 'settings', connectors: 'settings',
+  workers: 'settings', browser: 'settings', secrets: 'settings',
+}
+
+export const AREA_LABELS: Record<ShellArea, string> = { chat: '对话', work: '工作', pending: '待处理', settings: '设置' }
+
+/** Icon shown for an area in the phone's bottom bar. */
+export const AREA_ICONS: Record<ShellArea, ShellIconName> = { chat: 'chat', work: 'code', pending: 'inbox', settings: 'settings' }
+
+/** Order of every view: the top-bar areas first, then the configuration pages by group. Alt+1…9 follow it. */
+export const VIEW_ORDER: readonly ShellView[] = [
+  'chat', 'code', 'tasks', 'workflows', 'inbox', 'approvals',
+  'memory', 'teammate', 'skills', 'connectors', 'workers', 'browser', 'secrets',
+]
+
+/** How the configuration pages are grouped inside 设置. */
+export const SETTINGS_GROUPS: readonly { label: string; views: readonly ShellView[] }[] = [
+  { label: '助手', views: ['memory', 'teammate'] },
+  { label: '能力', views: ['skills', 'connectors', 'workers'] },
+  { label: '安全', views: ['browser', 'secrets'] },
+]
+
 export function isShellView(value: string): value is ShellView {
   return (SHELL_VIEWS as readonly string[]).includes(value)
 }

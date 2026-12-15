@@ -300,8 +300,8 @@ async function openConsole(page: Page, options: Options = {}): Promise<Api> {
 }
 
 async function openInbox(page: Page) {
-  // The nav belongs to the shell; accept its old English or new Chinese label.
-  await page.locator('button, a, [role="tab"]').filter({ hasText: /^\s*(Inbox|收件箱)/ }).first().click()
+  // 收件箱 lives under 待处理 (top bar on a desktop, bottom bar on a phone).
+  await openPage(page, '收件箱')
   await expect(page.locator('.kn-inbox')).toBeVisible()
 }
 

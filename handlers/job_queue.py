@@ -35,6 +35,16 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_QUEUE_LENGTH = 10
 
 
+def _worktree_dir_exists(path: Any) -> bool:
+    """True when a refinement chain's recorded worktree folder is still on disk."""
+    if not path:
+        return False
+    try:
+        return Path(str(path)).is_dir()
+    except OSError:
+        return False
+
+
 def _process_identity(pid: int) -> str | None:
     """Linux boot ID + process start ticks: immune to a recycled PID.
 
@@ -804,6 +814,16 @@ class JobQueue:
                     store.db_path = self._db_path()
                     store._init_db()
                 active = store.active(session_id)
+                missing_worktree = active is not None and not _worktree_dir_exists(active.get("worktree_path"))
+                if missing_worktree:
+                    # The isolated copy was cleaned up (or removed by hand) while the chain
+                    # still said "active". Close the chain so this message and every later
+                    # one stop trying to reuse a folder that is gone.
+                    try:
+                        store.mark_stale(str(active["id"]), "worktree missing at start")
+                    except Exception:
+                        logger.exception("Could not mark refinement chain %s stale", active.get("id"))
+                    active = None
                 if active is not None:
                     runtime_job.reuse_worktree_path = Path(active["worktree_path"])
                     runtime_job.refinement_chain_id = str(active["id"])
@@ -812,6 +832,14 @@ class JobQueue:
                     runtime_job.refinement_parent_queue_job_id = active["latest_queue_job_id"]
                     runtime_job.refinement_turn = int(active["turn_count"] or 0) + 1
                     runtime_job.reused_worktree = True
+                elif refinement_intent and missing_worktree:
+                    # Same fail-closed rule as below, said so the owner knows what to do.
+                    runtime_job.refinement_resolution_error = (
+                        "之前那份改动副本已经被清理，这条接着改的消息没有运行。"
+                        "请把要做的事完整说一遍，会在新的副本里重新开始。"
+                        "\n原始信息：Active refinement chain is no longer available "
+                        "(worktree missing); the queued follow-up was not run in a new worktree."
+                    )
                 elif refinement_intent:
                     runtime_job.refinement_resolution_error = (
                         "Active refinement chain is no longer available; "

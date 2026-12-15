@@ -1132,3 +1132,98 @@
   .primary-interface .stream-panel > :is(.kn-page, .guard-page, .event-stream.task-stream) { animation: none; }
   .shell-nav-item { transition: none; }
 }
+
+/* 设置 opens a menu: 模型与理解指令 first, then the configuration pages in small groups.
+ * It sits at the right of the top bar, so the menu opens towards the left. */
+.shell-settings-menu > .shell-nav-menu {
+  left: auto;
+  right: 0;
+}
+.primary-interface .topbar .settings-button.active {
+  border-color: #e7b8a8;
+  background: #fbede7;
+  color: #a94c34;
+}
+.shell-nav-menu-group {
+  display: grid;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid #f0f1f3;
+}
+.shell-nav-menu-group-label {
+  padding: 4px 10px 2px;
+  color: #8a909b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Pages inside 工作 / 待处理 / 设置: one row of tabs under the page title. */
+/* The area tab row is its own grid row, between the page header and the page. */
+.stream-panel.has-subnav,
+.primary-interface .app-shell.mobile-ui .stream-panel.has-subnav {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.shell-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 20px 10px;
+  border-bottom: 1px solid #eef0f3;
+}
+.shell-subnav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #4b5563;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.shell-subnav-item:hover {
+  background: #f3f4f6;
+  color: #1f2328;
+}
+.shell-subnav-item.active {
+  border-color: #f0d3c8;
+  background: #fbede7;
+  color: #a94c34;
+  font-weight: 600;
+}
+.shell-subnav-item:focus-visible {
+  outline: 2px solid #b45539;
+  outline-offset: 2px;
+}
+
+/* The top status turns amber when a setting stops part of the console from working. */
+.primary-interface .top-status.has-config-issue,
+.top-status.has-config-issue {
+  color: #92400e;
+}
+.top-status-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0 8px;
+  border: 1px solid #f5d08a;
+  border-radius: 11px;
+  background: #fff7e6;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.top-status-issue:hover {
+  background: #ffefcc;
+}
+.top-status-issue:focus-visible {
+  outline: 2px solid #b45539;
+  outline-offset: 2px;
+}
+.primary-interface .top-status.has-config-issue[data-connection="live"] .live-dot { background: #d97706; }

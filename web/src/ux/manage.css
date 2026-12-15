@@ -107,6 +107,7 @@
 }
 .primary-interface .agent-list .agent-item .agent-status-dot.working { background: #15803d; animation: agent-pulse 1.4s ease-in-out infinite; }
 .primary-interface .agent-list .agent-item .agent-status-dot.waiting { background: #b54708; }
+.primary-interface .agent-list .agent-item .agent-status-dot.failed { background: #dc2626; }
 
 .primary-interface .agent-list .agent-item .agent-item-text { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; }
 .primary-interface .agent-list .agent-item .agent-item-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -135,6 +136,7 @@
 .primary-interface .agent-list .agent-item .agent-item-state { font-weight: 600; }
 .primary-interface .agent-list .agent-item .agent-item-state.working { color: #15803d; }
 .primary-interface .agent-list .agent-item .agent-item-state.waiting { color: #b54708; }
+.primary-interface .agent-list .agent-item .agent-item-state.failed { color: #b42318; }
 @container (max-width: 200px) {
   .primary-interface .agent-list .agent-item .agent-item-time { display: none; }
 }

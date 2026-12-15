@@ -237,6 +237,7 @@ test('理解指令 settings: provider dropdown, secret link, and 测试 output',
   await page.goto('/')
 
   await page.getByRole('button', { name: '设置' }).click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
   const dialog = page.getByRole('dialog', { name: '模型设置' })
   await expect(dialog).toBeVisible()
 
@@ -278,6 +279,7 @@ test('理解指令 settings: red line when the provider stopped working, green w
 
   const openSection = async () => {
     await page.getByRole('button', { name: '设置' }).click()
+    await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
     const dialog = page.getByRole('dialog', { name: '模型设置' })
     await expect(dialog).toBeVisible()
     const section = dialog.getByRole('region', { name: '理解指令' })

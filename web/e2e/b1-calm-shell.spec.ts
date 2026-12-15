@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { openPage } from './helpers'
+import { openModelSettings, openPage } from './helpers'
 
 const TOKEN = 'b1-calm-shell-e2e-token-not-a-secret-01'
 const DESKTOP = { width: 1400, height: 900 }
@@ -119,81 +119,81 @@ async function installCalmShellApi(page: Page, options: FixtureOptions = {}) {
   })
 }
 
-const EXPECTED_MORE = [
-  { label: '任务', desc: '提问、改代码和单次运行记录', hash: '#tasks' },
+// Configuration pages inside 设置, in menu order (grouped 助手 / 能力 / 安全).
+const EXPECTED_SETTINGS = [
   { label: '记忆', desc: '助手长期记住你的偏好和背景', hash: '#memory' },
   { label: '值守', desc: '全天候值守，发现问题及时提醒', hash: '#teammate' },
+  { label: '执行者', desc: '写代码的 AI 工具，以及它们能不能用', hash: '#workers' },
   { label: '网站授权', desc: '允许助手访问和登录的网站', hash: '#browser' },
   { label: '密钥', desc: '只供助手使用的私密凭据', hash: '#secrets' },
-  { label: '执行者', desc: '写代码的 AI 工具，以及它们能不能用', hash: '#workers' },
 ] as const
 
-test('desktop top bar shows 对话/项目/收件箱/更多 (+设置, 锁定) and 更多 lists the six pages with descriptions', async ({ page }) => {
+test('desktop top bar shows 对话/工作/待处理 (+设置, 锁定); 设置 lists 模型与理解指令 and the configuration pages', async ({ page }) => {
   await page.setViewportSize(DESKTOP)
   await installCalmShellApi(page)
   await page.goto('/')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  await expect(nav.getByRole('button')).toHaveText(['对话', '项目', /^收件箱\s*3$/, '更多'])
+  await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理\s*3$/])
   const topbar = page.locator('header.topbar')
-  await expect(topbar.getByRole('button', { name: '设置' })).toBeVisible()
+  const settingsBtn = topbar.getByRole('button', { name: '设置' })
+  await expect(settingsBtn).toBeVisible()
   await expect(topbar.getByRole('button', { name: '锁定' })).toBeVisible()
 
-  // Open 更多 popover and verify order + one-line Chinese descriptions.
-  await nav.locator('.shell-nav-more > button').click()
+  // 设置 opens a menu: 模型与理解指令 first, then the pages with one-line Chinese descriptions.
+  await settingsBtn.click()
   const menu = page.locator('#shell-nav-menu')
   await expect(menu).toBeVisible()
-  await expect(menu.locator('.shell-nav-menu-title')).toHaveText(EXPECTED_MORE.map(item => item.label))
-  await expect(menu.locator('.shell-nav-menu-desc')).toHaveText(EXPECTED_MORE.map(item => item.desc))
+  await expect(menu.locator('.shell-nav-menu-title')).toHaveText(['模型与理解指令', ...EXPECTED_SETTINGS.map(item => item.label)])
+  await expect(menu.locator('.shell-nav-menu-desc').nth(1)).toHaveText(EXPECTED_SETTINGS[0].desc)
 
-  // Clicking an item navigates there and marks 更多 as active with the current page name.
+  // Clicking a page navigates there and marks 设置 as active.
   await menu.getByRole('button', { name: '执行者', exact: true }).click()
   await expect(page).toHaveURL(/#workers$/)
   await expect(menu).toBeHidden()
-  const moreBtn = nav.locator('.shell-nav-more > button')
-  await expect(moreBtn).toHaveClass(/active/)
-  await expect(moreBtn).toHaveText('更多 · 执行者')
+  await expect(settingsBtn).toHaveClass(/active/)
 
-  // Helper navigates cleanly to another item inside 更多.
+  // 工作 holds 项目 and 任务 as tabs under the page title.
+  await nav.getByRole('button', { name: '工作' }).click()
+  await expect(page).toHaveURL(/#code$/)
+  const tabs = page.locator('.shell-subnav')
+  await expect(tabs.getByRole('button')).toHaveText(['项目', '任务'])
+  await openPage(page, '任务')
+  await expect(page).toHaveURL(/#tasks$/)
+  await expect(nav.getByRole('button', { name: '工作' })).toHaveAttribute('aria-current', 'page')
+
+  // Helper navigates cleanly to another configuration page.
   await openPage(page, '网站授权')
   await expect(page).toHaveURL(/#browser$/)
-  await expect(moreBtn).toHaveText('更多 · 网站授权')
 })
 
-test('phone 更多 sheet lists the exact same six pages in the same order with descriptions, and bubbles badges', async ({ page }) => {
+test('phone 更多 sheet lists the configuration pages in the same order, and 待处理 adds up its badges', async ({ page }) => {
   await page.setViewportSize(PHONE)
   await installCalmShellApi(page, { mobileUI: true, approvalCount: 4 })
   await page.goto('/')
 
   const bottom = page.getByRole('navigation', { name: '底部导航' })
-  await expect(bottom.getByRole('button')).toHaveText(['对话', '项目', '3收件箱', '4更多'])
+  // 待处理 = 收件箱 3 + 审批 4.
+  await expect(bottom.getByRole('button')).toHaveText(['对话', '工作', '7待处理', '更多'])
   await bottom.getByRole('button', { name: /更多/ }).click()
 
   const sheet = page.getByRole('dialog', { name: '更多' })
   await expect(sheet).toBeVisible()
-  await expect(sheet.locator('.mobile-sheet-items').first().locator('.mobile-sheet-title')).toHaveText([
-    ...EXPECTED_MORE.map(item => item.label),
-    '审批',
-  ])
-  await expect(sheet.locator('.mobile-sheet-desc')).toHaveText([
-    ...EXPECTED_MORE.map(item => item.desc),
-    '等待你确认或拒绝的重要操作',
-  ])
+  await expect(sheet.locator('.mobile-sheet-items').first().locator('.mobile-sheet-title')).toHaveText(EXPECTED_SETTINGS.map(item => item.label))
+  await expect(sheet.locator('.mobile-sheet-desc')).toHaveText(EXPECTED_SETTINGS.map(item => item.desc))
 
   await page.setViewportSize(DESKTOP)
-  await expect(page.getByRole('navigation', { name: '主导航' }).locator('.shell-nav-more > button .shell-nav-badge')).toHaveText('4')
+  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /待处理/ }).locator('.shell-nav-badge')).toHaveText('7')
 })
 
-test('#memory deep link marks 「更多 · 记忆」 active', async ({ page }) => {
+test('#memory deep link marks 设置 active', async ({ page }) => {
   await page.setViewportSize(DESKTOP)
   await installCalmShellApi(page)
   await page.goto('/#memory')
 
-  const nav = page.getByRole('navigation', { name: '主导航' })
-  const moreBtn = nav.locator('.shell-nav-more > button')
-  await expect(moreBtn).toHaveText('更多 · 记忆')
-  await expect(moreBtn).toHaveClass(/active/)
-  await expect(moreBtn).toHaveAttribute('aria-current', 'page')
+  const settingsBtn = page.locator('header.topbar').getByRole('button', { name: '设置' })
+  await expect(settingsBtn).toHaveClass(/active/)
+  await expect(settingsBtn).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('.kn-memory')).toBeVisible()
 })
 
@@ -223,7 +223,7 @@ test('对话 right rail is collapsed by default, remembers choice, and moves 系
   expect(await page.evaluate(() => localStorage.getItem('conveyor-chat-context-panel'))).toBe('closed')
 
   // 系统 information lives inside 设置 under 「这台服务器」.
-  await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+  await openModelSettings(page)
   const serverSection = page.getByRole('dialog').locator('.server-status-section')
   await expect(serverSection).toBeVisible()
   await expect(serverSection.getByRole('heading', { name: '这台服务器' })).toBeVisible()

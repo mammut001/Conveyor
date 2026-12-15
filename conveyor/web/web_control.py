@@ -874,8 +874,19 @@ class WebControl:
             at = str(last.get("created_at") or "")
             if at >= best_at:
                 best_at = at
-                best = last
+                best = {**last, "session_id": session_id}
         return best
+
+    def _readable_message(self, session_id: str) -> dict[str, Any] | None:
+        """Newest message worth a preview line: not a failure, notice or status line."""
+        try:
+            recent = get_transcript_store(self.settings).recent_messages(session_id, limit=30)
+        except Exception:
+            return None
+        for row in reversed(recent):
+            if not _hidden_from_preview(row):
+                return row
+        return None
 
     def _agent_view(self, agent: dict[str, Any], sessions: dict[str, dict[str, Any]], waiting: set[str]) -> dict[str, Any]:
         """An agent plus what its row in the list shows: preview and status."""
@@ -884,6 +895,12 @@ class WebControl:
         session_id = agent["session_id"]
         session = sessions.get(session_id) or {}
         last = self._agent_last_message(agent) or get_transcript_store(self.settings).last_message(session_id)
+        # A failed run or a notice is not a preview line: the row shows a red dot for a failure
+        # and keeps the newest real exchange as its text.
+        last_failed = bool(last) and _is_failure_row(last)
+        newest = last
+        if last and _hidden_from_preview(last):
+            last = self._readable_message(str(last.get("session_id") or session_id))
         latest_job = session.get("latest_job") or {}
         if session_id in waiting:
             status = "waiting"
@@ -903,7 +920,8 @@ class WebControl:
             "status": status,
             "last_message": preview,
             "last_message_role": (last or {}).get("role"),
-            "last_activity": (last or {}).get("created_at") or session.get("last_activity"),
+            "last_failed": last_failed,
+            "last_activity": (newest or {}).get("created_at") or session.get("last_activity"),
             "message_count": session.get("message_count") or 0,
         }
 
@@ -1097,3 +1115,14 @@ class WebControl:
             return {"ok": True, "action": "unmute", "muted_sources": state.muted_sources}
         return {"ok": False, "error": f"Unknown action '{action}'"}
 
+
+def _is_failure_row(row: dict[str, Any]) -> bool:
+    from conveyor.web.web_chat import is_failure_text
+
+    if row.get("role") != "assistant":
+        return False
+    return row.get("kind") == "error" or is_failure_text(str(row.get("content") or ""))
+
+
+def _hidden_from_preview(row: dict[str, Any]) -> bool:
+    return row.get("kind") in ("notice", "status") or _is_failure_row(row)

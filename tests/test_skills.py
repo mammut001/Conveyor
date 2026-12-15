@@ -883,13 +883,17 @@ class TestSkillsUiReachable(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         app = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
         shell_nav = (root / "web" / "src" / "ux" / "shellNav.tsx").read_text(encoding="utf-8")
-        # One ordered navigation list: main bar holds 对话, 项目, 收件箱;
-        # moved pages (including skills, behind its feature flag) live in 更多;
-        # desktop (mainNav/moreNav) and phone (bottomNav/sheetNav) render from it.
+        # One ordered navigation list (VIEW_ORDER). The top bar holds three areas: 对话,
+        # 工作 (项目 · 任务 · 工作流) and 待处理 (收件箱 · 审批); configuration pages (including
+        # skills, behind its feature flag) live in 设置. Desktop and phone render from the same list.
         nav = app[app.index("const navItems = useMemo"):]
-        nav = nav[: nav.index("return items")]
-        self.assertLess(nav.index("view: 'chat', group: 'main'"), nav.index("view: 'code', group: 'main'"))
-        self.assertLess(nav.index("view: 'code', group: 'main'"), nav.index("view: 'inbox', group: 'main'"))
+        nav = nav[: nav.index("return VIEW_ORDER")]
+        order = shell_nav[shell_nav.index("export const VIEW_ORDER"):]
+        order = order[order.index("= [") : order.index("\n]")]
+        self.assertLess(order.index("'chat'"), order.index("'code'"))
+        self.assertLess(order.index("'code'"), order.index("'inbox'"))
+        for area_view, area in (("chat", "chat"), ("code", "work"), ("tasks", "work"), ("inbox", "pending")):
+            self.assertRegex(shell_nav, rf"\b{area_view}: '{area}'")
         for view_name, label in (
             ("chat", "对话"),
             ("code", "项目"),
@@ -903,17 +907,13 @@ class TestSkillsUiReachable(unittest.TestCase):
             ("skills", "技能"),
         ):
             self.assertIn(f"{view_name}: '{label}'", shell_nav)
-        for moved in ("tasks", "memory", "teammate", "browser", "secrets", "workers", "skills"):
-            self.assertIn(f"view: '{moved}', group: 'more'", nav)
-        self.assertIn("if (features?.skills || view === 'skills') items.push({ view: 'skills', group: 'more' })", nav)
-        self.assertIn("const mainNav = navItems.filter(item => item.group === 'main')", app)
-        self.assertIn("const moreNav = navItems.filter(item => item.group === 'more')", app)
-        self.assertIn("const bottomNav = mainNav", app)
-        self.assertIn("const sheetNav = moreNav", app)
-        self.assertIn("mainNav.map(item => navButton(item))", app)
-        self.assertIn("moreNav.map(item => navButton(item, true))", app)
-        self.assertIn("bottomNav.map(item =>", app)
-        self.assertIn("sheetNav.map(item =>", app)
+        for moved in ('memory', 'teammate', 'browser', 'secrets', 'workers', 'skills'):
+            self.assertRegex(shell_nav, rf"\b{moved}: 'settings'")
+        self.assertIn("if (features?.skills || view === 'skills') shown.add('skills')", nav)
+        self.assertIn("const settingsNav = navItems.filter(item => item.area === 'settings')", app)
+        self.assertIn("areaNav.map(entry =>", app)
+        self.assertIn("group.items.map(item => navButton(item, true))", app)
+        self.assertIn("settingsNav.map(item =>", app)
 
 
 if __name__ == "__main__":

@@ -72,5 +72,5 @@ test('notification deep link lands on authenticated approval inbox', async ({ pa
   await openConsole(page, true)
   await page.goto('/?approval=approval123#approvals')
   await expect(page.locator('main.app-shell')).toBeVisible()
-  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /审批/ })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /待处理/ })).toHaveAttribute('aria-current', 'page')
 })

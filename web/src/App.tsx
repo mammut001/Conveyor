@@ -25,7 +25,7 @@ import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from '.
 import { dropApproval, isStale, shouldRefreshForEvent } from './approvalFreshness'
 
 import { mergeJobEvents, streamedText, type JobEvent as EventItem } from './jobEvents'
-import { CONNECTION_LABELS, LockConfirmDialog, SHORTCUT_PREFIX, ShellIcon, VIEW_DESCRIPTIONS, VIEW_LABELS, VIEW_SUBTITLES, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ConnectionState, type ShellView } from './ux/shellNav'
+import { AREA_ICONS, AREA_LABELS, CONNECTION_LABELS, LockConfirmDialog, SETTINGS_GROUPS, SHORTCUT_PREFIX, ShellIcon, VIEW_AREA, VIEW_DESCRIPTIONS, VIEW_ORDER, VIEW_LABELS, VIEW_SUBTITLES, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ConnectionState, type ShellArea, type ShellView } from './ux/shellNav'
 import { ChangedFileList, ClampedText, DiffBody, DiffStat, ToolCallCard } from './components/TaskParts'
 import { SetupChecklist } from './components/SetupChecklist'
 import { changesDiffFrom, changesOutcome, describeJobError, durationText, emptyChangesDiff, eventKindLabel, expiryText, groupToolCalls, jobErrorSummary, modeLabel, nodeStatusLabel, nodeTypeLabel, toolDisplayName, type ChangesDiff, type ChangesOutcome, type DiffResponse } from './taskText'
@@ -405,30 +405,53 @@ export default function App() {
   overlayStateRef.current = { more: moreSheetOpen, sessions: sessionsDrawerOpen, context: contextDrawerOpen }
   const mobileUiOn = Boolean(system?.features?.mobile_ui) || narrowViewport
 
-  // Primary navigation, ordered by use; the rarely used pages form a second group
-  // ("更多" when space is short). Alt+1…9 follow this order.
+  // Every page lives in one area: 对话, 工作 (项目 · 任务 · 工作流), 待处理 (收件箱 · 审批) or
+  // 设置 (configuration pages). The top bar shows the first three; Alt+1…9 follow VIEW_ORDER.
   const features = system?.features
   const navItems = useMemo(() => {
-    const items: { view: ShellView; group: 'main' | 'more'; badge?: number; badgeLabel?: string }[] = [
-      { view: 'chat', group: 'main' },
-    ]
-    if (features?.agent_supervisor) {
-      items.push({ view: 'code', group: 'main', badge: goalsWaiting, badgeLabel: goalsWaiting > 0 ? `有 ${goalsWaiting} 个目标在等你回复` : undefined })
+    const shown = new Set<ShellView>(['chat', 'tasks', 'inbox', 'browser', 'secrets'])
+    if (features?.agent_supervisor) shown.add('code')
+    if (features?.long_term_memory || view === 'memory') shown.add('memory')
+    if ((features?.teammate ?? true) || view === 'teammate') shown.add('teammate')
+    if (features?.workers) shown.add('workers')
+    if (features?.approval_inbox) shown.add('approvals')
+    if (features?.skills || view === 'skills') shown.add('skills')
+    if (features?.workflows || view === 'workflows') shown.add('workflows')
+    if (features?.mcp || view === 'connectors') shown.add('connectors')
+    const badges: Partial<Record<ShellView, { badge?: number; badgeLabel?: string }>> = {
+      code: { badge: goalsWaiting, badgeLabel: goalsWaiting > 0 ? `有 ${goalsWaiting} 个目标在等你回复` : undefined },
+      inbox: { badge: inboxUnread },
+      approvals: { badge: approvalInboxCount, badgeLabel: approvalInboxCount > 0 ? `有 ${approvalInboxCount} 个操作等你确认` : undefined },
     }
-    items.push({ view: 'inbox', group: 'main', badge: inboxUnread })
-    items.push({ view: 'tasks', group: 'more' })
-    if (features?.long_term_memory || view === 'memory') items.push({ view: 'memory', group: 'more' })
-    if ((features?.teammate ?? true) || view === 'teammate') items.push({ view: 'teammate', group: 'more' })
-    items.push({ view: 'browser', group: 'more' }, { view: 'secrets', group: 'more' })
-    if (features?.workers) items.push({ view: 'workers', group: 'more' })
-    if (features?.approval_inbox) items.push({ view: 'approvals', group: 'more', badge: approvalInboxCount })
-    if (features?.skills || view === 'skills') items.push({ view: 'skills', group: 'more' })
-    if (features?.workflows || view === 'workflows') items.push({ view: 'workflows', group: 'more' })
-    if (features?.mcp || view === 'connectors') items.push({ view: 'connectors', group: 'more' })
-    return items
+    return VIEW_ORDER.filter(item => shown.has(item)).map(item => ({
+      view: item, area: VIEW_AREA[item], ...(badges[item] || {}),
+    })) as { view: ShellView; area: ShellArea; badge?: number; badgeLabel?: string }[]
   }, [features?.agent_supervisor, features?.approval_inbox, features?.long_term_memory, features?.teammate, features?.skills, features?.workflows, features?.mcp, features?.workers, view, inboxUnread, approvalInboxCount, goalsWaiting])
   const shortcutViewsRef = useRef<ShellView[]>([])
   shortcutViewsRef.current = navItems.slice(0, 9).map(item => item.view)
+  // Going back to 工作 or 待处理 returns to the page last used there.
+  // The startup fallback view (no hash) is not a page the owner chose, so it is not remembered.
+  const lastAreaViewRef = useRef<Partial<Record<ShellArea, ShellView>>>({})
+  const startupFallbackRef = useRef<ShellView | null>(explicitRouteRef.current ? null : view)
+  if (startupFallbackRef.current !== null && view !== startupFallbackRef.current) startupFallbackRef.current = null
+  if (startupFallbackRef.current === null) lastAreaViewRef.current[VIEW_AREA[view]] = view
+  const areaNav = useMemo(() => (['chat', 'work', 'pending'] as const).flatMap(area => {
+    const items = navItems.filter(item => item.area === area)
+    if (!items.length) return []
+    const badge = items.reduce((sum, item) => sum + (item.badge || 0), 0)
+    const labels = items.map(item => item.badge ? item.badgeLabel || `${VIEW_LABELS[item.view]} ${item.badge}` : '').filter(Boolean)
+    return [{ area, items, badge, badgeLabel: badge > 0 ? labels.join('，') : undefined }]
+  }), [navItems])
+  const openArea = (area: ShellArea) => {
+    const items = navItems.filter(item => item.area === area)
+    const remembered = lastAreaViewRef.current[area]
+    // 待处理 opens on whichever list has something waiting, else the last one used.
+    const waiting = area === 'pending' && !items.some(item => item.view === remembered && item.badge)
+      ? items.find(item => item.badge)?.view
+      : undefined
+    const target = waiting || (items.some(item => item.view === remembered) ? remembered : items[0]?.view)
+    if (target) setView(target)
+  }
 
   // Close drawers / the More sheet on Escape and on any tap or click outside the
   // open drawer. The listeners are registered once (whenever the mobile UI is on),
@@ -620,6 +643,38 @@ export default function App() {
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [navMenuOpen])
+
+  // 理解指令 health for the top status: a rejected key is shown once there (amber, with a fix
+  // button) instead of as a line under every chat reply.
+  const [deciderIssue, setDeciderIssue] = useState('')
+  // Pages that link to 模型设置 (e.g. the built-in Pi card) ask for it with this event,
+  // because the top-bar 设置 button now opens a menu rather than the dialog.
+  const openSettingsRef = useRef(openSettings)
+  openSettingsRef.current = openSettings
+  useEffect(() => {
+    const onOpen = () => { void openSettingsRef.current() }
+    window.addEventListener('conveyor:open-model-settings', onOpen)
+    return () => window.removeEventListener('conveyor:open-model-settings', onOpen)
+  }, [])
+  useEffect(() => {
+    if (!authenticated || settingsOpen) return
+    let active = true
+    const load = () => {
+      void fetch('/api/config/intent-decider', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+        .then(res => res.ok ? res.json().catch(() => null) : null)
+        .then((data: { provider?: string; health?: { unhealthy?: boolean; last_error_kind?: string | null; consecutive_failures?: number } } | null) => {
+          if (!active) return
+          const health = data?.health
+          const off = !data || data.provider === 'off'
+          const broken = !off && Boolean(health && (health.unhealthy || health.last_error_kind === 'auth' || Number(health.consecutive_failures || 0) >= 3))
+          setDeciderIssue(broken ? '理解指令用不了' : '')
+        })
+        .catch(() => { /* the status stays as it was */ })
+    }
+    load()
+    const timer = window.setInterval(load, 120_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [authenticated, token, settingsOpen])
 
   // The 收件箱 badge stays current without opening the page (the open page reports its own count).
   const inboxOpen = view === 'inbox'
@@ -1682,14 +1737,15 @@ export default function App() {
           : 'live'
   const runningCount = system?.queue.states.running || 0
   const errorMessage = error ? shellErrorText(error) : null
-  const mainNav = navItems.filter(item => item.group === 'main')
-  const moreNav = navItems.filter(item => item.group === 'more')
-  const bottomNav = mainNav
-  const sheetNav = moreNav
-  const activeMoreItem = moreNav.find(item => item.view === view)
-  const moreBadge = moreNav.reduce((sum, item) => sum + (item.badge || 0), 0)
-  const moreBadgeText = moreBadge > 99 ? '99+' : String(moreBadge)
-  const moreButtonLabel = activeMoreItem ? `更多 · ${VIEW_LABELS[activeMoreItem.view]}` : '更多'
+  const currentArea = VIEW_AREA[view]
+  const settingsNav = navItems.filter(item => item.area === 'settings')
+  const settingsGroups = SETTINGS_GROUPS
+    .map(group => ({ label: group.label, items: settingsNav.filter(item => group.views.includes(item.view)) }))
+    .filter(group => group.items.length > 0)
+  const activeSettingsItem = settingsNav.find(item => item.view === view)
+  // The pages of the current area, as tabs under the page title (none for 对话).
+  const areaTabs = currentArea === 'chat' ? [] : navItems.filter(item => item.area === currentArea)
+  const badgeText = (count: number) => count > 99 ? '99+' : String(count)
   const shortcutLabel = (target: ShellView) => {
     const index = shortcutViewsRef.current.indexOf(target)
     return index >= 0 ? `${SHORTCUT_PREFIX}${index + 1}` : ''
@@ -1741,34 +1797,53 @@ export default function App() {
     <header className="topbar">
       <div className="brand"><span className="brand-mark small">C</span><div><strong>Conveyor</strong><small>控制台</small></div></div>
       <nav className="shell-nav" aria-label="主导航">
-        <div className="shell-nav-group">{mainNav.map(item => navButton(item))}</div>
-        {moreNav.length > 0 && (
-          <div className="shell-nav-more" ref={navMoreRef}>
-            <button type="button"
-              className={`shell-nav-item ${activeMoreItem ? 'active' : ''}`}
-              aria-current={activeMoreItem ? 'page' : undefined}
-              aria-expanded={navMenuOpen} aria-controls="shell-nav-menu" onClick={() => setNavMenuOpen(open => !open)}>
-              <span>{moreButtonLabel}</span>
-              {moreBadge > 0 && <span className="shell-nav-badge">{moreBadgeText}</span>}
-              <ShellIcon name="chevron" size={14} />
-            </button>
-            {navMenuOpen && <div className="shell-nav-menu" id="shell-nav-menu" role="group" aria-label="更多页面">
-              {moreNav.map(item => navButton(item, true))}
-            </div>}
-          </div>
-        )}
+        <div className="shell-nav-group">{areaNav.map(entry => (
+          <button key={entry.area} type="button"
+            className={`shell-nav-item ${currentArea === entry.area ? 'active' : ''}`}
+            aria-current={currentArea === entry.area ? 'page' : undefined}
+            title={entry.items.map(item => VIEW_LABELS[item.view]).join(' · ')}
+            onClick={() => { openArea(entry.area); setNavMenuOpen(false) }}>
+            <span>{AREA_LABELS[entry.area]}</span>
+            {entry.badge ? <span className="shell-nav-badge" role={entry.badgeLabel ? 'img' : undefined} aria-label={entry.badgeLabel}>{badgeText(entry.badge)}</span> : null}
+          </button>
+        ))}</div>
       </nav>
       <div className="top-actions">
         {system?.features?.pwa && <PwaNotifications token={token} />}
-        <div className="top-status" data-connection={connection}
-          title={`${connection === 'live' ? '已连接服务器' : connection === 'connecting' ? '正在连接实时进度' : connection === 'offline' ? '网络已断开' : '连接中断，正在重新连接'}${system?.queue.paused ? ' · 队列已暂停' : ''}`}>
+        <div className={`top-status ${deciderIssue ? 'has-config-issue' : ''}`} data-connection={connection}
+          title={`${connection === 'live' ? '已连接服务器' : connection === 'connecting' ? '正在连接实时进度' : connection === 'offline' ? '网络已断开' : '连接中断，正在重新连接'}${system?.queue.paused ? ' · 队列已暂停' : ''}${deciderIssue ? ' · 理解指令的密钥被拒绝或连不上，聊天先按普通方式回答' : ''}`}>
           <span className="live-dot" aria-hidden="true" />
           <span className="top-status-label">{CONNECTION_LABELS[connection]}</span>
           <span className="separator" aria-hidden="true" />
           {runningCount > 0 && <span className="top-status-running">运行中 {runningCount}</span>}
           <span className="top-status-queue">队列 {system?.queue.depth ?? 0}{system?.queue.paused ? '（已暂停）' : ''}</span>
+          {deciderIssue && <button type="button" className="top-status-issue" onClick={() => void openSettings('intent')}
+            title="理解指令的密钥被拒绝或连不上，聊天先按普通方式回答。点这里去修">
+            {deciderIssue} · 去修
+          </button>}
         </div>
-        <button type="button" className="settings-button" onClick={() => void openSettings()}><ShellIcon name="settings" size={16} /><span>设置</span></button>
+        <div className="shell-nav-more shell-settings-menu" ref={navMoreRef}>
+          <button type="button" className={`settings-button ${activeSettingsItem ? 'active' : ''}`}
+            aria-current={activeSettingsItem ? 'page' : undefined}
+            aria-expanded={navMenuOpen} aria-controls="shell-nav-menu" onClick={() => setNavMenuOpen(open => !open)}>
+            <ShellIcon name="settings" size={16} /><span>设置</span>
+          </button>
+          {navMenuOpen && <div className="shell-nav-menu" id="shell-nav-menu" role="group" aria-label="设置">
+            <button type="button" className="shell-nav-item shell-nav-item--menu" onClick={() => { setNavMenuOpen(false); void openSettings() }}>
+              <span className="shell-nav-menu-icon"><ShellIcon name="settings" size={16} /></span>
+              <span className="shell-nav-menu-copy">
+                <span className="shell-nav-menu-head"><span className="shell-nav-menu-title">模型与理解指令</span></span>
+                <span className="shell-nav-menu-desc">聊天用哪个模型、API Key、理解指令</span>
+              </span>
+            </button>
+            {settingsGroups.map(group => (
+              <div key={group.label} className="shell-nav-menu-group" role="group" aria-label={group.label}>
+                <div className="shell-nav-menu-group-label" aria-hidden="true">{group.label}</div>
+                {group.items.map(item => navButton(item, true))}
+              </div>
+            ))}
+          </div>}
+        </div>
         <button type="button" className="shell-lock-button" onClick={() => setLockConfirmOpen(true)} title="锁定控制台（需确认）"><ShellIcon name="lock" size={16} /><span>锁定</span></button>
       </div>
     </header>
@@ -1816,10 +1891,9 @@ export default function App() {
           {!sidebarSessions.length && <Empty text="还没有会话，点“新建”开始。" />}
         </div>
           </>}
-        <QueueSummary states={system?.queue.states} />
       </aside>
 
-      <section className="stream-panel panel" id="main-content">
+      <section className={`stream-panel panel ${areaTabs.length > 1 ? 'has-subnav' : ''}`} id="main-content">
         <div className={`stream-header ${!mobileUiOn ? 'stream-header-standard' : ''} ${view === 'chat' ? 'stream-header-chat' : ''}`}>
           {narrowViewport && <button type="button" className="shell-header-button shell-agent-switch" onClick={openAgentDrawer}
             aria-haspopup="dialog" aria-expanded={sessionsDrawerOpen} aria-controls="shell-side-panel"
@@ -1843,6 +1917,20 @@ export default function App() {
             </button>}
           </div>
         </div>
+        {areaTabs.length > 1 && (
+          <nav className="shell-subnav" aria-label={`${AREA_LABELS[currentArea]}分区`}>
+            {areaTabs.map(item => (
+              <button key={item.view} type="button"
+                className={`shell-subnav-item ${view === item.view ? 'active' : ''}`}
+                aria-current={view === item.view ? 'page' : undefined}
+                title={VIEW_DESCRIPTIONS[item.view]}
+                onClick={() => setView(item.view)}>
+                <span>{VIEW_LABELS[item.view]}</span>
+                {item.badge ? <span className="shell-nav-badge" role={item.badgeLabel ? 'img' : undefined} aria-label={item.badgeLabel}>{badgeText(item.badge)}</span> : null}
+              </button>
+            ))}
+          </nav>
+        )}
         <div className="stream-chat-column" style={{ display: view === 'chat' ? 'flex' : 'none', flexDirection: 'column', minWidth: 0, minHeight: 0, height: '100%', flex: '1 1 auto', overflow: 'hidden' }} aria-hidden={view !== 'chat'}>
           {selectedAgent
             ? <AgentWorkspace key={selectedAgent.id} agent={selectedAgent} {...conversationProps} />
@@ -2307,7 +2395,7 @@ export default function App() {
             <button type="button" className="drawer-close-btn" aria-label="关闭" onClick={() => setMoreSheetOpen(false)}>×</button>
           </div>
           <div className="mobile-sheet-items">
-            {sheetNav.map(item => {
+            {settingsNav.map(item => {
               const titleId = `mobile-sheet-item-${item.view}-title`
               const descId = `mobile-sheet-item-${item.view}-desc`
               return (
@@ -2341,25 +2429,24 @@ export default function App() {
     )}
     {mobileUiOn && (
       <nav className="mobile-bottom-nav" aria-label="底部导航">
-        {bottomNav.map(item => (
-          <button key={item.view} type="button" className={`mobile-nav-item ${view === item.view && !moreSheetOpen ? 'active' : ''}`}
-            aria-current={view === item.view ? 'page' : undefined}
-            aria-label={item.badgeLabel ? `${VIEW_LABELS[item.view]}，${item.badgeLabel}` : undefined}
-            onClick={() => { setView(item.view); setMoreSheetOpen(false) }}>
+        {areaNav.map(entry => (
+          <button key={entry.area} type="button" className={`mobile-nav-item ${currentArea === entry.area && !moreSheetOpen ? 'active' : ''}`}
+            aria-current={currentArea === entry.area ? 'page' : undefined}
+            aria-label={entry.badgeLabel ? `${AREA_LABELS[entry.area]}，${entry.badgeLabel}` : undefined}
+            onClick={() => { openArea(entry.area); setMoreSheetOpen(false) }}>
             <span className="mobile-nav-icon" style={{ position: 'relative' }}>
-              <ShellIcon name={item.view} size={22} />
-              {item.badge ? <span className="mobile-badge-pill" role={item.badgeLabel ? 'img' : undefined} aria-label={item.badgeLabel}>{item.badge > 99 ? '99+' : item.badge}</span> : null}
+              <ShellIcon name={AREA_ICONS[entry.area]} size={22} />
+              {entry.badge ? <span className="mobile-badge-pill" role={entry.badgeLabel ? 'img' : undefined} aria-label={entry.badgeLabel}>{badgeText(entry.badge)}</span> : null}
             </span>
-            <span>{VIEW_LABELS[item.view]}</span>
+            <span>{AREA_LABELS[entry.area]}</span>
           </button>
         ))}
         <button type="button" ref={moreButtonRef}
-          className={`mobile-nav-item ${moreSheetOpen || activeMoreItem ? 'active' : ''}`}
+          className={`mobile-nav-item ${moreSheetOpen || activeSettingsItem ? 'active' : ''}`}
           aria-haspopup="dialog" aria-expanded={moreSheetOpen}
           onClick={() => setMoreSheetOpen(prev => !prev)}>
           <span className="mobile-nav-icon" style={{ position: 'relative' }}>
             <ShellIcon name="more" size={22} />
-            {moreBadge > 0 && <span className="mobile-badge-pill">{moreBadgeText}</span>}
           </span>
           <span>更多</span>
         </button>
@@ -2485,22 +2572,6 @@ function UnlockScreen({ tokenDraft, onTokenDraftChange, rememberToken, onRemembe
       <button className="primary" type="submit" disabled={waiting}>{waiting ? '正在解锁…' : '解锁'}</button>
     </form>
   </main>
-}
-
-function QueueSummary({ states }: { states?: Record<string, number> }) {
-  const count = (state: string) => states?.[state] || 0
-  const running = count('running')
-  const queued = count('queued')
-  const history = ['completed', 'failed', 'cancelled', 'interrupted'].reduce((total, state) => total + count(state), 0)
-  const detail = history
-    ? `历史任务 ${history} 个：已完成 ${count('completed')} · 失败 ${count('failed')} · 已取消 ${count('cancelled')} · 已中断 ${count('interrupted')}`
-    : '还没有历史任务'
-  return running || queued
-    ? <div className="queue-summary is-busy" title={detail}>
-      <span className="queue-dot" aria-hidden="true" />
-      <span>运行中 <strong>{running}</strong></span><span className="queue-sep" aria-hidden="true">·</span><span>排队 <strong>{queued}</strong></span>
-    </div>
-    : <div className="queue-summary is-idle" title={detail}><span>队列空闲</span></div>
 }
 
 type ProviderField = 'provider_id' | 'provider_name' | 'base_url' | 'model' | 'wire_api' | 'reasoning_effort' | 'env_key' | 'api_key'

@@ -1,35 +1,58 @@
 import type { Page } from '@playwright/test'
 
+/** Which top-bar area holds each page; pages not listed here live in 设置 (更多 on a phone). */
+const AREA_OF: Record<string, string> = {
+  项目: '工作', 任务: '工作', 工作流: '工作', 收件箱: '待处理', 审批: '待处理',
+}
+const AREAS = new Set(['对话', '工作', '待处理'])
+
+function labelPattern(label: string): RegExp {
+  // A badge can follow the label in the accessible name ("待处理 3" / "3待处理").
+  return new RegExp(`^(?:\\d+\\s*)?${label}(?:[\\s\\d,，]|$)`)
+}
+
+/** Click a page's tab under the title (工作 / 待处理 show their pages there). */
+async function clickAreaTab(page: Page, label: string): Promise<void> {
+  const tab = page.locator('.shell-subnav').getByRole('button', { name: labelPattern(label) })
+  if (await tab.count()) await tab.first().click()
+}
+
 /**
- * Open a top-level shell destination by its Chinese label (e.g. '对话', '任务', '记忆', '执行者').
- * Main nav buttons are clicked directly; items inside 「更多」 are opened through the
- * desktop 更多 popover or the phone 底部导航 -> 更多 sheet.
+ * Open a shell destination by its Chinese label (e.g. '对话', '任务', '记忆', '执行者').
+ * The top bar (phone: bottom bar) holds 对话 / 工作 / 待处理; a page inside 工作 or 待处理 is
+ * opened through its tab under the title; configuration pages through the 设置 menu on a
+ * desktop or the phone 底部导航 -> 更多 sheet.
  */
 export async function openPage(page: Page, label: string): Promise<void> {
   const bottomNav = page.getByRole('navigation', { name: '底部导航' })
-  if (await bottomNav.isVisible()) {
-    const direct = bottomNav.getByRole('button', { name: new RegExp(`^${label}(?:[\\s\\d,]|$)`) })
-    if (await direct.count()) {
-      await direct.first().click()
-      return
-    }
+  const phone = await bottomNav.isVisible()
+  const bar = phone ? bottomNav : page.getByRole('navigation', { name: '主导航' })
+  const area = AREAS.has(label) ? label : AREA_OF[label]
+  if (area) {
+    await bar.getByRole('button', { name: labelPattern(area) }).first().click()
+    if (area !== label) await clickAreaTab(page, label)
+    return
+  }
+  if (phone) {
     await bottomNav.getByRole('button', { name: '更多' }).click()
     const sheet = page.getByRole('dialog', { name: '更多' })
     await sheet.getByRole('button', { name: label, exact: true }).click()
     return
   }
+  const settingsBtn = page.locator('header.topbar .settings-button')
+  if ((await settingsBtn.getAttribute('aria-expanded')) !== 'true') await settingsBtn.click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: label, exact: true }).click()
+}
 
-  const nav = page.getByRole('navigation', { name: '主导航' })
-  const mainGroup = nav.locator('.shell-nav-group')
-  const direct = mainGroup.getByRole('button', { name: new RegExp(`^${label}(?:[\\s\\d,]|$)`) })
-  if (await direct.count()) {
-    await direct.first().click()
+/** Open the 模型设置 dialog: desktop 设置 menu -> 模型与理解指令, or phone 更多 -> 设置. */
+export async function openModelSettings(page: Page): Promise<void> {
+  const bottomNav = page.getByRole('navigation', { name: '底部导航' })
+  if (await bottomNav.isVisible()) {
+    await bottomNav.getByRole('button', { name: '更多' }).click()
+    await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '设置' }).click()
     return
   }
-
-  const moreBtn = nav.locator('.shell-nav-more > button')
-  if ((await moreBtn.getAttribute('aria-expanded')) !== 'true') {
-    await moreBtn.click()
-  }
-  await page.locator('#shell-nav-menu').getByRole('button', { name: label, exact: true }).click()
+  const settingsBtn = page.locator('header.topbar .settings-button')
+  if ((await settingsBtn.getAttribute('aria-expanded')) !== 'true') await settingsBtn.click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
 }

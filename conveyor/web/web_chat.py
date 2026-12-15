@@ -16,6 +16,18 @@ from conveyor.core.transcript_store import get_transcript_store, session_identit
 logger = logging.getLogger("conveyor.web_chat")
 
 
+# Failed runs come back in a few fixed shapes: `出错了：…` (runner/operators/run.py),
+# `[error] …` (handlers/jobs.py) and `<中文说明>\n原始信息：<raw>` (runner/pi_agent.py and the
+# refinement guard). Those are stored and streamed as failures, not as ordinary answers.
+_FAILURE_PREFIXES = ("出错了：", "[error]")
+_FAILURE_MARKER = "\n原始信息："
+
+
+def is_failure_text(text: str) -> bool:
+    value = (text or "").strip()
+    return value.startswith(_FAILURE_PREFIXES) or _FAILURE_MARKER in value
+
+
 WEB_CHAT_PREFIX = "webchat-"
 APPROVAL_PROMPT_PREFIX = "⚠️ 危险操作需确认"
 
@@ -169,17 +181,30 @@ class WebChatPort(OutboundPort):
             return self.placeholder_id
         if text.startswith("💭"):
             return self.placeholder_id
+        self._deliver(msg, text)
+        return self.placeholder_id
+
+    def _deliver(self, msg: InboundMessage, text: str) -> None:
+        """Emit and store a final message, marking a failed run as one."""
+        if is_failure_text(text):
+            self.emit("message", {"text": text, "failure": {"detail": ""}})
+            self._persist_turn(msg, text, kind="error")
+            return
         self.emit("message", {"text": text})
         self._persist_turn(msg, text, kind="chat")
-        return self.placeholder_id
+
+    async def send_failure(self, msg: InboundMessage, text: str) -> str | None:
+        """A run ended with an error: always a failure card, whatever the text looks like."""
+        self.emit("message", {"text": text, "failure": {"detail": ""}})
+        self._persist_turn(msg, text, kind="error")
+        return "web-chat-msg"
 
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:
         if self._is_redundant_note(text):
             return "web-chat-msg"
         if text.startswith("💭") or text.startswith("⏳"):
             return self.placeholder_id
-        self.emit("message", {"text": text})
-        self._persist_turn(msg, text, kind="chat")
+        self._deliver(msg, text)
         return "web-chat-msg"
 
     def _is_redundant_note(self, text: str) -> bool:
@@ -198,8 +223,7 @@ class WebChatPort(OutboundPort):
             self.emit("status", {"text": text})
             return True
         # Final answer delivered via edit_progress
-        self.emit("message", {"text": text})
-        self._persist_turn(msg, text, kind="chat")
+        self._deliver(msg, text)
         return True
 
     async def reply_with_buttons(
@@ -562,7 +586,7 @@ async def run_web_chat(
             text = checked.body if checked is not None else "模型服务暂时不可用，可以稍后再试。"
             raw = checked.reason if checked is not None else ""
             port.emit("message", {"text": text, "failure": {"detail": raw}})
-            port._persist_turn(msg, text, kind="chat")
+            port._persist_turn(msg, text, kind="error")
             port.emit("done", {"outcome": "error"})
             return
         if outcome in {"escalate", "unavailable"}:

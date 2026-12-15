@@ -135,7 +135,7 @@ test('phone (390x844): intent-decider notice button opens settings scrolled to �
   ])
 
   await page.goto('/')
-  const notice = page.locator('.chat-system-notice', { hasText: noticeText })
+  const notice = page.locator('.chat-system-notice', { hasText: '理解指令暂时用不了（密钥被拒绝），这次按普通聊天回答。' })
   await expect(notice).toBeVisible()
 
   const openBtn = notice.getByRole('button', { name: '打开理解指令设置' })

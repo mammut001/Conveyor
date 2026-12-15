@@ -144,6 +144,14 @@ export function looksLikeRawError(text: string): boolean {
   return /Traceback \(most recent call last\)/.test(value) && !value.includes('```')
 }
 
+/** A failed run's own text shape (`出错了：…`, `[error] …`, or `…\n原始信息：…`).
+ * The backend now stores these as kind `error`; this catches turns saved before that. */
+export function looksLikeFailureText(text: string): boolean {
+  const value = (text || '').trim()
+  if (!value) return false
+  return value.startsWith('出错了：') || /^\[error\]/i.test(value) || value.includes(FAILURE_MARKER)
+}
+
 // A failed run's stored text is `<Chinese explanation>\n原始信息：<raw provider text>`
 // (runner/pi_agent.py builds it that way). The owner only needs the explanation; the raw
 // provider text (a 401 JSON blob, a traceback…) stays behind a collapsed 技术细节.

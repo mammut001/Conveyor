@@ -12,6 +12,8 @@ export type Agent = {
   status: 'idle' | 'working' | 'waiting'
   last_message: string
   last_message_role?: string | null
+  /** The newest turn was a failed run: the row shows a red dot, the preview keeps the last real exchange. */
+  last_failed?: boolean
   last_activity?: string | null
   message_count: number
 }
@@ -136,6 +138,7 @@ export function AgentList({ agents, selectedId, onSelect, onNew, onEdit, headerE
                 <span className="agent-item-avatar">
                   <AgentAvatar agent={agent} size={36} />
                   {state && <span className={`agent-status-dot ${agent.status}`} aria-hidden="true" />}
+                  {!state && agent.last_failed && <span className="agent-status-dot failed" aria-hidden="true" />}
                 </span>
                 <span className="agent-item-text">
                   <span className="agent-item-title">
@@ -144,6 +147,7 @@ export function AgentList({ agents, selectedId, onSelect, onNew, onEdit, headerE
                   </span>
                   <small className={`agent-item-preview ${plain ? '' : 'is-empty'}`}>
                     {state && <><span className={`agent-item-state ${agent.status}`}>{state}</span><span aria-hidden="true"> · </span></>}
+                    {!state && agent.last_failed && <><span className="agent-item-state failed">上次出错</span><span aria-hidden="true"> · </span></>}
                     {text}
                   </small>
                 </span>
