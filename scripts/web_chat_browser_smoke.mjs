@@ -303,11 +303,12 @@ try {
   await page.getByRole('button', {name:'准备执行任务',exact:false}).waitFor();
   console.log('[pass] full App chat-to-task handoff, review before submission, same session, task list, restored action');
   const openTasksView = async () => {
-    // 任务 lives under 工作 in the top bar; a tab row under the title holds 项目 / 任务 / 工作流.
+    // 工作 is one list. 任务 is no longer a tab; the old hash still opens that page.
     const nav = page.getByRole('navigation', {name:'主导航'});
     await nav.getByRole('button', {name:/^工作(?:[\s\d,，]|$)/}).first().click();
     const tab = page.locator('.shell-subnav').getByRole('button', {name:/^任务(?:[\s\d,，]|$)/});
     if (await tab.count()) await tab.first().click();
+    else await page.evaluate(() => { window.location.hash = 'tasks'; });
     await page.waitForFunction(() => location.hash === '#tasks');
   };
   await input.fill('尚未发送的下一步想法');

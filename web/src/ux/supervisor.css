@@ -11,7 +11,8 @@
   display: none;
 }
 
-.primary-interface .stream-panel > .sup-workspace {
+.primary-interface .stream-panel > .sup-workspace,
+.primary-interface .work-page > .sup-workspace {
   flex: 1 1 auto;
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
@@ -20,6 +21,11 @@
   height: 100%;
   overflow: hidden;
   background: #f5f6f7;
+}
+/* Inside the work list column, fill the space under the list instead of 100% of the page. */
+.primary-interface .work-page > .sup-workspace {
+  height: auto;
+  overflow: hidden;
 }
 
 /* ---- Left Repository & Worktree Tree Sidebar ---- */
@@ -3008,7 +3014,8 @@
     display: none;
   }
 
-  .primary-interface .stream-panel > .sup-workspace {
+  .primary-interface .stream-panel > .sup-workspace,
+  .primary-interface .work-page > .sup-workspace {
     grid-template-columns: minmax(0, 1fr);
     position: relative;
   }

@@ -137,7 +137,8 @@ test('startup does not burst /api/jobs, pauses while hidden, and refreshes on vi
 
   await page.waitForTimeout(2000)
   expect(trackers.jobsRequests).toBeGreaterThanOrEqual(1)
-  expect(trackers.jobsRequests).toBeLessThanOrEqual(2)
+  // No hash opens 任务. The work list reads /api/jobs once, on top of the existing poll.
+  expect(trackers.jobsRequests).toBeLessThanOrEqual(3)
 
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })

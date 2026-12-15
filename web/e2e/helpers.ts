@@ -11,10 +11,17 @@ function labelPattern(label: string): RegExp {
   return new RegExp(`^(?:\\d+\\s*)?${label}(?:[\\s\\d,，]|$)`)
 }
 
-/** Click a page's tab under the title (工作 / 待处理 show their pages there). */
+/** 工作 no longer has tabs. 项目 / 任务 / 工作流 still open through the hash those pages keep. */
 async function clickAreaTab(page: Page, label: string): Promise<void> {
   const tab = page.locator('.shell-subnav').getByRole('button', { name: labelPattern(label) })
-  if (await tab.count()) await tab.first().click()
+  if (await tab.count()) {
+    await tab.first().click()
+    return
+  }
+  const hash = label === '项目' ? 'code' : label === '任务' ? 'tasks' : label === '工作流' ? 'workflows' : ''
+  if (!hash) return
+  await page.evaluate(next => { window.location.hash = next }, hash)
+  await page.waitForFunction(expected => location.hash === `#${expected}`, hash)
 }
 
 /**

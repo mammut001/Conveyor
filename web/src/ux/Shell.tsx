@@ -1,4 +1,4 @@
-import { FormEvent, Suspense, lazy, type RefObject, type SetStateAction } from 'react'
+import { FormEvent, Suspense, lazy, useState, type RefObject, type SetStateAction } from 'react'
 import { ChatPanel, type ChatPanelProps } from '../components/ChatPanel'
 import { AgentWorkspace } from '../components/AgentWorkspace'
 import { ConversationList, type ConversationRow } from '../components/ConversationList'
@@ -17,6 +17,7 @@ import { SetupChecklist } from '../components/SetupChecklist'
 import { describeJobError, durationText, eventKindLabel, expiryText, modeLabel, nodeStatusLabel, nodeTypeLabel, toolDisplayName, type ChangesOutcome, type ToolCall } from '../taskText'
 import { formatTime, forgetToken, hostScreenRequestDetail, hostScreenRequestLabel, hostScreenRequestPending, isChatSessionId, isSupervisorWorktreeSessionId, sessionLabel, sessionListTitle, stateLabel, type ActiveRefinement, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type RunSummary, type Session, type SessionDetail, type SystemStatus } from './consoleModel'
 import { AuthenticatedImage, ContextSection, Empty, KeyValue, ProviderSettings, StatusBadge } from './lateConsole'
+import { WorkFrame, WorkList } from '../components/WorkList'
 
 const SupervisorWorkspace = lazy(() => import('../components/SupervisorWorkspace'))
 const InboxPanel = lazy(() => import('../components/InboxPanel').then(m => ({ default: m.InboxPanel })))
@@ -372,6 +373,7 @@ export function ConsoleShell({
     stepsOpenAtLoadRef,
     checklistFinished,
 }: ConsoleShellProps) {
+  const [workflowFocusId, setWorkflowFocusId] = useState('')
   const rememberConversation = (sessionId: string) => {
     conversationSessionRef.current = sessionId
     setConversationSession(sessionId)
@@ -559,7 +561,8 @@ export function ConsoleShell({
     .filter(group => group.items.length > 0)
   const activeSettingsItem = settingsNav.find(item => item.view === view)
   // The pages of the current area, as tabs under the page title (none for 对话).
-  const areaTabs = currentArea === 'chat' ? [] : navItems.filter(item => item.area === currentArea)
+  // 工作 is one list. 项目 / 任务 / 工作流 stay as hashes that select a row, not as tabs.
+  const areaTabs = currentArea === 'chat' || currentArea === 'work' ? [] : navItems.filter(item => item.area === currentArea)
   const badgeText = (count: number) => count > 99 ? '99+' : String(count)
   const shortcutLabel = (target: ShellView) => {
     const index = shortcutViewsRef.current.indexOf(target)
@@ -760,6 +763,43 @@ export function ConsoleShell({
               }} {...conversationProps} />
             : <ChatPanel key="free-chat" {...conversationProps} />}
         </div>
+        <WorkFrame
+          active={view === 'code' || view === 'tasks' || view === 'workflows'}
+          list={view === 'code' || view === 'tasks' || view === 'workflows' ? (
+            <WorkList
+              token={token}
+              view={view}
+              supervisor={Boolean(system?.features?.agent_supervisor)}
+              workflows={Boolean(system?.features?.workflows)}
+              selectedSessionId={selectedSessionId}
+              onOpenGoal={row => {
+                setSupervisorNavRequest({ nonce: Date.now(), repoId: row.repoId || '', worktreeId: row.worktreeId, goalId: row.id, tab: 'goals' })
+                historyModeRef.current = 'push'
+                setView('code')
+              }}
+              onOpenTask={row => {
+                setSupervisorNavRequest({ nonce: Date.now(), repoId: row.repoId || '', worktreeId: row.worktreeId, tab: 'workspace' })
+                historyModeRef.current = 'push'
+                setView('code')
+              }}
+              onOpenJob={row => {
+                historyModeRef.current = 'push'
+                if (row.sessionId) selectSession(row.sessionId)
+                setView('tasks')
+              }}
+              onOpenWorkflow={row => {
+                setWorkflowFocusId(row.id)
+                historyModeRef.current = 'push'
+                setView('workflows')
+              }}
+              onBackToChat={sessionId => {
+                historyModeRef.current = 'push'
+                selectSession(sessionId)
+                setView('chat')
+              }}
+            />
+          ) : null}
+        >
         <Suspense fallback={<p className="kn-loading">加载中…</p>}>
         {view === 'pending' ? (
           <PendingPanel
@@ -802,7 +842,7 @@ export function ConsoleShell({
             }}
           />
         ) : view === 'workflows' ? (
-          <WorkflowPanel token={token} />
+          <WorkflowPanel token={token} focusId={workflowFocusId} />
         ) : view === 'connectors' ? (
           <ConnectorsPanel token={token} />
         ) : view === 'secrets' ? (
@@ -1018,6 +1058,7 @@ export function ConsoleShell({
           </>
         )}
         </Suspense>
+        </WorkFrame>
       </section>
 
       <aside ref={contextDrawerRef} id="shell-context-panel" tabIndex={contextDrawerOpen ? -1 : undefined} role={contextDrawerOpen ? 'dialog' : undefined} aria-modal={contextDrawerOpen ? true : undefined} aria-label="详情" className={`context-panel panel ${contextDrawerOpen ? 'drawer-open' : ''} ${contextShown ? '' : 'shell-context-hidden'}`}>
