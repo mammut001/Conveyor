@@ -3,20 +3,20 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 /* App frame helpers (shell area): views and URL routing, media queries, keyboard
  * helpers, error wording, icons and the lock confirmation. */
 
-export type ShellView = 'tasks' | 'chat' | 'code' | 'inbox' | 'memory' | 'approvals' | 'browser' | 'skills' | 'workflows' | 'connectors' | 'secrets' | 'teammate' | 'workers'
+export type ShellView = 'tasks' | 'chat' | 'code' | 'pending' | 'memory' | 'browser' | 'skills' | 'workflows' | 'connectors' | 'secrets' | 'teammate' | 'workers'
 
 export const SHELL_VIEWS: readonly ShellView[] = [
-  'chat', 'tasks', 'code', 'inbox', 'approvals', 'memory', 'teammate', 'skills', 'workflows', 'connectors', 'browser', 'secrets', 'workers',
+  'chat', 'tasks', 'code', 'pending', 'memory', 'teammate', 'skills', 'workflows', 'connectors', 'browser', 'secrets', 'workers',
 ]
 
 export const VIEW_LABELS: Record<ShellView, string> = {
-  chat: '对话', tasks: '任务', code: '项目', inbox: '收件箱', approvals: '审批', memory: '记忆', teammate: '值守',
+  chat: '对话', tasks: '任务', code: '项目', pending: '待处理', memory: '记忆', teammate: '值守',
   skills: '技能', workflows: '工作流', connectors: '连接器', browser: '网站授权', secrets: '密钥', workers: '执行者',
 }
 
 /** One muted line under the page title. */
 export const VIEW_SUBTITLES: Record<ShellView, string> = {
-  chat: '与 Conveyor 直接对话', tasks: '任务', code: '仓库、工作目录与派发任务', inbox: '定时任务的结果和通知', approvals: '等待你确认的操作',
+  chat: '与 Conveyor 直接对话', tasks: '任务', code: '仓库、工作目录与派发任务', pending: '需要你处理的事',
   memory: '助手长期记住的信息', teammate: '全天候值守，发现问题及时提醒', skills: '可在对话中使用的技能',
   workflows: '分步骤推进的长任务', connectors: '连接外部工具和服务', browser: '允许助手访问的网站',
   secrets: '只供助手使用的私密凭据', workers: '谁来替你干活：检测、登录、按额度自动轮换',
@@ -27,8 +27,7 @@ export const VIEW_DESCRIPTIONS: Record<ShellView, string> = {
   chat: '与助手直接对话',
   tasks: '提问、改代码和单次运行记录',
   code: '查看仓库、工作目录和长期目标',
-  inbox: '定时任务的结果和提醒',
-  approvals: '等待你确认或拒绝的重要操作',
+  pending: '收件箱、审批、等你回复的目标和网站授权',
   memory: '助手长期记住你的偏好和背景',
   teammate: '全天候值守，发现问题及时提醒',
   skills: '可在对话和任务中使用的技能',
@@ -46,7 +45,7 @@ export type ShellArea = 'chat' | 'work' | 'pending' | 'settings'
 export const VIEW_AREA: Record<ShellView, ShellArea> = {
   chat: 'chat',
   code: 'work', tasks: 'work', workflows: 'work',
-  inbox: 'pending', approvals: 'pending',
+  pending: 'pending',
   memory: 'settings', teammate: 'settings', skills: 'settings', connectors: 'settings',
   workers: 'settings', browser: 'settings', secrets: 'settings',
 }
@@ -54,11 +53,11 @@ export const VIEW_AREA: Record<ShellView, ShellArea> = {
 export const AREA_LABELS: Record<ShellArea, string> = { chat: '对话', work: '工作', pending: '待处理', settings: '设置' }
 
 /** Icon shown for an area in the phone's bottom bar. */
-export const AREA_ICONS: Record<ShellArea, ShellIconName> = { chat: 'chat', work: 'code', pending: 'inbox', settings: 'settings' }
+export const AREA_ICONS: Record<ShellArea, ShellIconName> = { chat: 'chat', work: 'code', pending: 'pending', settings: 'settings' }
 
 /** Order of every view: the top-bar areas first, then the configuration pages by group. Alt+1…9 follow it. */
 export const VIEW_ORDER: readonly ShellView[] = [
-  'chat', 'code', 'tasks', 'workflows', 'inbox', 'approvals',
+  'chat', 'code', 'tasks', 'workflows', 'pending',
   'memory', 'teammate', 'skills', 'connectors', 'workers', 'browser', 'secrets',
 ]
 
@@ -75,19 +74,38 @@ export function isShellView(value: string): value is ShellView {
 
 function legacyPathView(pathname: string): ShellView | null {
   const segment = pathname.replace(/^\/+|\/+$/g, '')
+  if (segment === 'inbox' || segment === 'approvals') return 'pending'
   return isShellView(segment) ? segment : null
 }
 
-/** The view named by the URL: `#memory` (or `#/memory`), else a legacy path such as `/memory`. */
+function hashView(location: Pick<Location, 'hash'>): string {
+  return decodeURIComponent(location.hash.replace(/^#\/?/, '')).split(/[/?&]/)[0]
+}
+
+/** `#inbox` and `#approvals` still open 待处理. The hash itself is kept so old links stay put. */
 export function viewFromLocation(location: Pick<Location, 'hash' | 'pathname'> = window.location): ShellView | null {
-  const hash = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split(/[/?&]/)[0]
+  const hash = hashView(location)
+  if (hash === 'inbox' || hash === 'approvals') return 'pending'
   if (isShellView(hash)) return hash
   return legacyPathView(location.pathname)
 }
 
+export type PendingAnchor = { source: 'inbox' | 'approval'; id?: string }
+
+/** Which row an old link should scroll to. `#inbox`, `#approvals`, `?approval=`. */
+export function pendingAnchorFromLocation(location: Pick<Location, 'hash' | 'search'> = window.location): PendingAnchor | null {
+  const hash = hashView(location)
+  const approval = new URLSearchParams(location.search).get('approval') || ''
+  if (hash === 'approvals' || (hash === 'pending' && approval)) return { source: 'approval', id: approval || undefined }
+  if (hash === 'inbox') return { source: 'inbox' }
+  return null
+}
+
 /** Same page with `#view`. The query string (`?agent=`, `?approval=`) is kept as is; a legacy `/view` path becomes `/`. */
-export function urlForView(view: ShellView, location: Pick<Location, 'pathname' | 'search'> = window.location): string {
+export function urlForView(view: ShellView, location: Pick<Location, 'pathname' | 'search' | 'hash'> = window.location): string {
   const path = legacyPathView(location.pathname) ? '/' : location.pathname
+  const hash = hashView(location)
+  if (view === 'pending' && (hash === 'inbox' || hash === 'approvals')) return `${path}${location.search}#${hash}`
   return `${path}${location.search}#${view}`
 }
 
@@ -160,8 +178,7 @@ const ICON_PATHS: Record<ShellIconName, string> = {
   chat: 'M20 11.5a7.5 7.5 0 0 1-10.9 6.7L4.5 19.5l1.3-4.1A7.5 7.5 0 1 1 20 11.5z',
   tasks: 'M9.5 6.5H20M9.5 12H20M9.5 17.5H20M4 6.5l1.2 1.2L7.4 5.5M4 12l1.2 1.2 2.2-2.2M4 17.5l1.2 1.2 2.2-2.2',
   code: 'M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12',
-  inbox: 'M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5M6 5h12l2.5 8.5V19h-17v-5.5L6 5z',
-  approvals: 'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM8.2 12.2l2.6 2.6 5-5.6',
+  pending: 'M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5M6 5h12l2.5 8.5V19h-17v-5.5L6 5z',
   memory: 'M6 4.5h10.5A2.5 2.5 0 0 1 19 7v12.5H8.5A2.5 2.5 0 0 1 6 17V4.5zM6 17a2.5 2.5 0 0 1 2.5-2.5H19M10 8.5h5',
   teammate: 'M12 3.5l7 2.8v5.4c0 4.4-3 7.6-7 8.8-4-1.2-7-4.4-7-8.8V6.3l7-2.8zM8.8 12l2.2 2.2 4.2-4.4',
   skills: 'M4.5 19.5l9-9M14.5 3.5v3M13 5h3M19.5 8.5v2.5M18.2 9.8h2.6M9 3.5v2M8 4.5h2M15.8 8.2l-1.1-1.1',

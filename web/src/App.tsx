@@ -11,7 +11,7 @@ const ConnectorsPanel = lazy(() => import('./components/ConnectorsPanel').then(m
 import { IntentDeciderSection } from './components/IntentDeciderSection'
 const SecretsPanel = lazy(() => import('./components/SecretsPanel').then(m => ({ default: m.SecretsPanel })))
 const WorkersPanel = lazy(() => import('./components/WorkersPanel').then(m => ({ default: m.WorkersPanel })))
-const ApprovalInboxPanel = lazy(() => import('./components/ApprovalInboxPanel').then(m => ({ default: m.ApprovalInboxPanel })))
+const PendingPanel = lazy(() => import('./components/PendingPanel').then(m => ({ default: m.PendingPanel })))
 import { PwaNotifications } from './components/PwaNotifications'
 import { leavePwa } from './pwa'
 const BrowserApprovalsPanel = lazy(() => import('./components/BrowserApprovalsPanel').then(m => ({ default: m.BrowserApprovalsPanel })))
@@ -25,6 +25,7 @@ import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from '.
 import { dropApproval, isStale, shouldRefreshForEvent } from './approvalFreshness'
 
 import { mergeJobEvents, streamedText, type JobEvent as EventItem } from './jobEvents'
+import { rowsFromBrowser } from './pending/rows'
 import { AREA_ICONS, AREA_LABELS, CONNECTION_LABELS, LockConfirmDialog, SETTINGS_GROUPS, SHORTCUT_PREFIX, ShellIcon, VIEW_AREA, VIEW_DESCRIPTIONS, VIEW_ORDER, VIEW_LABELS, VIEW_SUBTITLES, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ConnectionState, type ShellArea, type ShellView } from './ux/shellNav'
 import { ChangedFileList, ClampedText, DiffBody, DiffStat, ToolCallCard } from './components/TaskParts'
 import { SetupChecklist } from './components/SetupChecklist'
@@ -298,6 +299,7 @@ export default function App() {
   const historyModeRef = useRef<'push' | 'replace'>('replace')
   const [inboxUnread, setInboxUnread] = useState(0)
   const [approvalInboxCount, setApprovalInboxCount] = useState(0)
+  const [browserPending, setBrowserPending] = useState(0)
   // 项目 badge and title prefix: goals (目标) waiting for the owner's reply.
   const [goalsWaiting, setGoalsWaiting] = useState(0)
   const [supervisorGoals, setSupervisorGoals] = useState<Array<{
@@ -405,28 +407,32 @@ export default function App() {
   overlayStateRef.current = { more: moreSheetOpen, sessions: sessionsDrawerOpen, context: contextDrawerOpen }
   const mobileUiOn = Boolean(system?.features?.mobile_ui) || narrowViewport
 
-  // Every page lives in one area: 对话, 工作 (项目 · 任务 · 工作流), 待处理 (收件箱 · 审批) or
+  // Every page lives in one area: 对话, 工作 (项目 · 任务 · 工作流), 待处理 or
   // 设置 (configuration pages). The top bar shows the first three; Alt+1…9 follow VIEW_ORDER.
+  // 待处理 is one list. Its badge is the only count for inbox, approvals, waiting goals and website requests.
   const features = system?.features
   const navItems = useMemo(() => {
-    const shown = new Set<ShellView>(['chat', 'tasks', 'inbox', 'browser', 'secrets'])
+    const shown = new Set<ShellView>(['chat', 'tasks', 'pending', 'browser', 'secrets'])
     if (features?.agent_supervisor) shown.add('code')
     if (features?.long_term_memory || view === 'memory') shown.add('memory')
     if ((features?.teammate ?? true) || view === 'teammate') shown.add('teammate')
     if (features?.workers) shown.add('workers')
-    if (features?.approval_inbox) shown.add('approvals')
     if (features?.skills || view === 'skills') shown.add('skills')
     if (features?.workflows || view === 'workflows') shown.add('workflows')
     if (features?.mcp || view === 'connectors') shown.add('connectors')
+    const pendingParts: string[] = []
+    if (inboxUnread) pendingParts.push(`收件箱 ${inboxUnread}`)
+    if (approvalInboxCount) pendingParts.push(`审批 ${approvalInboxCount}`)
+    if (goalsWaiting) pendingParts.push(`有 ${goalsWaiting} 个目标在等你回复`)
+    if (browserPending) pendingParts.push(`网站授权 ${browserPending}`)
+    const pendingCount = inboxUnread + approvalInboxCount + goalsWaiting + browserPending
     const badges: Partial<Record<ShellView, { badge?: number; badgeLabel?: string }>> = {
-      code: { badge: goalsWaiting, badgeLabel: goalsWaiting > 0 ? `有 ${goalsWaiting} 个目标在等你回复` : undefined },
-      inbox: { badge: inboxUnread },
-      approvals: { badge: approvalInboxCount, badgeLabel: approvalInboxCount > 0 ? `有 ${approvalInboxCount} 个操作等你确认` : undefined },
+      pending: { badge: pendingCount, badgeLabel: pendingParts.length ? pendingParts.join('，') : undefined },
     }
     return VIEW_ORDER.filter(item => shown.has(item)).map(item => ({
       view: item, area: VIEW_AREA[item], ...(badges[item] || {}),
     })) as { view: ShellView; area: ShellArea; badge?: number; badgeLabel?: string }[]
-  }, [features?.agent_supervisor, features?.approval_inbox, features?.long_term_memory, features?.teammate, features?.skills, features?.workflows, features?.mcp, features?.workers, view, inboxUnread, approvalInboxCount, goalsWaiting])
+  }, [features?.agent_supervisor, features?.long_term_memory, features?.teammate, features?.skills, features?.workflows, features?.mcp, features?.workers, view, inboxUnread, approvalInboxCount, goalsWaiting, browserPending])
   const shortcutViewsRef = useRef<ShellView[]>([])
   shortcutViewsRef.current = navItems.slice(0, 9).map(item => item.view)
   // Going back to 工作 or 待处理 returns to the page last used there.
@@ -445,11 +451,7 @@ export default function App() {
   const openArea = (area: ShellArea) => {
     const items = navItems.filter(item => item.area === area)
     const remembered = lastAreaViewRef.current[area]
-    // 待处理 opens on whichever list has something waiting, else the last one used.
-    const waiting = area === 'pending' && !items.some(item => item.view === remembered && item.badge)
-      ? items.find(item => item.badge)?.view
-      : undefined
-    const target = waiting || (items.some(item => item.view === remembered) ? remembered : items[0]?.view)
+    const target = items.some(item => item.view === remembered) ? remembered : items[0]?.view
     if (target) setView(target)
   }
 
@@ -676,10 +678,10 @@ export default function App() {
     return () => { active = false; window.clearInterval(timer) }
   }, [authenticated, token, settingsOpen])
 
-  // The 收件箱 badge stays current without opening the page (the open page reports its own count).
-  const inboxOpen = view === 'inbox'
+  // The 待处理 badge stays current without opening the page (the open page reports its own count).
+  const pendingPage = view === 'pending'
   useEffect(() => {
-    if (!authenticated || !system?.features?.routines || inboxOpen) return
+    if (!authenticated || !system?.features?.routines || pendingPage) return
     let stopped = false
     const load = () => {
       if (document.visibilityState !== 'visible' || !token || isLockedRef.current) return
@@ -692,7 +694,29 @@ export default function App() {
     const timer = window.setInterval(load, 30_000)
     inboxTimerRef.current = timer
     return () => { stopped = true; window.clearInterval(timer); inboxTimerRef.current = null }
-  }, [authenticated, system?.features?.routines, inboxOpen, token])
+  }, [authenticated, system?.features?.routines, pendingPage, token])
+
+  // Website-approval requests (status pending) add to the same badge. Granted sites do not.
+  useEffect(() => {
+    if (!authenticated || !token || pendingPage) {
+      if (!authenticated) setBrowserPending(0)
+      return
+    }
+    let stopped = false
+    const load = () => {
+      if (document.visibilityState !== 'visible' || isLockedRef.current) return
+      void fetch('/api/browser/approvals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
+        .then(response => response.ok ? response.json() : null)
+        .then(data => {
+          if (stopped || !data || !Array.isArray(data.approvals)) return
+          setBrowserPending(rowsFromBrowser(data.approvals).filter(row => row.open).length)
+        })
+        .catch(() => {})
+    }
+    load()
+    const timer = window.setInterval(load, 30_000)
+    return () => { stopped = true; window.clearInterval(timer) }
+  }, [authenticated, pendingPage, token])
 
   // The 项目 badge: goals waiting for the owner's reply, read every 15 s while the console is
   // unlocked and the 项目 page exists (features.agent_supervisor). A hidden tab stops the poll;
@@ -1111,7 +1135,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!system?.features?.approval_inbox || !authenticated || isLockedRef.current) return
+    if (!system?.features?.approval_inbox || !authenticated || isLockedRef.current || view === 'pending') return
     void fetchApprovalInboxCount()
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible' && !isLockedRef.current) {
@@ -1120,7 +1144,7 @@ export default function App() {
     }, 5_000)
     approvalTimerRef.current = timer
     return () => { window.clearInterval(timer); approvalTimerRef.current = null }
-  }, [fetchApprovalInboxCount, system?.features?.approval_inbox, authenticated])
+  }, [fetchApprovalInboxCount, system?.features?.approval_inbox, authenticated, view])
 
   useEffect(() => {
     if (!authenticated || !selectedJobId) return
@@ -1790,7 +1814,6 @@ export default function App() {
     : VIEW_LABELS[view]
   const headerSubtitle = view === 'chat' && agentRole ? agentRole
     : view === 'memory' && scopedAgent ? `${scopedAgent.name} 长期记住的信息`
-    : view === 'inbox' && scopedAgent ? `${scopedAgent.name} 的定时任务结果和通知`
     : VIEW_SUBTITLES[view]
 
   return <main className={`app-shell ${mobileUiOn ? 'mobile-ui' : ''}`} data-view={view}>
@@ -1937,14 +1960,35 @@ export default function App() {
             : <ChatPanel key="free-chat" {...conversationProps} />}
         </div>
         <Suspense fallback={<p className="kn-loading">加载中…</p>}>
-        {view === 'approvals' ? (
-          <ApprovalInboxPanel
+        {view === 'pending' ? (
+          <PendingPanel
             token={token}
-            onApprovalDecided={() => {
-              void refresh()
-              void fetchApprovalInboxCount()
+            flags={{
+              inbox: Boolean(system?.features?.routines),
+              approvals: Boolean(system?.features?.approval_inbox),
+              goals: Boolean(system?.features?.agent_supervisor),
+              browser: true,
             }}
-            onPendingCountChange={setApprovalInboxCountFresh}
+            onCounts={counts => {
+              if (counts.inbox != null) setInboxUnread(counts.inbox)
+              if (counts.approvals != null) setApprovalInboxCountFresh(counts.approvals)
+              if (counts.goals != null) setGoalsWaiting(counts.goals)
+              if (counts.browser != null) setBrowserPending(counts.browser)
+            }}
+            onReplyGoal={goal => {
+              setSupervisorNavRequest({ nonce: Date.now(), repoId: goal.repoId, goalId: goal.id, tab: 'goals' })
+              historyModeRef.current = 'push'
+              setView('code')
+            }}
+            onOpenBrowser={() => { historyModeRef.current = 'push'; setView('browser') }}
+            routines={<InboxPanel
+              agentId={selectedAgent && !selectedAgent.is_default ? selectedAgent.id : undefined}
+              agentName={selectedAgent?.name}
+              token={token}
+              webhooksEnabled={Boolean(system?.features?.webhooks)}
+              routinesEnabled={system ? Boolean(system.features?.routines) : undefined}
+              onApprovalDecided={() => { void refresh(); void fetchApprovalInboxCount() }}
+            />}
           />
         ) : view === 'browser' ? (
           <BrowserApprovalsPanel token={token} />
@@ -1966,19 +2010,6 @@ export default function App() {
           <WorkersPanel token={token} />
         ) : view === 'memory' ? (
           <MemoryPanel key={selectedAgent?.id || 'operator'} token={token} agentId={selectedAgent && !selectedAgent.is_default ? selectedAgent.id : undefined} agentName={selectedAgent?.name} onOpenSession={openSearchedSession} />
-        ) : view === 'inbox' ? (
-          <InboxPanel
-            agentId={selectedAgent && !selectedAgent.is_default ? selectedAgent.id : undefined}
-            agentName={selectedAgent?.name}
-            token={token}
-            webhooksEnabled={Boolean(system?.features?.webhooks)}
-            routinesEnabled={system ? Boolean(system.features?.routines) : undefined}
-            onUnreadChange={setInboxUnread}
-            onApprovalDecided={() => {
-              void refresh()
-              void fetchApprovalInboxCount()
-            }}
-          />
         ) : view === 'chat' ? null : view === 'code' ? (
           system && !system.features?.agent_supervisor ? (
             <div className="welcome-state">
