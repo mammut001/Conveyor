@@ -150,7 +150,10 @@ async function noSidewaysScroll(page: Page) {
 async function openSettings(page: Page) {
   await expect(page.locator('main.app-shell')).toBeVisible()
   const more = page.getByRole('navigation', { name: '底部导航' }).getByRole('button', { name: '更多' })
-  if (!(await more.isVisible())) return page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+  if (!(await more.isVisible())) {
+    await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+    return page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
+  }
   await more.click()
   await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '设置' }).click()
 }
@@ -199,7 +202,8 @@ for (const size of WIDTHS) {
       await expect(researcher.locator('time')).toHaveText('2 天前')
       await expect(list.locator('.agent-item').filter({ hasText: 'Coder' }).locator('.agent-item-preview')).toHaveText('还没有对话')
 
-      await expect(page.locator('.queue-summary')).toHaveText(/运行中\s*1\s*·\s*排队\s*2/)
+      // The sidebar no longer repeats the queue; the top status carries it.
+      await expect(page.locator('.queue-summary')).toHaveCount(0)
       await expect(page.getByText('ACTIVE QUEUE')).toHaveCount(0)
       await expect(page.getByText('YOUR TEAM')).toHaveCount(0)
 
@@ -407,7 +411,7 @@ for (const size of WIDTHS) {
       await expect(rows.first().locator('time')).toHaveText('40 分钟前')
       await expect(rows.last()).toContainText('未命名会话')
       await expect(page.getByRole('button', { name: '归档会话' })).toHaveCount(2)
-      if (size.width > 820) await expect(page.locator('.queue-summary')).toHaveText('队列空闲')
+      await expect(page.locator('.queue-summary')).toHaveCount(0)
       await noSidewaysScroll(page)
       await shot(page, 'sessions', size.width)
     })

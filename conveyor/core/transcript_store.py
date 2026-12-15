@@ -463,11 +463,11 @@ class TranscriptStore:
             conn.close()
 
     def last_message(self, session_id: str) -> dict[str, Any] | None:
-        """Newest message of a session (role, content, created_at), or None."""
+        """Newest message of a session (role, content, created_at, kind), or None."""
         conn = self._connect()
         try:
             row = conn.execute(
-                """SELECT role, content, created_at FROM session_messages
+                """SELECT role, content, created_at, kind FROM session_messages
                    WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
                 (session_id,),
             ).fetchone()

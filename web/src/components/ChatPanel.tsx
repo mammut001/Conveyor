@@ -7,7 +7,7 @@ import { prepareButtonLabel, type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
   CHANNEL_LABELS, ChatRequestError, STREAM_INTERRUPTED, describeApproval, describeChatError, formatChatTime, formatFullTime,
-  looksLikeRawError, splitFailureText, stripDeepHint,
+  looksLikeFailureText, looksLikeRawError, splitFailureText, stripDeepHint,
 } from './chatFormat';
 
 export type SubagentProgress = {
@@ -228,9 +228,10 @@ function SubagentCardGroup({ tasks, live }: { tasks: SubagentProgress[]; live?: 
 }
 
 function sourceLabel(message: ChatMessage): string {
-  if (message.originChannel) return CHANNEL_LABELS[message.originChannel] || '';
-  // Older history did not record its entry point; say nothing rather than guess.
-  return message.id.startsWith('hist-') ? '' : CHANNEL_LABELS.web;
+  // This page is the web console, so only messages that came in elsewhere (Telegram, 飞书)
+  // carry a tag. Older history without a recorded entry point says nothing either.
+  if (!message.originChannel || message.originChannel === 'web') return '';
+  return CHANNEL_LABELS[message.originChannel] || '';
 }
 
 function MessageTime({ value }: { value: string }) {
@@ -388,11 +389,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
   const mapHistoryMessages = useCallback((raw: HistoryMessage[]): ChatMessage[] => (
     raw.map((m, idx) => {
+      const plainAssistant = m.role === 'assistant' && !m.approval && !m.action_card && m.kind !== 'notice';
+      // The run's own state decides: the backend stores a failed run as kind `error`.
+      const failed = plainAssistant && (m.kind === 'error' || looksLikeFailureText(m.text));
       const base: ChatMessage = {
         id: `hist-${idx}-${m.created_at || Date.now()}`,
         role: m.role,
         text: m.text,
-        failedReply: m.role === 'assistant' && !m.approval && !m.action_card && m.kind !== 'notice' && looksLikeRawError(m.text) ? m.text : undefined,
+        failure: failed ? { text: m.text } : undefined,
+        failedReply: plainAssistant && !failed && looksLikeRawError(m.text) ? m.text : undefined,
         notice: m.role === 'assistant' && m.kind === 'notice',
         taskSuggestion: m.task_suggestion,
         actionCard: m.action_card,
@@ -1325,10 +1330,14 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
           if (message.notice) {
             const wantsIntentSettings = message.text.includes('设置 › 理解指令');
+            // With the button right there, the "go to 设置 › 理解指令" sentence is dropped.
+            const noticeText = wantsIntentSettings && onOpenIntentSettings
+              ? message.text.replace(/\s*可以到\s*设置\s*›\s*理解指令\s*看看。?\s*$/, '')
+              : message.text;
             return (
               <article key={message.id} className="transcript-message role-assistant chat-turn chat-system-notice">
                 <div className="transcript-content" role="status">
-                  <p className="formatted-paragraph">{message.text}</p>
+                  <p className="formatted-paragraph">{noticeText}</p>
                   {wantsIntentSettings && onOpenIntentSettings && (
                     <button type="button" className="chat-open-settings-button" onClick={onOpenIntentSettings}>
                       打开理解指令设置

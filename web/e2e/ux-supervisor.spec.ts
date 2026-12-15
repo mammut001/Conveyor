@@ -514,7 +514,8 @@ test('mock fixture: repo/worktree tree selection, register repo, create managed 
 
   await page.goto('/#code')
   const nav = page.getByRole('navigation', { name: '主导航' })
-  await expect(nav.getByRole('button', { name: '项目' })).toHaveAttribute('aria-current', 'page')
+  await expect(nav.getByRole('button', { name: /工作/ })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: '工作分区' }).getByRole('button', { name: /^项目/ })).toHaveAttribute('aria-current', 'page')
 
   // Default selected worktree is the managed unlocked wt-fix-console
   await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()

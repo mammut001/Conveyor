@@ -172,5 +172,30 @@ class RefinementRaceGuardTests(unittest.TestCase):
         self.assertFalse(self.runner._job_worktree_path(runtime).exists())
 
 
+    def test_followup_after_worktree_folder_removed_marks_chain_stale(self):
+        path, active = self._active_worktree()
+        queue = JobQueue()
+        queue.configure(self.settings, self.runner, recover=False)
+        queued = self._queue_followup(queue, "再改一下标题")
+
+        # The folder disappears without going through discard (cleanup, reboot, by hand).
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(path)],
+            cwd=self.repo, check=True, capture_output=True,
+        )
+        self.assertFalse(path.exists())
+
+        claimed = asyncio.run(queue.dequeue(require_idle=True))
+        self.assertEqual(claimed.id, queued.id)
+        runtime = Job("runtime-missing", JobMode.FIX, claimed.prompt, "danger-full-access")
+        queue.bind_runtime_job(claimed.id, runtime)
+
+        self.assertIn("no longer available", runtime.refinement_resolution_error)
+        self.assertIn("原始信息：", runtime.refinement_resolution_error)
+        self.assertIsNone(getattr(runtime, "reuse_worktree_path", None))
+        # The chain is closed, so later messages start fresh instead of failing forever.
+        self.assertIsNone(self.store.active(self.session))
+
+
 if __name__ == "__main__":
     unittest.main()

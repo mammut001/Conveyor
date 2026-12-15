@@ -261,6 +261,7 @@ for (const size of SIZES) {
         await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '设置' }).click()
       } else {
         await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+        await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
       }
       const dialog = page.getByRole('dialog', { name: '模型设置' })
       await expect(dialog.getByLabel('显示名称')).toHaveValue('DeepSeek')
