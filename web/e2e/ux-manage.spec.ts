@@ -179,9 +179,9 @@ for (const size of WIDTHS) {
       await showList(page)
       const list = page.locator('.agent-list')
       await expect(list.locator('.agent-item')).toHaveCount(4)
-      await expect(page.getByRole('heading', { name: '助手', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
       // One title, also in the phone drawer (its header is the list heading).
-      await expect(page.locator('aside.sessions-panel').getByText('助手', { exact: true })).toHaveCount(1)
+      await expect(page.locator('aside.sessions-panel').getByText('对话', { exact: true })).toHaveCount(1)
       await expect(page.getByRole('button', { name: '新建助手' })).toBeVisible()
 
       const conveyor = list.locator('.agent-item').filter({ hasText: 'Conveyor' })
@@ -197,7 +197,7 @@ for (const size of WIDTHS) {
       await expect(finance.locator('.agent-item-preview')).toContainText('本月账单 · 信用卡：¥3,240 · 订阅：¥168')
       await expect(finance.locator('time')).toHaveText('1 小时前')
       const researcher = list.locator('.agent-item').filter({ hasText: 'Researcher' })
-      await expect(researcher.locator('.agent-item-state')).toHaveText('待你确认')
+      await expect(researcher.locator('.agent-item-state')).toHaveText('等你')
       await expect(researcher.locator('.agent-item-preview')).toContainText('你：帮我看看 arxiv 上 多智能体协作 的最新论文')
       await expect(researcher.locator('time')).toHaveText('2 天前')
       await expect(list.locator('.agent-item').filter({ hasText: 'Coder' }).locator('.agent-item-preview')).toHaveText('还没有对话')

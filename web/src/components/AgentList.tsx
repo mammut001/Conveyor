@@ -38,7 +38,7 @@ export function AgentAvatar({ agent, size = 44 }: { agent: Pick<Agent, 'name' | 
 }
 
 /** One line of plain text from a message that may contain Markdown (the server already joined its lines). */
-function plainPreview(text: string): string {
+export function plainPreview(text: string): string {
   return text
     .replace(/```[\w+-]*/g, ' ') // code fences and their language tag
     .replace(/`([^`]*)`/g, '$1') // inline code

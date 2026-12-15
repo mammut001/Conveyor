@@ -705,6 +705,81 @@ async def decide_tool_approval(
     }
 
 
+def _card_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _card_text(value: Any, limit: int = 500) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit]
+
+
+def _change_card_fields(meta: dict[str, Any]) -> dict[str, Any] | None:
+    job_id = _card_text(meta.get("job_id"), 80)
+    if not job_id:
+        return None
+    return {
+        "job_id": job_id,
+        "files": _card_int(meta.get("files")),
+        "additions": _card_int(meta.get("additions")),
+        "deletions": _card_int(meta.get("deletions")),
+        "state": _card_text(meta.get("state"), 40),
+        "outcome": _card_text(meta.get("outcome"), 200),
+    }
+
+
+def _delegation_card_fields(meta: dict[str, Any]) -> dict[str, Any] | None:
+    from_agent = _card_text(meta.get("from_agent"), 80)
+    to_agent = _card_text(meta.get("to_agent"), 80)
+    if not from_agent and not to_agent and not meta.get("from_name") and not meta.get("to_name"):
+        return None
+    return {
+        "id": _card_text(meta.get("id"), 80),
+        "from_agent": from_agent,
+        "to_agent": to_agent,
+        "from_name": _card_text(meta.get("from_name"), 80),
+        "to_name": _card_text(meta.get("to_name"), 80),
+        "status": _card_text(meta.get("status"), 40),
+        "result": _card_text(meta.get("result"), 500),
+    }
+
+
+def _synthetic_change_cards(session: dict[str, Any] | None, existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A finished code change shows up even when nothing wrote a transcript card for it."""
+    known = {
+        str((item.get("change_card") or {}).get("job_id") or "")
+        for item in existing
+        if item.get("kind") == "change_card"
+    }
+    cards: list[dict[str, Any]] = []
+    for job in (session or {}).get("jobs") or []:
+        if not isinstance(job, dict):
+            continue
+        job_id = str(job.get("id") or "")
+        files = job.get("changed_files") or []
+        if not job_id or job_id in known or not isinstance(files, list) or not files:
+            continue
+        meta = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
+        cards.append({
+            "role": "assistant",
+            "text": "",
+            "created_at": job.get("updated_at") or job.get("finished_at") or job.get("created_at") or "",
+            "kind": "change_card",
+            "change_card": {
+                "job_id": job_id,
+                "files": len(files),
+                "additions": _card_int(meta.get("additions")),
+                "deletions": _card_int(meta.get("deletions")),
+                "state": _card_text(job.get("state"), 40),
+                "outcome": "",
+            },
+        })
+    return cards
+
+
 def build_history(
     session: dict[str, Any] | None,
     *,
@@ -746,6 +821,14 @@ def build_history(
             item["task_suggestion"] = task_suggestion_from_metadata(
                 meta, str((session or {}).get("id") or ""),
             )
+        if m.get("kind") == "change_card":
+            card = _change_card_fields(meta)
+            if card is not None:
+                item["change_card"] = card
+        if m.get("kind") == "delegation_card":
+            card = _delegation_card_fields(meta)
+            if card is not None:
+                item["delegation_card"] = card
         if m.get("kind") == "tool_approval" and meta.get("approval_id"):
             token = str(meta["approval_id"])
             pending = get_pending(token)
@@ -764,6 +847,7 @@ def build_history(
             # Legacy prompt without metadata: no longer decidable, outcome unknown.
             item["approval"] = {"id": "", "tool_name": "", "arg": "", "status": "closed"}
         out.append(item)
+    out.extend(_synthetic_change_cards(session, out))
     return out
 
 

@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { FormattedText } from './FormattedText';
+import { ChangeCardView, DelegationCardView, type ChangeCard, type DelegationCard } from './ChatCards';
 import { VoiceRecorder } from './VoiceRecorder';
 import { CopyButton } from './CopyButton';
 import { buildGoalDraft } from './chatGoalDraft';
@@ -52,6 +53,8 @@ export type ChatMessage = {
     arg: string;
     status: 'approved' | 'denied' | 'expired' | string;
   };
+  changeCard?: ChangeCard;
+  delegationCard?: DelegationCard;
 };
 
 export type ActionCardButton = {
@@ -73,7 +76,11 @@ export type ActionCard = {
 };
 
 type HistoryApproval = { id: string; tool_name: string; arg: string; status: string; expires_in_seconds?: number };
-type HistoryMessage = { origin_channel?: 'web' | 'telegram' | 'feishu'; role: 'user' | 'assistant'; text: string; created_at?: string; kind?: string; approval?: HistoryApproval; task_suggestion?: TaskSuggestion; action_card?: ActionCard };
+type HistoryMessage = {
+  origin_channel?: 'web' | 'telegram' | 'feishu'; role: 'user' | 'assistant'; text: string; created_at?: string; kind?: string;
+  approval?: HistoryApproval; task_suggestion?: TaskSuggestion; action_card?: ActionCard;
+  change_card?: ChangeCard; delegation_card?: DelegationCard;
+};
 
 /** One short Chinese sentence; the technical text stays behind 详情. */
 type ChatError = { message: string; detail?: string; action?: 'send' | 'history' };
@@ -128,6 +135,10 @@ export type ChatPanelProps = {
   hasRunningGoal?: boolean;
   /** 对话中触发了项目/目标动作卡片时通知外层刷新项目与目标状态。 */
   onSupervisorActivity?: () => void;
+  /** Assistants the composer can address with @名字. */
+  mentionAgents?: { id: string; name: string }[];
+  /** Switch to that assistant and keep the rest of the draft. */
+  onAddressAgent?: (agentId: string, remainder: string) => void;
 };
 
 const VOICE_PLACEHOLDER = '🎤 正在识别语音…';
@@ -247,7 +258,7 @@ function approvalLabel(status: string): string {
     : '已处理';
 }
 
-export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity }: ChatPanelProps) {
+export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Reading a restored conversation must not flash the welcome state first.
@@ -401,6 +412,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         notice: m.role === 'assistant' && m.kind === 'notice',
         taskSuggestion: m.task_suggestion,
         actionCard: m.action_card,
+        changeCard: m.change_card,
+        delegationCard: m.delegation_card,
         originChannel: m.origin_channel,
         // No recorded time: show none rather than pretend it is "now".
         created_at: m.created_at || '',
@@ -775,7 +788,24 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   ) => {
     if (e) e.preventDefault();
     const voice = retry ? retry.audio : audio;
-    const text = retry ? retry.text : options?.overrideText ? options.overrideText : voice ? VOICE_PLACEHOLDER : input.trim();
+    let text = retry ? retry.text : options?.overrideText ? options.overrideText : voice ? VOICE_PLACEHOLDER : input.trim();
+    if (!voice && !retry && !options?.overrideText && mentionAgents?.length) {
+      const named = text.match(/^@(\S+)(?:\s+([\s\S]*))?$/);
+      if (named) {
+        const query = named[1].toLowerCase();
+        const target = mentionAgents.find(item => item.name.toLowerCase() === query)
+          || (query ? mentionAgents.find(item => item.name.toLowerCase().startsWith(query)) : undefined);
+        if (target && target.name !== agentName && onAddressAgent) {
+          onAddressAgent(target.id, (named[2] || '').trim());
+          setInput('');
+          return;
+        }
+        if (target && target.name === agentName) {
+          text = (named[2] || '').trim();
+          if (!text) return;
+        }
+      }
+    }
     const skipUserBubble = Boolean(options?.skipUserBubble);
     if (!text || sendingRef.current) return;
     sendingRef.current = true;
@@ -1348,6 +1378,25 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
             );
           }
 
+          if (message.changeCard || message.delegationCard) {
+            return (
+              <article key={message.id} className="transcript-message role-assistant chat-turn">
+                {avatar}
+                <div className="transcript-body">
+                  {message.changeCard && (
+                    <ChangeCardView
+                      card={message.changeCard}
+                      token={token}
+                      onDecided={onApprovalDecided}
+                      onContinue={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
+                    />
+                  )}
+                  {message.delegationCard && <DelegationCardView card={message.delegationCard} />}
+                </div>
+              </article>
+            );
+          }
+
           if (message.pendingApproval) {
             const appr = message.pendingApproval;
             const inProgress = Boolean(approvalsInProgress[appr.id]);
@@ -1661,6 +1710,18 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
       <form className="composer chat-composer" onSubmit={handleSend}>
         <div className="chat-composer-box">
+          {mentionAgents && /^@\S*$/.test(input) && (
+            <div className="chat-mention-list" role="listbox" aria-label="选择助手">
+              {mentionAgents.filter(agent => {
+                const query = input.slice(1).toLowerCase();
+                return !query || agent.name.toLowerCase().includes(query);
+              }).slice(0, 6).map(agent => (
+                <button key={agent.id} type="button" role="option" onClick={() => { onAddressAgent?.(agent.id, ''); setInput(''); }}>
+                  @{agent.name}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             value={input}
