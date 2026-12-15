@@ -226,6 +226,7 @@ test('settings and secrets use plain wording and no file names', async ({ page }
   await install(page)
   await goto(page, 'chat')
   await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
   const dialog = page.getByRole('dialog', { name: '模型设置' })
   await expect(dialog.getByLabel('接口类型', { exact: true })).toBeVisible()
   // 服务商代号 and 密钥名称 live under 高级 → 技术设置 (QA F9, N26).

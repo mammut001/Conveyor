@@ -231,7 +231,7 @@ test('N17b: opening a worktree session on 任务 swaps the composer for where to
 
   // 去项目 opens the 项目 page.
   await page.getByRole('button', { name: '去项目' }).click()
-  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /工作/ })).toHaveAttribute('aria-current', 'page')
 
   // 新建会话 gives a fresh composer back.
   await openPage(page, '任务')

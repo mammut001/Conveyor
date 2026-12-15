@@ -84,6 +84,7 @@ async function openSettings(page: Page) {
   await page.goto('/')
   await expect(page.locator('main.app-shell')).toBeVisible()
   await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
   const dialog = page.getByRole('dialog', { name: '模型设置' })
   await expect(dialog).toBeVisible()
   return dialog

@@ -519,7 +519,12 @@ async def _execute_codex_job(
                     logger.debug("Feishu job_failed_card failed", exc_info=True)
                     await port.send_new(msg, err_truncated)
             else:
-                await port.send_new(msg, err_truncated)
+                # Ports that can mark a failure (the web console) get it as one, so the
+                # page shows an error card from the run's state instead of guessing.
+                if callable(getattr(type(port), "send_failure", None)):
+                    await port.send_failure(msg, err_truncated)
+                else:
+                    await port.send_new(msg, err_truncated)
     elif last_progress and last_progress != PLACEHOLDER_TEXT:
         final_answer = last_progress
         await port.send_new(msg, last_progress)

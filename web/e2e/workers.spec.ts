@@ -475,7 +475,7 @@ test.describe('Workers Panel (Conveyor 执行者)', () => {
     await openPage(page, '执行者')
 
     await expect(page.locator('.guard-page.guard-workers')).toBeVisible()
-    await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '更多 · 执行者' })).toHaveClass(/active/)
+    await expect(page.locator('header.topbar .settings-button')).toHaveClass(/active/)
 
     // 2. Mobile navigation: click 更多 in bottom bar then 执行者 in sheet
     await installApi(page, { mobileUI: true })

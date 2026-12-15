@@ -159,8 +159,8 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole('table')).toBeVisible()
       await expect(page.locator('.code-block-pre')).toBeVisible()
       await expect(page.locator('.code-lang-tag')).toHaveText('python')
-      // Origins: Telegram/网页 labelled, unknown legacy origin not guessed.
-      await expect(page.locator('.transcript-message.role-user .transcript-source')).toHaveText(['Telegram', '网页'])
+      // Origins: only messages from another entry (Telegram) are labelled; web and unknown legacy origins carry no tag.
+      await expect(page.locator('.transcript-message.role-user .transcript-source')).toHaveText(['Telegram'])
       await expect(page.locator('.chat-panel-container')).not.toContainText('来源未记录')
       await expect(page.locator('.chat-panel-container time').first()).toHaveText(/^(昨天 )?\d{2}:\d{2}$|月/)
       // One compact bar: no agent-level tab row, no explanation rows.

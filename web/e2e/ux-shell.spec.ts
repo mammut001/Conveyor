@@ -182,7 +182,7 @@ test('desktop: Chinese primary nav that never moves, short header, 详情 panel 
   await installShellApi(page)
   await page.goto('/')
   const nav = primaryNav(page)
-  await expect(nav.getByRole('button')).toHaveText(['对话', /^收件箱\s*2$/, '更多'])
+  await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理\s*2$/])
   await expect(nav.getByRole('button', { name: '对话', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveTitle('对话 · Conveyor 控制台')
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
@@ -203,22 +203,21 @@ test('desktop: Chinese primary nav that never moves, short header, 详情 panel 
 
   const anchor = await nav.getByRole('button', { name: '对话', exact: true }).boundingBox()
   const views = [
-    { slug: 'chat', label: '对话', inMore: false, title: 'Conveyor', subtitle: '默认助手' },
-    { slug: 'tasks', label: '任务', inMore: true, title: '登录页错误提示改成中文', subtitle: '任务' },
-    { slug: 'inbox', label: '收件箱', inMore: false, title: '收件箱', subtitle: '定时任务的结果和通知' },
-    { slug: 'memory', label: '记忆', inMore: true, title: '记忆', subtitle: '助手长期记住的信息' },
-    { slug: 'teammate', label: '值守', inMore: true, title: '值守', subtitle: '全天候值守，发现问题及时提醒' },
-    { slug: 'browser', label: '网站授权', inMore: true, title: '网站授权', subtitle: '允许助手访问的网站' },
-    { slug: 'secrets', label: '密钥', inMore: true, title: '密钥', subtitle: '只供助手使用的私密凭据' },
+    { slug: 'chat', label: '对话', area: '对话', title: 'Conveyor', subtitle: '默认助手' },
+    { slug: 'tasks', label: '任务', area: '工作', title: '登录页错误提示改成中文', subtitle: '任务' },
+    { slug: 'inbox', label: '收件箱', area: '待处理', title: '收件箱', subtitle: '定时任务的结果和通知' },
+    { slug: 'memory', label: '记忆', area: '设置', title: '记忆', subtitle: '助手长期记住的信息' },
+    { slug: 'teammate', label: '值守', area: '设置', title: '值守', subtitle: '全天候值守，发现问题及时提醒' },
+    { slug: 'browser', label: '网站授权', area: '设置', title: '网站授权', subtitle: '允许助手访问的网站' },
+    { slug: 'secrets', label: '密钥', area: '设置', title: '密钥', subtitle: '只供助手使用的私密凭据' },
   ]
   for (const view of views) {
     await openPage(page, view.label)
     await expect(page).toHaveURL(new RegExp(`/#${view.slug}$`))
-    const activeBtn = view.inMore
-      ? nav.locator('.shell-nav-more > button')
-      : nav.getByRole('button', { name: view.slug === 'inbox' ? /^收件箱/ : view.label, exact: view.slug !== 'inbox' })
+    const activeBtn = view.area === '设置'
+      ? topbar.locator('.settings-button')
+      : nav.getByRole('button', { name: new RegExp(`^${view.area}`) })
     await expect(activeBtn).toHaveAttribute('aria-current', 'page')
-    if (view.inMore) await expect(activeBtn).toHaveText(`更多 · ${view.label}`)
     await expect(heading(page)).toHaveText(view.title)
     await expect(page.locator('.stream-header .shell-subtitle')).toHaveText(view.subtitle)
     await expect(page.locator('.stream-header .eyebrow')).toHaveCount(0)
@@ -331,39 +330,43 @@ test('desktop: 详情 toggle hides the right panel, remembers it, and stays coll
   await expect(panel).toBeVisible()
   expect(await noSidewaysScroll(page)).toBe(true)
 
-  // Narrow desktop: main nav shows 对话, 收件箱, 更多; moved pages open from 更多.
+  // Narrow desktop: the top bar shows 对话, 工作, 待处理; configuration pages open from 设置.
   const nav = primaryNav(page)
-  await expect(nav.getByRole('button')).toHaveText(['对话', /^收件箱/, '更多 · 任务'])
+  await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理/])
   await openPage(page, '网站授权')
   await expect(page).toHaveURL(/#browser$/)
   await expect(page.locator('aside.context-panel')).toBeHidden()
   await shot(page, `browser-1100`, false)
 })
 
-test('narrow desktop with every optional page on: all moved pages live inside 更多', async ({ page }) => {
+test('narrow desktop with every optional page on: 工作 and 待处理 show tabs, configuration pages live in 设置', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   await installShellApi(page, { moreFeatures: true })
   await page.goto('/#tasks')
   const nav = primaryNav(page)
-  await expect(nav.getByRole('button')).toHaveText(['对话', /^收件箱/, '更多 · 任务'])
+  await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理/])
   await expect(nav.getByRole('button', { name: '密钥', exact: true })).toHaveCount(0)
-  await nav.locator('.shell-nav-more > button').click()
-  const menu = page.getByRole('group', { name: '更多页面' })
-  await expect(menu.getByRole('button')).toHaveText([/^任务/, /^记忆/, /^值守/, /^网站授权/, /^密钥/, /^审批/, /^技能/, /^工作流/, /^连接器/])
-  await expect(menu.getByRole('button', { name: '密钥', exact: true })).toHaveAttribute('title', /密钥（(Alt\+|⌥)7）/)
+  await expect(page.locator('.shell-subnav').getByRole('button')).toHaveText(['任务', '工作流'])
+  await openPage(page, '审批')
+  await expect(page).toHaveURL(/#approvals$/)
+  await expect(page.locator('.shell-subnav').getByRole('button')).toHaveText([/^收件箱/, /^审批/])
+  const settingsBtn = page.locator('header.topbar .settings-button')
+  await settingsBtn.click()
+  const menu = page.getByRole('group', { name: '设置', exact: true })
+  await expect(menu.locator('.shell-nav-menu-title')).toHaveText(['模型与理解指令', '记忆', '值守', '技能', '连接器', '网站授权', '密钥'])
+  await expect(menu.getByRole('button', { name: '密钥', exact: true })).toHaveAttribute('title', /密钥（(Alt\+|⌥)\d+）|^密钥$/)
   expect(await noSidewaysScroll(page)).toBe(true)
-  await shot(page, `more-menu-1024`, false)
+  await shot(page, `settings-menu-1024`, false)
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()
-  await expect(nav.locator('.shell-nav-more > button')).toBeFocused()
-  await nav.locator('.shell-nav-more > button').click()
+  await expect(settingsBtn).toBeFocused()
+  await settingsBtn.click()
   await menu.getByRole('button', { name: '密钥', exact: true }).click()
   await expect(page).toHaveURL(/#secrets$/)
   await expect(menu).toBeHidden()
-  await expect(nav.locator('.shell-nav-more > button')).toHaveClass(/active/)
-  await expect(nav.locator('.shell-nav-more > button')).toHaveText('更多 · 密钥')
+  await expect(settingsBtn).toHaveClass(/active/)
   await page.setViewportSize({ width: 1440, height: 900 })
-  await expect(nav.getByRole('button')).toHaveText(['对话', /^收件箱/, '更多 · 密钥'])
+  await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理/])
   expect(await noSidewaysScroll(page)).toBe(true)
   await shot(page, `all-pages-1440`, false)
 })
@@ -382,7 +385,7 @@ test('the view lives in the URL: back/forward, reload, hand-edited hashes and ?a
   await page.goBack()
   await expect(page).toHaveURL(/\/\?agent=finance#memory$/)
   await expect(heading(page)).toHaveText('记忆')
-  await expect(nav.getByRole('button', { name: '更多 · 记忆' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.locator('header.topbar .settings-button')).toHaveAttribute('aria-current', 'page')
   await page.goBack()
   await expect(page).toHaveURL(/#chat$/)
   await expect(heading(page)).toHaveText('Conveyor')
@@ -413,13 +416,12 @@ test('keyboard: Alt+number switches views, "/" jumps to the message box, Esc clo
   await page.setViewportSize(DESKTOP)
   await installShellApi(page)
   await page.goto('/')
-  const nav = primaryNav(page)
-  await nav.locator('.shell-nav-more > button').click()
-  const menu = page.getByRole('group', { name: '更多页面' })
-  await expect(menu.getByRole('button', { name: '任务', exact: true })).toHaveAttribute('title', /任务（(Alt\+|⌥)3）/)
+  await page.locator('header.topbar .settings-button').click()
+  const menu = page.getByRole('group', { name: '设置', exact: true })
+  await expect(menu.getByRole('button', { name: '记忆', exact: true })).toHaveAttribute('title', /记忆（(Alt\+|⌥)4）/)
   await expect(menu.getByRole('button', { name: '密钥', exact: true })).toHaveAttribute('title', /密钥（(Alt\+|⌥)7）/)
   await page.keyboard.press('Escape')
-  await page.keyboard.press('Alt+3')
+  await page.keyboard.press('Alt+2')
   await expect(page).toHaveURL(/#tasks$/)
   await page.keyboard.press('Alt+4')
   await expect(page).toHaveURL(/#memory$/)
@@ -439,7 +441,7 @@ test('keyboard: Alt+number switches views, "/" jumps to the message box, Esc clo
   await page.keyboard.type('/plan')
   await expect(chatBox).toHaveValue('/plan')
   // 任务: the chat panel stays mounted but hidden; "/" must reach the visible 任务 box.
-  await page.keyboard.press('Alt+3')
+  await page.keyboard.press('Alt+2')
   await expect(page).toHaveURL(/#tasks$/)
   await expect(hiddenChatBox).toBeHidden()
   await page.locator('.stream-header h1').click()
@@ -514,7 +516,7 @@ test('phone (390): compact bar, bottom nav, drawers, pinned message box, no side
   const bottom = page.getByRole('navigation', { name: '底部导航' })
   await expect(bottom).toBeVisible()
   await expect(primaryNav(page)).toBeHidden()
-  await expect(bottom.getByRole('button')).toHaveText(['对话', /收件箱/, '更多'])
+  await expect(bottom.getByRole('button')).toHaveText(['对话', '工作', /待处理/, '更多'])
   await expect(page.locator('header.topbar .top-status')).toContainText('在线')
   await expect(page.getByRole('button', { name: '设置' })).toHaveCount(0)
 
@@ -529,7 +531,7 @@ test('phone (390): compact bar, bottom nav, drawers, pinned message box, no side
   await shot(page, `chat-390`)
 
   const views = [
-    { slug: 'tasks', label: '任务', inSheet: true, title: '登录页错误提示改成中文' },
+    { slug: 'tasks', label: '工作', inSheet: false, title: '登录页错误提示改成中文' },
     { slug: 'memory', label: '记忆', inSheet: true, title: '记忆' },
     { slug: 'teammate', label: '值守', inSheet: true, title: '值守' },
     { slug: 'secrets', label: '密钥', inSheet: true, title: '密钥' },
@@ -555,10 +557,10 @@ test('phone (390): compact bar, bottom nav, drawers, pinned message box, no side
     await shot(page, `${view.slug}-390`)
   }
 
-  // 更多 sheet: same moved pages in the same order as desktop, plus 设置 and 锁定.
+  // 更多 sheet: the configuration pages in the same order as the desktop 设置 menu, plus 设置 and 锁定.
   await bottom.getByRole('button', { name: '更多' }).click()
   const sheet = page.getByRole('dialog', { name: '更多' })
-  await expect(sheet.getByRole('button')).toHaveText(['×', /^任务/, /^记忆/, /^值守/, /^网站授权/, /^密钥/, '设置', '锁定'])
+  await expect(sheet.getByRole('button')).toHaveText(['×', /^记忆/, /^值守/, /^网站授权/, /^密钥/, '设置', '锁定'])
   await expect(page.getByRole('button', { name: '设置' })).toHaveCount(1)
   await shot(page, `more-390`, false)
   await page.keyboard.press('Escape')

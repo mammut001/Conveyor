@@ -1250,8 +1250,12 @@ def _emit_decider_notice(port: Any, msg: Any, text: str) -> None:
         port._persist_turn(msg, text, kind="notice")
 
 
-def _should_emit_decider_notice(settings: Any, session_id: str) -> bool:
-    """True at most once per 6 hours per chat session."""
+def _should_emit_decider_notice(settings: Any, session_id: str, kind: str = "") -> bool:
+    """True at most once per 6 hours across all chats, unless the reason changed.
+
+    The outage is the same in every conversation, so a new chat (or another
+    assistant) does not repeat it; the console's top status keeps showing it.
+    """
     if not session_id:
         return False
     conn = _connect(settings)
@@ -1264,10 +1268,12 @@ def _should_emit_decider_notice(settings: Any, session_id: str) -> bool:
                )"""
         )
         row = conn.execute(
-            "SELECT last_notice_at FROM chat_decider_notices WHERE session_id = ?",
-            (session_id,),
+            """SELECT last_kind, last_notice_at FROM chat_decider_notices
+               ORDER BY last_notice_at DESC LIMIT 1"""
         ).fetchone()
         if row is None:
+            return True
+        if kind and str(row["last_kind"] or "") and str(row["last_kind"]) != kind:
             return True
         return (time.time() - float(row["last_notice_at"] or 0.0)) >= DECIDER_NOTICE_INTERVAL_SECONDS
     except Exception:
@@ -1300,11 +1306,11 @@ def _mark_decider_notice(settings: Any, session_id: str, kind: str) -> None:
 def _compute_decider_notice(settings: Any, session_id: str) -> str:
     """Return (and record) the one-off 理解指令-down notice, or "" when none is due.
 
-    The cheap gate runs first: most messages arrive while a notice is still
-    fresh. Shared by the web and phone surfaces so both announce the outage
-    exactly once per six hours without blocking the fallback answer.
+    Health is read first so a changed reason can be announced at once. Shared
+    by the web and phone surfaces, so the outage is announced once per six
+    hours across every chat without blocking the fallback answer.
     """
-    if not _should_emit_decider_notice(settings, session_id):
+    if not session_id:
         return ""
     try:
         health = intent_decider.get_decider_health(settings)
@@ -1312,6 +1318,8 @@ def _compute_decider_notice(settings: Any, session_id: str) -> str:
         logger.debug("intent decider health unavailable", exc_info=True)
         return ""
     if not health.get("unhealthy"):
+        return ""
+    if not _should_emit_decider_notice(settings, session_id, str(health.get("last_error_kind") or "")):
         return ""
     text = intent_decider.decider_fallback_notice(health)
     if not text:

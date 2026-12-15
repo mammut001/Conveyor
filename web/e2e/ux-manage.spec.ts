@@ -150,7 +150,10 @@ async function noSidewaysScroll(page: Page) {
 async function openSettings(page: Page) {
   await expect(page.locator('main.app-shell')).toBeVisible()
   const more = page.getByRole('navigation', { name: '底部导航' }).getByRole('button', { name: '更多' })
-  if (!(await more.isVisible())) return page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+  if (!(await more.isVisible())) {
+    await page.locator('header.topbar').getByRole('button', { name: '设置' }).click()
+    return page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
+  }
   await more.click()
   await page.getByRole('dialog', { name: '更多' }).getByRole('button', { name: '设置' }).click()
 }

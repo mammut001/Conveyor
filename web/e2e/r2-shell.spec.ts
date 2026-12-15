@@ -233,6 +233,7 @@ test('F4: settings dialog with unsaved edits shows inline confirm on Esc, Esc re
 
   // Open settings
   await page.locator('.settings-button').click()
+  await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
   const sheet = page.locator('.settings-sheet.provider-settings')
   await expect(sheet).toBeVisible()
 

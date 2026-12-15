@@ -115,7 +115,8 @@ test('desktop: 项目 shows how many goals wait, updates on the next poll and pr
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  const projectButton = nav.getByRole('button', { name: /^项目/ })
+  // 工作 in the top bar carries the count; the 项目 tab under the title carries it too.
+  const projectButton = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
   await expect(projectButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
   await expect(projectButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toHaveText('2')
   await expect(page).toHaveTitle('(2) 任务 · Conveyor 控制台')
@@ -144,7 +145,7 @@ test('no badge and no title prefix when nothing waits; the badge disappears when
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  const projectButton = nav.getByRole('button', { name: '项目', exact: true })
+  const projectButton = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
   await expect(projectButton).toBeVisible()
   await expect.poll(() => fixture.goalRequests).toBeGreaterThan(0)
   await expect(projectButton.locator('.shell-nav-badge')).toHaveCount(0)
@@ -169,8 +170,8 @@ test('supervisor feature off: no 项目 nav and no goals poll', async ({ page })
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  await expect(nav.getByRole('button', { name: '更多 · 任务' })).toBeVisible()
-  await expect(nav.getByRole('button', { name: /^项目/ })).toHaveCount(0)
+  await expect(nav.getByRole('button', { name: '工作', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^项目/ })).toHaveCount(0)
   await page.clock.fastForward(31_000)
   expect(fixture.goalRequests).toBe(0)
   await expect(page).toHaveTitle('任务 · Conveyor 控制台')
@@ -196,15 +197,15 @@ test('a hidden tab stops the poll; showing it again reads at once', async ({ pag
   await expect(page).toHaveTitle('(4) 任务 · Conveyor 控制台')
 })
 
-test('phone: the bottom 项目 tab carries the badge without horizontal overflow', async ({ page }) => {
+test('phone: the bottom 工作 tab carries the badge without horizontal overflow', async ({ page }) => {
   await page.setViewportSize(PHONE)
   await page.clock.install()
   await installBadgeFixture(page, { goals: waitingGoals(12) })
   await page.goto('/#tasks')
 
   const bottomNav = page.getByRole('navigation', { name: '底部导航' })
-  const projectTab = bottomNav.getByRole('button', { name: /^项目/ })
-  const badge = projectTab.getByRole('img', { name: '有 12 个目标在等你回复' })
+  const workTab = bottomNav.getByRole('button', { name: /^工作/ })
+  const badge = workTab.getByRole('img', { name: '有 12 个目标在等你回复' })
   await expect(badge).toBeVisible()
   await expect(badge).toHaveText('12')
   await expect(page).toHaveTitle('(12) 任务 · Conveyor 控制台')
@@ -216,8 +217,10 @@ test('phone: the bottom 项目 tab carries the badge without horizontal overflow
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(PHONE.width)
 
+  const projectTab = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
   await projectTab.click()
   await expect(projectTab).toHaveAttribute('aria-current', 'page')
+  await expect(workTab).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveTitle('(12) 项目 · Conveyor 控制台')
   const overflowOnProject = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflowOnProject).toBeLessThanOrEqual(0)
