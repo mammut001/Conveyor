@@ -430,8 +430,11 @@ export default function App() {
   const shortcutViewsRef = useRef<ShellView[]>([])
   shortcutViewsRef.current = navItems.slice(0, 9).map(item => item.view)
   // Going back to 工作 or 待处理 returns to the page last used there.
+  // The startup fallback view (no hash) is not a page the owner chose, so it is not remembered.
   const lastAreaViewRef = useRef<Partial<Record<ShellArea, ShellView>>>({})
-  lastAreaViewRef.current[VIEW_AREA[view]] = view
+  const startupFallbackRef = useRef<ShellView | null>(explicitRouteRef.current ? null : view)
+  if (startupFallbackRef.current !== null && view !== startupFallbackRef.current) startupFallbackRef.current = null
+  if (startupFallbackRef.current === null) lastAreaViewRef.current[VIEW_AREA[view]] = view
   const areaNav = useMemo(() => (['chat', 'work', 'pending'] as const).flatMap(area => {
     const items = navItems.filter(item => item.area === area)
     if (!items.length) return []
@@ -644,6 +647,15 @@ export default function App() {
   // 理解指令 health for the top status: a rejected key is shown once there (amber, with a fix
   // button) instead of as a line under every chat reply.
   const [deciderIssue, setDeciderIssue] = useState('')
+  // Pages that link to 模型设置 (e.g. the built-in Pi card) ask for it with this event,
+  // because the top-bar 设置 button now opens a menu rather than the dialog.
+  const openSettingsRef = useRef(openSettings)
+  openSettingsRef.current = openSettings
+  useEffect(() => {
+    const onOpen = () => { void openSettingsRef.current() }
+    window.addEventListener('conveyor:open-model-settings', onOpen)
+    return () => window.removeEventListener('conveyor:open-model-settings', onOpen)
+  }, [])
   useEffect(() => {
     if (!authenticated || settingsOpen) return
     let active = true
@@ -1881,7 +1893,7 @@ export default function App() {
           </>}
       </aside>
 
-      <section className="stream-panel panel" id="main-content">
+      <section className={`stream-panel panel ${areaTabs.length > 1 ? 'has-subnav' : ''}`} id="main-content">
         <div className={`stream-header ${!mobileUiOn ? 'stream-header-standard' : ''} ${view === 'chat' ? 'stream-header-chat' : ''}`}>
           {narrowViewport && <button type="button" className="shell-header-button shell-agent-switch" onClick={openAgentDrawer}
             aria-haspopup="dialog" aria-expanded={sessionsDrawerOpen} aria-controls="shell-side-panel"

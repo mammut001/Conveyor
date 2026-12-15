@@ -1077,15 +1077,7 @@ export function WorkersPanel({ token }: { token: string }) {
 
   /** The built-in Pi has no login of its own: it uses the provider saved in 模型设置. */
   function openModelSettings() {
-    const desktop = document.querySelector<HTMLElement>('.settings-button')
-    if (desktop && desktop.offsetParent !== null) { desktop.click(); return }
-    const more = Array.from(document.querySelectorAll<HTMLElement>('button.mobile-nav-item'))
-      .find(button => button.getAttribute('aria-haspopup') === 'dialog')
-    more?.click()
-    window.setTimeout(() => {
-      Array.from(document.querySelectorAll<HTMLElement>('.mobile-sheet-item'))
-        .find(item => (item.textContent || '').includes('设置'))?.click()
-    }, 80)
+    window.dispatchEvent(new Event('conveyor:open-model-settings'))
   }
 
   function renderPiProviderBox(worker: Worker) {

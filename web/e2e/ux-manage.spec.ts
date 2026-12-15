@@ -202,7 +202,8 @@ for (const size of WIDTHS) {
       await expect(researcher.locator('time')).toHaveText('2 天前')
       await expect(list.locator('.agent-item').filter({ hasText: 'Coder' }).locator('.agent-item-preview')).toHaveText('还没有对话')
 
-      await expect(page.locator('.queue-summary')).toHaveText(/运行中\s*1\s*·\s*排队\s*2/)
+      // The sidebar no longer repeats the queue; the top status carries it.
+      await expect(page.locator('.queue-summary')).toHaveCount(0)
       await expect(page.getByText('ACTIVE QUEUE')).toHaveCount(0)
       await expect(page.getByText('YOUR TEAM')).toHaveCount(0)
 
@@ -410,7 +411,7 @@ for (const size of WIDTHS) {
       await expect(rows.first().locator('time')).toHaveText('40 分钟前')
       await expect(rows.last()).toContainText('未命名会话')
       await expect(page.getByRole('button', { name: '归档会话' })).toHaveCount(2)
-      if (size.width > 820) await expect(page.locator('.queue-summary')).toHaveText('队列空闲')
+      await expect(page.locator('.queue-summary')).toHaveCount(0)
       await noSidewaysScroll(page)
       await shot(page, 'sessions', size.width)
     })

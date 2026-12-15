@@ -1158,6 +1158,11 @@
 }
 
 /* Pages inside 工作 / 待处理 / 设置: one row of tabs under the page title. */
+/* The area tab row is its own grid row, between the page header and the page. */
+.stream-panel.has-subnav,
+.primary-interface .app-shell.mobile-ui .stream-panel.has-subnav {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
 .shell-subnav {
   display: flex;
   flex-wrap: wrap;
