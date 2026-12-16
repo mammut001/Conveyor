@@ -747,26 +747,159 @@ def _delegation_card_fields(meta: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _synthetic_change_cards(session: dict[str, Any] | None, existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A finished code change shows up even when nothing wrote a transcript card for it."""
+def _when(value: Any) -> float | None:
+    """Seconds since the epoch for a transcript, job or mailbox time, or None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    from datetime import datetime, timezone
+
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _iso(seconds: float | None) -> str:
+    if seconds is None:
+        return ""
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
+
+
+def _insert_by_time(out: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put each card before the first transcript row that is newer than it.
+
+    Transcript rows keep their own order; a card with no readable time goes last.
+    """
+    if not cards:
+        return out
+    ordered = sorted(cards, key=lambda card: (_when(card.get("created_at")) is None,
+                                              _when(card.get("created_at")) or 0.0))
+    merged: list[dict[str, Any]] = []
+    pending = list(ordered)
+    for item in out:
+        at = _when(item.get("created_at"))
+        while pending and at is not None:
+            card_at = _when(pending[0].get("created_at"))
+            if card_at is None or card_at > at:
+                break
+            merged.append(pending.pop(0))
+        merged.append(item)
+    merged.extend(pending)
+    return merged
+
+
+def _job_decisions(settings: Any, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Newest Apply/Discard approval per job, read-only. Missing data means no decision."""
+    root = getattr(settings, "codex_memory_root", None) if settings is not None else None
+    ids = [job_id for job_id in job_ids if job_id][:500]
+    if not root or not ids:
+        return {}
+    import sqlite3
+    from pathlib import Path
+
+    path = Path(root) / "state" / "job_queue.sqlite3"
+    if not path.exists():
+        return {}
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        connection.row_factory = sqlite3.Row
+        try:
+            if not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_approvals'"
+            ).fetchone():
+                return {}
+            marks = ",".join("?" * len(ids))
+            rows = connection.execute(
+                f"SELECT job_id, action, status, created_at, expires_at, result FROM web_approvals "
+                f"WHERE job_id IN ({marks}) ORDER BY created_at ASC, id ASC",
+                ids,
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return {}
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        latest[str(row["job_id"])] = dict(row)
+    return latest
+
+
+_DECISION_OUTCOME = {
+    ("pending", "apply"): "等你确认：在待处理里批准后才会写进项目。",
+    ("pending", "discard"): "等你确认：在待处理里批准后才会丢掉这些改动。",
+    ("applied", "apply"): "已经应用到项目里。",
+    ("discarded", "discard"): "这些改动已经丢掉了。",
+    ("rejected", "apply"): "你拒绝了这次应用，改动还在。",
+    ("rejected", "discard"): "你拒绝了这次丢弃，改动还在。",
+}
+
+
+def _decision(row: dict[str, Any] | None) -> tuple[str, str, str]:
+    """(decision, outcome sentence, technical detail) for one approval row."""
+    if not row:
+        return "", "", ""
+    action = str(row.get("action") or "")
+    status = str(row.get("status") or "")
+    if status == "pending":
+        try:
+            live = float(row.get("expires_at") or 0) >= time.time()
+        except (TypeError, ValueError):
+            live = False
+        decision = "pending" if live else ""
+    elif status == "accepted":
+        decision = "applied" if action == "apply" else "discarded" if action == "discard" else ""
+    elif status == "rejected":
+        decision = "rejected"
+    else:
+        decision = ""
+    outcome = _DECISION_OUTCOME.get((decision, action), "")
+    detail = ""
+    if decision in ("applied", "discarded"):
+        detail = truncate(redact_text(str(row.get("result") or "")), 1_000)
+    return decision, outcome, detail
+
+
+def _synthetic_change_cards(
+    session: dict[str, Any] | None,
+    existing: list[dict[str, Any]],
+    settings: Any = None,
+) -> list[dict[str, Any]]:
+    """A code change shows up as a card even when nothing wrote a transcript card for it.
+
+    A job counts while its worktree still has changes, or once an Apply/Discard
+    was asked for, so an applied change keeps its card with the result on it.
+    """
     known = {
         str((item.get("change_card") or {}).get("job_id") or "")
         for item in existing
         if item.get("kind") == "change_card"
     }
+    jobs = [job for job in (session or {}).get("jobs") or [] if isinstance(job, dict)]
+    decisions = _job_decisions(settings, [str(job.get("id") or "") for job in jobs])
     cards: list[dict[str, Any]] = []
-    for job in (session or {}).get("jobs") or []:
-        if not isinstance(job, dict):
-            continue
+    for job in jobs:
         job_id = str(job.get("id") or "")
-        files = job.get("changed_files") or []
-        if not job_id or job_id in known or not isinstance(files, list) or not files:
+        files = job.get("changed_files") if isinstance(job.get("changed_files"), list) else []
+        decision, outcome, detail = _decision(decisions.get(job_id))
+        if not job_id or job_id in known or (not files and decision not in ("pending", "applied", "discarded")):
             continue
         meta = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
         cards.append({
             "role": "assistant",
             "text": "",
-            "created_at": job.get("updated_at") or job.get("finished_at") or job.get("created_at") or "",
+            "created_at": job.get("finished_at") or job.get("updated_at") or job.get("created_at") or "",
             "kind": "change_card",
             "change_card": {
                 "job_id": job_id,
@@ -774,7 +907,63 @@ def _synthetic_change_cards(session: dict[str, Any] | None, existing: list[dict[
                 "additions": _card_int(meta.get("additions")),
                 "deletions": _card_int(meta.get("deletions")),
                 "state": _card_text(job.get("state"), 40),
-                "outcome": "",
+                "decision": decision,
+                "outcome": outcome,
+                "detail": detail,
+            },
+        })
+    return cards
+
+
+_OPEN_DELEGATION = ("queued", "leased", "failed")
+
+
+def _delegation_cards(settings: Any, session_id: str) -> list[dict[str, Any]]:
+    """Delegated tasks for the Agent whose main conversation this is. Read-only.
+
+    Same rows the old 委派记录 view listed, now in the thread. The result text
+    is another Agent's output: data to show, never an instruction.
+    """
+    if settings is None or not session_id:
+        return []
+    try:
+        from conveyor.agents import agents
+        from conveyor.web import web_agent_screens as screens
+
+        if not agents.enabled(settings) or not screens.features(settings).get("tasks"):
+            return []
+        listed = agents.AgentStore(settings).list()
+        owner = next((agent for agent in listed if agent.get("session_id") == session_id), None)
+        if owner is None:
+            return []
+        tasks = screens.list_items(settings, owner["id"], "tasks")
+        results = screens.task_results(settings, owner["id"], [str(task.get("id") or "") for task in tasks])
+    except Exception:
+        logger.debug("Delegation cards unavailable for %s", session_id, exc_info=True)
+        return []
+    names = {str(agent.get("id")): str(agent.get("name") or "") for agent in listed}
+    cards: list[dict[str, Any]] = []
+    for task in tasks:
+        task_id = str(task.get("id") or "")
+        if not task_id:
+            continue
+        status = _card_text(task.get("status"), 40)
+        result = str(results.get(task_id) or "").strip()
+        cards.append({
+            "role": "assistant",
+            "text": "",
+            "created_at": _iso(_when(task.get("created_at"))),
+            "kind": "delegation_card",
+            "delegation_card": {
+                "id": task_id,
+                "agent_id": str(owner["id"]),
+                "from_agent": _card_text(task.get("from_agent"), 80),
+                "to_agent": _card_text(task.get("to_agent"), 80),
+                "from_name": _card_text(names.get(str(task.get("from_agent") or "")), 80),
+                "to_name": _card_text(names.get(str(task.get("to_agent") or "")), 80),
+                "status": status,
+                "result": result[:4000],
+                "cancellable": status in _OPEN_DELEGATION,
             },
         })
     return cards
@@ -784,6 +973,7 @@ def build_history(
     session: dict[str, Any] | None,
     *,
     settings: Any = None,
+    session_id: str = "",
 ) -> list[dict[str, Any]]:
     """Transcript messages for the chat view, with approval prompts resolved.
 
@@ -847,8 +1037,9 @@ def build_history(
             # Legacy prompt without metadata: no longer decidable, outcome unknown.
             item["approval"] = {"id": "", "tool_name": "", "arg": "", "status": "closed"}
         out.append(item)
-    out.extend(_synthetic_change_cards(session, out))
-    return out
+    cards = _synthetic_change_cards(session, out, settings)
+    cards.extend(_delegation_cards(settings, str((session or {}).get("id") or session_id or "")))
+    return _insert_by_time(out, cards)
 
 
 def _goal_web_driver(msg: InboundMessage, settings: Any, runner: Any) -> Any:

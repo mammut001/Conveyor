@@ -79,8 +79,14 @@ test('delegation result is literal text and a stopped handoff is labelled', asyn
       session_id: beta.session_id,
       messages: [
         { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
+          id: 'b'.repeat(32), agent_id: beta.id, cancellable: false,
           from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta',
-          status: 'leased', result: attack,
+          status: 'done', result: attack,
+        } },
+        { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
+          id: 'a'.repeat(32), agent_id: beta.id, cancellable: true,
+          from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta',
+          status: 'leased', result: '',
         } },
         { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
           from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta', status: 'dead', result: '',
@@ -92,13 +98,20 @@ test('delegation result is literal text and a stopped handoff is labelled', asyn
   await page.locator('.agent-list button.agent-item').filter({ hasText: 'Beta' }).click()
   const card = page.getByRole('region', { name: '委派' }).first()
   await expect(card).toContainText('Main 交给 Beta')
-  await expect(card).toContainText('进行中')
+  await expect(card).toContainText('完成')
+  await expect(card.getByRole('button', { name: '停止委派' })).toHaveCount(0)
   await card.getByText('查看结果').click()
   const body = card.locator('pre')
   await expect(body).toHaveText(attack)
   await expect(body.locator('img, script')).toHaveCount(0)
   expect(await page.locator('body').getAttribute('data-agent-xss')).toBeNull()
-  await expect(page.getByRole('region', { name: '委派' }).nth(1)).toContainText('已停止')
+  const running = page.getByRole('region', { name: '委派' }).nth(1)
+  await expect(running).toContainText('进行中')
+  await running.getByRole('button', { name: '停止委派' }).click()
+  await expect(running).toContainText('已停止')
+  await expect(running.getByRole('button', { name: '停止委派' })).toHaveCount(0)
+  expect(cancelCount).toBe(1)
+  await expect(page.getByRole('region', { name: '委派' }).nth(2)).toContainText('已停止')
   await expect(page.getByRole('button', { name: '助手消息' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '委派记录' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '取消任务' })).toHaveCount(0)
