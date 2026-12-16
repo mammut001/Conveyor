@@ -258,6 +258,19 @@ function approvalLabel(status: string): string {
     : '已处理';
 }
 
+/** What a history refresh can change on a card without adding a row. */
+function cardSignature(rows: HistoryMessage[]): string {
+  return rows.map(row => row.change_card
+    ? `c:${row.change_card.job_id}:${row.change_card.decision || ''}:${row.change_card.outcome || ''}:${row.change_card.files}`
+    : row.delegation_card ? `d:${row.delegation_card.id || ''}:${row.delegation_card.status}:${row.delegation_card.result ? 1 : 0}` : '').join('|');
+}
+
+function cardSignatureOf(rows: ChatMessage[]): string {
+  return rows.map(row => row.changeCard
+    ? `c:${row.changeCard.job_id}:${row.changeCard.decision || ''}:${row.changeCard.outcome || ''}:${row.changeCard.files}`
+    : row.delegationCard ? `d:${row.delegationCard.id || ''}:${row.delegationCard.status}:${row.delegationCard.result ? 1 : 0}` : '').join('|');
+}
+
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -403,8 +416,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       const plainAssistant = m.role === 'assistant' && !m.approval && !m.action_card && m.kind !== 'notice';
       // The run's own state decides: the backend stores a failed run as kind `error`.
       const failed = plainAssistant && (m.kind === 'error' || looksLikeFailureText(m.text));
+      // Cards are placed by time among the transcript rows, so key them by what they show,
+      // not by position: a new card above must not remount (and reset) the ones below.
+      const cardKey = m.change_card?.job_id ? `card-change-${m.change_card.job_id}`
+        : m.delegation_card?.id ? `card-delegation-${m.delegation_card.id}` : '';
       const base: ChatMessage = {
-        id: `hist-${idx}-${m.created_at || Date.now()}`,
+        id: cardKey || `hist-${idx}-${m.created_at || Date.now()}`,
         role: m.role,
         text: m.text,
         failure: failed ? { text: m.text } : undefined,
@@ -603,7 +620,14 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         const data = await res.json();
         if (!alive || !Array.isArray(data.messages) || versionAtStart !== historyVersionRef.current) return;
         const incoming = data.messages as HistoryMessage[];
-        setMessages(prev => (incoming.length > prev.length ? mapHistoryMessages(incoming) : prev));
+        setMessages(prev => {
+          if (incoming.length > prev.length) return mapHistoryMessages(incoming);
+          // Same rows, but a card moved on (approved in 待处理, a delegation finished): refresh it.
+          if (incoming.length === prev.length && cardSignature(incoming) !== cardSignatureOf(prev)) {
+            return mapHistoryMessages(incoming);
+          }
+          return prev;
+        });
       } catch {
         // background refresh never surfaces transient errors
       }
@@ -1391,7 +1415,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
                       onContinue={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
                     />
                   )}
-                  {message.delegationCard && <DelegationCardView card={message.delegationCard} />}
+                  {message.delegationCard && <DelegationCardView card={message.delegationCard} token={token} />}
                 </div>
               </article>
             );

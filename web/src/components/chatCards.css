@@ -100,3 +100,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chat-stream-card-outcome p {
+  margin: 0;
+}
