@@ -6,7 +6,6 @@ import http.client
 import json
 import os
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -739,22 +738,14 @@ class TestApprovalRelayFakeBotScript(unittest.TestCase):
         # SQLite can still be writing its journal next to the db while the
         # directory is removed (seen on the greencloud runner): don't fail the
         # test on that cleanup race.
-        # ignore_cleanup_errors arrived in 3.10. On 3.9, swallow the same
-        # journal-unlink race in tearDown.
-        if sys.version_info >= (3, 10):
-            self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        else:
-            self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmpdir = Path(self.tmp.name)
         (self.tmpdir / "memory").mkdir(parents=True, exist_ok=True)
         self.db_path = str(self.tmpdir / "fake_bot_relay.db")
 
     def tearDown(self):
         clear_all_pending()
-        try:
-            self.tmp.cleanup()
-        except OSError:
-            pass
+        self.tmp.cleanup()
 
     def test_fake_bot_script_functions(self):
         import scripts.approval_relay_fake_bot as fake_bot
