@@ -16,19 +16,14 @@ class CliEnvDiscoveryTest(unittest.TestCase):
             inner = root / ".venv" / "lib"
             inner.mkdir(parents=True)
             self.assertIsNone(_find_env_file(inner))
-            # macOS TemporaryDirectory is under /var, which is a symlink to
-            # /private/var. The walker resolves that symlink.
-            self.assertEqual(_find_env_file(root).resolve(), (root / ".env").resolve())
+            self.assertEqual(_find_env_file(root), root / ".env")
 
     def test_finds_env_in_a_parent(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             (root / ".env").write_text("X=1\n")
             (root / "a" / "b").mkdir(parents=True)
-            self.assertEqual(
-                _find_env_file(root / "a" / "b").resolve(),
-                (root / ".env").resolve(),
-            )
+            self.assertEqual(_find_env_file(root / "a" / "b"), root / ".env")
 
 
 if __name__ == "__main__":
