@@ -884,20 +884,20 @@ class TestSkillsUiReachable(unittest.TestCase):
         app = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
         shell_nav = (root / "web" / "src" / "ux" / "shellNav.tsx").read_text(encoding="utf-8")
         # One ordered navigation list (VIEW_ORDER). The top bar holds three areas: 对话,
-        # 工作 (项目 · 任务 · 工作流) and 待处理 (收件箱 · 审批); configuration pages (including
+        # 工作 (项目 · 任务 · 工作流) and 待处理 (one list); configuration pages (including
         # skills, behind its feature flag) live in 设置. Desktop and phone render from the same list.
         nav = app[app.index("const navItems = useMemo"):]
         nav = nav[: nav.index("return VIEW_ORDER")]
         order = shell_nav[shell_nav.index("export const VIEW_ORDER"):]
         order = order[order.index("= [") : order.index("\n]")]
         self.assertLess(order.index("'chat'"), order.index("'code'"))
-        self.assertLess(order.index("'code'"), order.index("'inbox'"))
-        for area_view, area in (("chat", "chat"), ("code", "work"), ("tasks", "work"), ("inbox", "pending")):
+        self.assertLess(order.index("'code'"), order.index("'pending'"))
+        for area_view, area in (("chat", "chat"), ("code", "work"), ("tasks", "work"), ("pending", "pending")):
             self.assertRegex(shell_nav, rf"\b{area_view}: '{area}'")
         for view_name, label in (
             ("chat", "对话"),
             ("code", "项目"),
-            ("inbox", "收件箱"),
+            ("pending", "待处理"),
             ("tasks", "任务"),
             ("memory", "记忆"),
             ("teammate", "值守"),

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { isStale } from '../approvalFreshness';
+import { approvalAsIsBody, postApprovalInbox, postError } from '../pending/actions';
 import { OutboundDraftCard } from './OutboundDraftCard';
 import { BAD_SHAPE_MESSAGE, formatDateTime, friendlyError, useLoadingTimeout } from '../ux/knowledgeKit';
 
@@ -203,29 +204,16 @@ export function ApprovalInboxPanel({
   }, [fetchItems]);
 
   const handleApproveAsIs = async (item: ApprovalInboxItem) => {
-    if (item.tool_name === 'browser.g3_dispatch' &&
-        (!item.g3_preview || !item.g3_hash || !item.g3_screenshot)) {
-      setInlineErrors(prev => ({ ...prev, [item.id]: '预览不可用，请拒绝后重新准备' }));
+    const built = approvalAsIsBody(item);
+    if ('error' in built) {
+      setInlineErrors(prev => ({ ...prev, [item.id]: built.error }));
       return;
     }
     setBusyMap((prev) => ({ ...prev, [item.id]: true }));
     setInlineErrors((prev) => ({ ...prev, [item.id]: '' }));
     try {
-      const bodyPayload = item.tool_name === 'browser.g3_dispatch'
-        ? { expected_arg: item.kind === 'tool' ? item.arg : undefined, expected_hash: item.g3_hash }
-        : item.kind === 'tool' ? { expected_arg: item.arg } : {};
-      const res = await fetch(`/api/approval-inbox/${encodeURIComponent(item.id)}/approve`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      const posted = await postApprovalInbox(token, item.id, 'approve', built.body);
+      if (!posted.ok) throw postError(posted, '批准没有成功，请重试');
       fetchGen.current++;
       dropItem(item.id);
       onApprovalDecided?.();
@@ -267,21 +255,11 @@ export function ApprovalInboxPanel({
     setBusyMap((prev) => ({ ...prev, [item.id]: true }));
     setInlineErrors((prev) => ({ ...prev, [item.id]: '' }));
     try {
-      const res = await fetch(`/api/approval-inbox/${encodeURIComponent(item.id)}/approve`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          draft: editDraft,
-          expected_arg: editInitialArg,
-        }),
+      const posted = await postApprovalInbox(token, item.id, 'approve', {
+        draft: editDraft,
+        expected_arg: editInitialArg,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      if (!posted.ok) throw postError(posted, '批准没有成功，请重试');
       fetchGen.current++;
       dropItem(item.id);
       cancelEdit();
@@ -301,18 +279,8 @@ export function ApprovalInboxPanel({
     setBusyMap((prev) => ({ ...prev, [item.id]: true }));
     setInlineErrors((prev) => ({ ...prev, [item.id]: '' }));
     try {
-      const res = await fetch(`/api/approval-inbox/${encodeURIComponent(item.id)}/reject`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: '{}',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
+      const posted = await postApprovalInbox(token, item.id, 'reject', {});
+      if (!posted.ok) throw postError(posted, '拒绝没有成功，请重试');
       fetchGen.current++;
       dropItem(item.id);
       setConfirmRejectId(null);

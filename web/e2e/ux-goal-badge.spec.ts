@@ -1,9 +1,9 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 
-// NOTE: 项目 nav badge for goals (目标) waiting for the owner's reply. Every API is mocked;
-// these tests check the frontend wiring only: the 15 s poll of GET /api/supervisor/goals,
-// the badge + aria-label on the desktop and phone nav, the 「(N) 」 title prefix, no badge
-// at 0, no poll with the supervisor feature off or a hidden tab, and no phone overflow.
+// NOTE: goals waiting for the owner's reply count on the single 待处理 badge (not on 项目).
+// Every API is mocked. These tests check the 15 s poll of GET /api/supervisor/goals,
+// the badge + aria-label on the desktop and phone 待处理 tab, the 「(N) 」 title prefix,
+// no badge at 0, no poll with the supervisor feature off or a hidden tab, and no phone overflow.
 
 const TOKEN = 'ux-goal-badge-mock-fixture-token-0001'
 const DESKTOP = { width: 1440, height: 900 }
@@ -108,26 +108,28 @@ async function setTabVisibility(page: Page, visibility: 'visible' | 'hidden') {
   }, visibility)
 }
 
-test('desktop: 项目 shows how many goals wait, updates on the next poll and prefixes the title', async ({ page }) => {
+test('desktop: 待处理 shows how many goals wait, updates on the next poll and prefixes the title', async ({ page }) => {
   await page.setViewportSize(DESKTOP)
   await page.clock.install()
   const fixture = await installBadgeFixture(page, { goals: waitingGoals(2) })
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  // 工作 in the top bar carries the count; the 项目 tab under the title carries it too.
+  // The only count is on 待处理. 项目 stays a plain tab.
+  const pendingButton = nav.getByRole('button', { name: /^待处理/ })
   const projectButton = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
-  await expect(projectButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
-  await expect(projectButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toHaveText('2')
+  await expect(projectButton.locator('.shell-nav-badge')).toHaveCount(0)
+  await expect(pendingButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
+  await expect(pendingButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toHaveText('2')
   await expect(page).toHaveTitle('(2) 任务 · Conveyor 控制台')
 
   // A third goal starts waiting: nothing changes before the next 15 s poll, then the badge and title follow.
   fixture.goals = waitingGoals(3)
   const before = fixture.goalRequests
   await page.clock.fastForward(5_000)
-  await expect(projectButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
+  await expect(pendingButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
   await page.clock.fastForward(10_500)
-  await expect(projectButton.getByRole('img', { name: '有 3 个目标在等你回复' })).toBeVisible()
+  await expect(pendingButton.getByRole('img', { name: '有 3 个目标在等你回复' })).toBeVisible()
   await expect(page).toHaveTitle('(3) 任务 · Conveyor 控制台')
   expect(fixture.goalRequests).toBeGreaterThan(before)
 
@@ -197,15 +199,17 @@ test('a hidden tab stops the poll; showing it again reads at once', async ({ pag
   await expect(page).toHaveTitle('(4) 任务 · Conveyor 控制台')
 })
 
-test('phone: the bottom 工作 tab carries the badge without horizontal overflow', async ({ page }) => {
+test('phone: the bottom 待处理 tab carries the badge without horizontal overflow', async ({ page }) => {
   await page.setViewportSize(PHONE)
   await page.clock.install()
   await installBadgeFixture(page, { goals: waitingGoals(12) })
   await page.goto('/#tasks')
 
   const bottomNav = page.getByRole('navigation', { name: '底部导航' })
+  const pendingTab = bottomNav.getByRole('button', { name: /^待处理/ })
   const workTab = bottomNav.getByRole('button', { name: /^工作/ })
-  const badge = workTab.getByRole('img', { name: '有 12 个目标在等你回复' })
+  await expect(workTab.getByRole('img')).toHaveCount(0)
+  const badge = pendingTab.getByRole('img', { name: '有 12 个目标在等你回复' })
   await expect(badge).toBeVisible()
   await expect(badge).toHaveText('12')
   await expect(page).toHaveTitle('(12) 任务 · Conveyor 控制台')

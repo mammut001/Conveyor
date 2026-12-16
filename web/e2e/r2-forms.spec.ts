@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { openPendingRoutines } from './helpers';
 
 const SHOTS = 'test-results/r2-forms';
 const NOW = Date.now();
@@ -70,6 +71,7 @@ test.describe('Round 2 forms fixes', () => {
   test('F1: routine form validates cron fields inline and maps server error to concise Chinese', async ({ page }) => {
     await install(page);
     await goto(page, 'inbox');
+    await openPendingRoutines(page);
 
     await page.getByRole('button', { name: '新建定时任务' }).click();
     const form = page.getByRole('form', { name: '新建定时任务' });
@@ -145,6 +147,7 @@ test.describe('Round 2 forms fixes', () => {
   test('F2: routine form button is enabled by default; empty submit shows inline errors and focuses', async ({ page }) => {
     await install(page);
     await goto(page, 'inbox');
+    await openPendingRoutines(page);
 
     await page.getByRole('button', { name: '新建定时任务' }).click();
     const form = page.getByRole('form', { name: '新建定时任务' });

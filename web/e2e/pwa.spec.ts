@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { exercisePendingList } from './pendingList'
 
 async function openConsole(page: Page, pwa: boolean, mobileUI = false) {
   const observed: string[] = []
@@ -22,7 +23,12 @@ async function openConsole(page: Page, pwa: boolean, mobileUI = false) {
     else if (path === '/api/nodes') data = { nodes: [] }
     else if (path === '/api/agents') data = { enabled: false, agents: [] }
     else if (path === '/api/computer/status') data = { armed: false, arm_remaining_seconds: 0, screenshots: [] }
-    else if (path === '/api/approval-inbox') data = { items: [] }
+    else if (path === '/api/approval-inbox') data = { items: [
+      { id: 'approval123', source: 'chat', summary: '要删除旧日志', created_at: '2026-11-03T01:00:00Z', kind: 'job' },
+    ] }
+    else if (path === '/api/browser/approvals') data = { approvals: [], kill_switch: false }
+    else if (path === '/api/inbox') data = { items: [], unread: 0 }
+    else if (path === '/api/supervisor/goals') data = { goals: [] }
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
   })
   // A prior scenario can leave an authenticated token in this same page.
@@ -68,9 +74,28 @@ test('PWA manifest link preserves mobile mode and push opt-in follows PWA flag',
   expect((await manifest.json()).name).toBe('Conveyor')
 })
 
-test('notification deep link lands on authenticated approval inbox', async ({ page }) => {
+test('notification deep link lands on the approval row inside 待处理', async ({ page }) => {
   await openConsole(page, true)
   await page.goto('/?approval=approval123#approvals')
   await expect(page.locator('main.app-shell')).toBeVisible()
+  await expect(page).toHaveURL(/approval=approval123/)
+  await expect(page).toHaveURL(/#approvals$/)
+  await expect(page.locator('.stream-header h1')).toHaveText('待处理')
   await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /待处理/ })).toHaveAttribute('aria-current', 'page')
+  const row = page.locator('#pwa-review-approval123')
+  await expect(row).toBeVisible()
+  await expect(row).toHaveClass(/is-located/)
+  await expect(row).toContainText('要删除旧日志')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(overflow).toBeLessThanOrEqual(0)
+  const box = await row.getByRole('button', { name: '批准', exact: true }).boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.width).toBeGreaterThanOrEqual(40)
+  expect(box!.height).toBeGreaterThanOrEqual(40)
+})
+
+test('待处理: four sources, one badge, history, a Chinese failure line, and old links', async ({ page }) => {
+  test.setTimeout(60_000)
+  await exercisePendingList(page)
 })

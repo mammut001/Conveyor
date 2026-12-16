@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import { openPage } from './helpers'
+import { exercisePendingList } from './pendingList'
 
 // Visual + behaviour check for the knowledge pages: 记忆, 收件箱 (定时任务) and the agent 资料 tab.
 // Every API call is mocked with realistic Chinese data; screenshots land in test-results/ux-knowledge/.
@@ -675,4 +676,9 @@ test.describe('收件箱: timezone handling', () => {
     const form = panel.getByRole('form', { name: '新建定时任务' })
     await expect(form.getByText('每天 09:00 运行（按 Asia/Shanghai 时间）')).toBeVisible()
   })
+})
+
+test('待处理: four sources, one badge, history, a Chinese failure line, and old links', async ({ page }) => {
+  test.setTimeout(60_000)
+  await exercisePendingList(page)
 })

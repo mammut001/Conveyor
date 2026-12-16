@@ -30,6 +30,12 @@ export async function openPage(page: Page, label: string): Promise<void> {
   const area = AREAS.has(label) ? label : AREA_OF[label]
   if (area) {
     await bar.getByRole('button', { name: labelPattern(area) }).first().click()
+    // 收件箱 / 审批 are no longer tabs. 收件箱 opens the 定时任务 disclosure on the one 待处理 page.
+    if (label === '收件箱') {
+      await openPendingRoutines(page)
+      return
+    }
+    if (label === '审批') return
     if (area !== label) await clickAreaTab(page, label)
     return
   }
@@ -42,6 +48,15 @@ export async function openPage(page: Page, label: string): Promise<void> {
   const settingsBtn = page.locator('header.topbar .settings-button')
   if ((await settingsBtn.getAttribute('aria-expanded')) !== 'true') await settingsBtn.click()
   await page.locator('#shell-nav-menu').getByRole('button', { name: label, exact: true }).click()
+}
+
+/** 定时任务 lives in a collapsed block at the bottom of 待处理. */
+export async function openPendingRoutines(page: Page): Promise<void> {
+  const routines = page.locator('details.pending-routines')
+  await routines.waitFor()
+  if (!(await routines.evaluate(node => (node as HTMLDetailsElement).open))) {
+    await routines.locator('> summary').click()
+  }
 }
 
 /** Open the 模型设置 dialog: desktop 设置 menu -> 模型与理解指令, or phone 更多 -> 设置. */
