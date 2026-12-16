@@ -18,15 +18,18 @@ def ensure(conn: sqlite3.Connection) -> None:
     if "'task','result'" in row[0]:
         return
     # Rebuild to widen the existing SQLite CHECK on kind; ALTER cannot
-    # modify a CHECK. The replacement keeps the name agent_mailbox.
-    # Renaming an upgrade table whose self-FK still says agent_mailbox_upgrade
-    # fails foreign_key_check when foreign_keys is off for the transaction:
-    # SQLite will not rewrite that clause, and the pragma cannot be toggled
-    # until the transaction ends.
-    conn.execute("ALTER TABLE agent_mailbox RENAME TO agent_mailbox_legacy")
-    upgraded = agent_mailbox_db._SCHEMA.replace(
+    # modify a CHECK. Preserve all columns, indexes via rebuild and FK links.
+    sql = agent_mailbox_db._SCHEMA
+    upgraded = sql.replace(
         "'message','task_request','task_result'",
         "'message','task_request','task_result','task','result'")
+    upgraded = upgraded.replace(
+        "CREATE TABLE IF NOT EXISTS agent_mailbox (",
+        "CREATE TABLE agent_mailbox_upgrade ("
+    ).replace(
+        "REFERENCES agent_mailbox(id)",
+        "REFERENCES agent_mailbox_upgrade(id)"
+    )
     conn.execute(upgraded)
     columns = (
         "id,from_agent,to_agent,operator,kind,body,idempotency_key,status,"
@@ -34,9 +37,10 @@ def ensure(conn: sqlite3.Connection) -> None:
         "parent_message_id,depth"
     )
     conn.execute(
-        f"INSERT INTO agent_mailbox ({columns}) "
-        f"SELECT {columns} FROM agent_mailbox_legacy"
+        f"INSERT INTO agent_mailbox_upgrade ({columns}) "
+        f"SELECT {columns} FROM agent_mailbox"
     )
-    conn.execute("DROP TABLE agent_mailbox_legacy")
+    conn.execute("DROP TABLE agent_mailbox")
+    conn.execute("ALTER TABLE agent_mailbox_upgrade RENAME TO agent_mailbox")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise RuntimeError("mailbox foreign-key migration failed")
