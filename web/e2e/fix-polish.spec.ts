@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openPendingRoutines } from './helpers'
 
 // Polish fixes: root error boundary, bad response shapes, endless loading, raw error text,
 // agent dialog validation, phone tap targets, wording, skip link.
@@ -79,6 +80,8 @@ for (const [view, label, overrides] of BAD_SHAPES) {
   test(`bad response shape (${label}) shows a Chinese error, never a blank app`, async ({ page }) => {
     await install(page, overrides)
     await goto(page, view)
+    // 收件箱 is the 待处理 page. The shape error lives in the folded 定时任务 block.
+    if (view === 'inbox') await openPendingRoutines(page)
     await expect(page.getByText('数据格式不对，请稍后重试').first()).toBeVisible()
     await expect(page.getByText('加载中…')).toHaveCount(0)
     expect(pageErrors).toEqual([])

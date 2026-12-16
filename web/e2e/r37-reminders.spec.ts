@@ -111,6 +111,8 @@ async function install(
   });
 
   await page.goto('/#inbox');
+  const routines = page.locator('details.pending-routines');
+  await routines.locator('> summary').click();
   await expect(page.locator('.kn-inbox')).toBeVisible();
   return { cancelCalls, createCalls };
 }

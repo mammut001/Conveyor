@@ -205,7 +205,7 @@ test('desktop: Chinese primary nav that never moves, short header, 详情 panel 
   const views = [
     { slug: 'chat', label: '对话', area: '对话', title: 'Conveyor', subtitle: '默认助手' },
     { slug: 'tasks', label: '任务', area: '工作', title: '登录页错误提示改成中文', subtitle: '任务' },
-    { slug: 'inbox', label: '收件箱', area: '待处理', title: '收件箱', subtitle: '定时任务的结果和通知' },
+    { slug: 'pending', label: '待处理', area: '待处理', title: '待处理', subtitle: '需要你处理的事' },
     { slug: 'memory', label: '记忆', area: '设置', title: '记忆', subtitle: '助手长期记住的信息' },
     { slug: 'teammate', label: '值守', area: '设置', title: '值守', subtitle: '全天候值守，发现问题及时提醒' },
     { slug: 'browser', label: '网站授权', area: '设置', title: '网站授权', subtitle: '允许助手访问的网站' },
@@ -347,9 +347,11 @@ test('narrow desktop with every optional page on: 工作 and 待处理 show tabs
   await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理/])
   await expect(nav.getByRole('button', { name: '密钥', exact: true })).toHaveCount(0)
   await expect(page.locator('.shell-subnav').getByRole('button')).toHaveText(['任务', '工作流'])
-  await openPage(page, '审批')
+  // 待处理 is one page. The old #approvals link still opens it and keeps the hash.
+  await page.goto('/#approvals')
   await expect(page).toHaveURL(/#approvals$/)
-  await expect(page.locator('.shell-subnav').getByRole('button')).toHaveText([/^收件箱/, /^审批/])
+  await expect(heading(page)).toHaveText('待处理')
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
   const settingsBtn = page.locator('header.topbar .settings-button')
   await settingsBtn.click()
   const menu = page.getByRole('group', { name: '设置', exact: true })
@@ -402,7 +404,7 @@ test('the view lives in the URL: back/forward, reload, hand-edited hashes and ?a
   await expect(heading(page)).toHaveText('记忆')
 
   // Every view opens directly, #tasks is honoured even with agents on, and legacy paths still work.
-  for (const [slug, title] of [['chat', 'Conveyor'], ['tasks', '登录页错误提示改成中文'], ['inbox', '收件箱'], ['browser', '网站授权'], ['secrets', '密钥'], ['teammate', '值守']]) {
+  for (const [slug, title] of [['chat', 'Conveyor'], ['tasks', '登录页错误提示改成中文'], ['inbox', '待处理'], ['browser', '网站授权'], ['secrets', '密钥'], ['teammate', '值守']]) {
     await page.goto(`/#${slug}`)
     await expect(heading(page)).toHaveText(title)
     await expect(page).toHaveURL(new RegExp(`/#${slug}$`))
