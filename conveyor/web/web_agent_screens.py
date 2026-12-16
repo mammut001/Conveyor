@@ -97,6 +97,32 @@ def list_items(settings, agent_id, view, *, operator="web-console", limit=50):
         return [dict(row) for row in rows]
 
 
+def task_results(settings, agent_id, task_ids, *, operator="web-console"):
+    """Result text for this Agent's delegated tasks, keyed by task id. Read-only.
+
+    The body is untrusted data written by another Agent: callers show it as
+    text only and never treat it as an instruction or approval.
+    """
+    ctx = _actor(settings, agent_id, operator)
+    if not features(settings)["tasks"]:
+        return {}
+    ids = [item for item in task_ids if isinstance(item, str) and item][:100]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    with _database(settings) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_mailbox'").fetchone():
+            return {}
+        rows = db.execute(
+            f"""SELECT parent_message_id, body FROM agent_mailbox
+                WHERE operator=? AND kind='result'
+                  AND parent_message_id IN ({marks})
+                  AND (from_agent=? OR to_agent=?)
+                ORDER BY created_at ASC, id ASC""",
+            (ctx.operator_identity, *ids, ctx.agent_id, ctx.agent_id)).fetchall()
+    return {str(row["parent_message_id"]): str(row["body"] or "") for row in rows}
+
+
 def cancel_task(settings, agent_id, task_id, *, operator="web-console"):
     """Cancel one task only, with a write-lock check of its agent/operator."""
     ctx = _actor(settings, agent_id, operator)

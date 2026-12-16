@@ -575,7 +575,7 @@ test('phone (390): compact bar, bottom nav, drawers, pinned message box, no side
   await expect(agentsDrawer).toBeVisible()
   await expect(agentsDrawer.getByText('Finance', { exact: true })).toBeVisible()
   // One header row: the title once, 新建 and the close button beside it.
-  await expect(agentsDrawer.getByText('助手', { exact: true })).toHaveCount(1)
+  await expect(agentsDrawer.getByText('对话', { exact: true })).toHaveCount(1)
   const drawerHeading = agentsDrawer.locator('.panel-heading')
   await expect(drawerHeading.getByRole('button', { name: '新建助手' })).toBeVisible()
   await expect(drawerHeading.getByRole('button', { name: '关闭' })).toBeVisible()

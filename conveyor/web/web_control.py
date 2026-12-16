@@ -1125,4 +1125,4 @@ def _is_failure_row(row: dict[str, Any]) -> bool:
 
 
 def _hidden_from_preview(row: dict[str, Any]) -> bool:
-    return row.get("kind") in ("notice", "status") or _is_failure_row(row)
+    return row.get("kind") in ("notice", "status", "change_card", "delegation_card") or _is_failure_row(row)

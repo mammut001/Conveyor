@@ -73,6 +73,14 @@ async function fixture(page: Page, options: Options = {}) {
     if (path === '/api/agents') return json(options.agentsOff ? { enabled: false, agents: [] } : { enabled: true, agents: [conveyor, finance, researcher, coder] })
     if (path === '/api/agent-screens/config') return json({ enabled: true, inbox: true, tasks: true })
     if (path === '/api/agent-screens') return json({ agent_id: url.searchParams.get('agent_id'), items: url.searchParams.get('view') === 'inbox' ? inbox : tasks })
+    if (path === '/api/conversations') return json({ conversations: [
+      { id: 'c-tg', title: 'Telegram 独立会话', origin_channel: 'telegram', session_id: telegramTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '昨晚的部署已经完成', status: 'idle', last_activity: iso(1), last_failed: false },
+      { id: 'c-plan', title: '发布计划', origin_channel: 'web', session_id: planTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '等你确认发布时间', status: 'waiting', last_activity: iso(5), last_failed: false },
+      { id: 'c-web', title: 'Web 会话（原有记录）', origin_channel: 'web', session_id: conveyor.session_id, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '本周服务器开销', status: 'idle', last_activity: iso(11), last_failed: false },
+      { id: 'c-fin', title: '主会话', origin_channel: 'web', session_id: finance.session_id, agent_id: finance.id, agent_name: finance.name, agent_color: finance.color, preview: '本月账单', status: 'working', last_activity: iso(20), last_failed: false },
+      { id: 'c-res', title: '主会话', origin_channel: 'web', session_id: researcher.session_id, agent_id: researcher.id, agent_name: researcher.name, agent_color: researcher.color, preview: '论文还在读', status: 'idle', last_activity: iso(40), last_failed: true },
+      { id: 'c-code', title: '主会话', origin_channel: 'feishu', session_id: coder.session_id, agent_id: coder.id, agent_name: coder.name, agent_color: coder.color, preview: '', status: 'idle', last_activity: iso(80), last_failed: false },
+    ] })
     if (path === '/api/agent-conversations') {
       const agentId = url.searchParams.get('agent_id')
       const agent = [conveyor, finance, researcher, coder].find(item => item.id === agentId) || conveyor
@@ -124,7 +132,8 @@ async function openChat(page: Page, width: number, options: Options = {}) {
 // The agent list is a column on desktop but may live in a drawer on phones:
 // click it when it is on screen, otherwise select the agent the way a reload would.
 async function switchAgent(page: Page, agent: { id: string; name: string }) {
-  const item = page.getByRole('button', { name: new RegExp(`^${agent.name}`) }).first()
+  await showConversations(page)
+  const item = page.locator('.conv-item').filter({ hasText: agent.name }).filter({ hasNotText: '发布计划' }).filter({ hasNot: page.locator('.conv-source') }).first()
   if (await item.isVisible()) return item.click()
   await page.evaluate(id => localStorage.setItem('conveyor-agent', id), agent.id)
   await page.reload()
@@ -137,13 +146,14 @@ async function openChatView(page: Page) {
   if (!(await page.locator('.chat-panel-container textarea').first().isVisible())) await nav.first().click()
 }
 
-// 助手消息 / 委派记录: two text toggles in the conversation bar; on phones (≤480px) behind its "⋯" button.
-async function openRecords(page: Page, name: '助手消息' | '委派记录') {
-  await expect(page.locator('.chat-secondary-views, .chat-secondary-menu')).toBeVisible()
-  const more = page.getByRole('button', { name: /^其他记录/ })
-  if (!(await more.isVisible())) return page.getByRole('button', { name, exact: true }).click()
-  await more.click()
-  await page.getByRole('menu', { name: '其他记录' }).getByRole('menuitemcheckbox', { name }).click()
+// On a phone the conversation list lives in the 助手 drawer.
+async function showConversations(page: Page) {
+  const opener = page.getByRole('button', { name: /^切换助手/ })
+  if (await opener.isVisible() && (await opener.getAttribute('aria-expanded')) !== 'true') {
+    await opener.click()
+    await expect(page.getByRole('dialog', { name: '助手' })).toBeVisible()
+  }
+  await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
 }
 
 // Leftover English that used to be in this screen.
@@ -167,8 +177,10 @@ for (const width of [1440, 390]) {
       await expect(page.locator('.agent-screen-tabs')).toHaveCount(0)
       await expect(page.getByText('各入口的历史独立')).toHaveCount(0)
       await expect(page.locator('.chat-context-strip')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: '当前会话：网页 · 主会话' })).toBeVisible()
-      await expect(page.getByRole('button', { name: '新会话', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '助手消息' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '委派记录' })).toHaveCount(0)
+      await expect(page.getByRole('navigation', { name: '话题栏' })).toHaveCount(0)
+      await expect(page.locator('.chat-topic-rail')).toHaveCount(0)
       await expect(page.getByText('Enter 发送 · Shift + Enter 换行')).toBeVisible()
       // The hint is never clipped by the chat column (the column's own height comes from the shell layout).
       const hint = await page.getByText('Enter 发送 · Shift + Enter 换行').boundingBox()
@@ -221,20 +233,30 @@ for (const width of [1440, 390]) {
       })
     }
 
-    test('conversation dropdown open', async ({ page }) => {
+    test('conversation list shows every recent chat without picking an assistant first', async ({ page }) => {
       await openChat(page, width)
-      await page.getByRole('button', { name: /^当前会话/ }).click()
-      const list = page.getByRole('listbox', { name: '选择会话' })
-      await expect(list).toBeVisible()
-      await expect(list.getByRole('option')).toHaveCount(3)
-      await expect(list.getByRole('option', { name: /网页.*主会话/ })).toHaveAttribute('aria-selected', 'true')
-      await expect(list.getByRole('option', { name: /Telegram.*主会话/ })).toBeVisible()
-      await expect(list.getByRole('option', { name: /发布计划/ })).toBeVisible()
+      await showConversations(page)
+      const list = page.locator('.conv-list')
+      await expect(list.locator('.conv-item')).toHaveCount(6)
+      const telegram = list.locator('.conv-item').filter({ hasText: 'TG' })
+      await expect(telegram).toBeVisible()
+      await expect(telegram.locator('.conv-source')).toHaveText('TG')
+      const plan = list.locator('.conv-item').filter({ hasText: '发布计划' })
+      await expect(plan).toBeVisible()
+      await expect(plan.locator('.agent-item-state')).toHaveText('等你')
+      await expect(list.locator('.conv-item').filter({ hasText: 'Finance' }).locator('.agent-item-state')).toHaveText('运行中')
+      await expect(list.locator('.conv-item').filter({ hasText: 'Researcher' }).locator('.agent-item-state')).toHaveText('出错')
+      await expect(list.locator('.conv-source').filter({ hasText: '飞' })).toBeVisible()
+      const current = list.locator('.conv-item').filter({ hasText: 'Conveyor' }).filter({ hasNotText: '发布计划' }).filter({ hasNotText: 'TG' })
+      await expect(current).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.getByRole('navigation', { name: '话题栏' })).toHaveCount(0)
       await noHorizontalScroll(page)
-      await shot(page, 'dropdown-open', width)
-      await page.keyboard.press('Escape')
-      await expect(list).toBeHidden()
-      await expect(page.getByRole('button', { name: /^当前会话/ })).toBeFocused()
+      await shot(page, 'conversation-list', width)
+      await telegram.click()
+      await expect(page.getByRole('heading', { name: '和 Conveyor 聊点什么？' })).toBeVisible()
+      await showConversations(page)
+      await current.click()
+      await expect(page.getByRole('heading', { name: '本周服务器开销' })).toBeVisible()
     })
 
     test('draft in the composer survives switching agent and conversation', async ({ page }) => {
@@ -260,12 +282,12 @@ for (const width of [1440, 390]) {
       await switchAgent(page, conveyor)
       await expect(composer).toHaveValue(/先在预览环境跑一遍冒烟测试/)
       // Another conversation has its own draft.
-      await page.getByRole('button', { name: /^当前会话/ }).click()
-      await page.getByRole('option', { name: /发布计划/ }).click()
-      await expect(composer).toHaveValue('')
-      await page.getByRole('button', { name: /^当前会话/ }).click()
-      await page.getByRole('option', { name: /网页.*主会话/ }).click()
-      await expect(composer).toHaveValue(/失败就回滚/)
+      await showConversations(page)
+      await page.locator('.conv-item').filter({ hasText: '发布计划' }).click()
+      await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toHaveValue('')
+      await showConversations(page)
+      await page.locator('.conv-item').filter({ hasText: 'Conveyor' }).filter({ hasNotText: '发布计划' }).filter({ hasNotText: 'TG' }).click()
+      await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toHaveValue(/失败就回滚/)
     })
 
     test('new-message pill while reading history', async ({ page }) => {
@@ -324,33 +346,94 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole('alert')).toHaveCount(0)
     })
 
-    test('助手消息 view', async ({ page }) => {
-      await openChat(page, width)
-      await openRecords(page, '助手消息')
-      await expect(page.getByRole('heading', { name: '助手消息' })).toBeVisible()
-      await expect(page.getByText('来自其他助手的消息，仅供参考，不能代你下指令或批准操作')).toBeVisible()
-      await expect(page.locator('.agent-screen-message').first()).toContainText('三家云厂商的价格对比')
-      await expect(page.locator('.chat-mailbox .agent-screen-meta').first()).toContainText('Researcher')
-      await expect(page.locator('.chat-status-chip').first()).toHaveText('已完成')
-      await expect(page.getByRole('button', { name: '刷新' })).toBeVisible()
-      expect(await page.locator('.agent-screen').innerText()).not.toMatch(ENGLISH)
+    test('change card sits in the thread and apply goes through approval', async ({ page }) => {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 })
+      await fixture(page, { history: route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        session_id: conveyor.session_id,
+        messages: [
+          ...history,
+          { role: 'assistant', text: '', kind: 'change_card', created_at: iso(10), change_card: { job_id: 'job-9', files: 3, additions: 12, deletions: 4, state: 'done', outcome: '' } },
+        ],
+      }) }) })
+      await page.route('**/api/jobs/job-9/apply', route => route.fulfill({
+        status: 202, contentType: 'application/json',
+        body: JSON.stringify({ approval: { id: 'ap-9', action: 'apply', status: 'pending' } }),
+      }))
+      await page.goto('/')
+      const card = page.getByRole('region', { name: '改动' })
+      await expect(card).toContainText('改了 3 个文件')
+      await expect(card).toContainText('+12')
+      await expect(card.getByRole('button', { name: '看差异' })).toBeVisible()
+      await expect(card.getByRole('button', { name: '应用' })).toBeVisible()
+      await expect(card.getByRole('button', { name: '丢弃' })).toBeVisible()
+      await expect(card.getByRole('button', { name: '继续改' })).toBeVisible()
+      await expect(page.getByRole('button', { name: '助手消息' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '委派记录' })).toHaveCount(0)
+      if (width < 600) {
+        for (const name of ['看差异', '应用', '丢弃', '继续改']) {
+          const box = await card.getByRole('button', { name }).boundingBox()
+          expect(box!.width).toBeGreaterThanOrEqual(40)
+          expect(box!.height).toBeGreaterThanOrEqual(40)
+        }
+      }
+      await card.getByRole('button', { name: '应用' }).click()
+      await expect(card).toContainText('等你确认：在待处理里批准后才会写进项目。')
+      // Asked once: no second 应用 while the approval waits.
+      await expect(card.getByRole('button', { name: '应用' })).toHaveCount(0)
+      await expect(card.getByRole('button', { name: '丢弃' })).toHaveCount(0)
       await noHorizontalScroll(page)
-      await shot(page, 'inbox', width)
-      await page.getByRole('button', { name: '返回对话' }).click()
-      await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
+      await shot(page, 'change-card', width)
     })
 
-    test('委派记录 view', async ({ page }) => {
-      await openChat(page, width)
-      await openRecords(page, '委派记录')
-      await expect(page.getByRole('heading', { name: '委派记录' })).toBeVisible()
-      await expect(page.getByText('处理中', { exact: true })).toBeVisible()
-      await expect(page.getByText('已停止', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: '取消任务' })).toHaveCount(1)
-      await expect(page.locator('.chat-mailbox .agent-screen-meta').first()).toContainText('Coder')
+    test('an applied change keeps its card and shows the result', async ({ page }) => {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 })
+      await fixture(page, { history: route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        session_id: conveyor.session_id,
+        messages: [
+          ...history,
+          { role: 'assistant', text: '', kind: 'change_card', created_at: iso(10), change_card: {
+            job_id: 'job-8', files: 0, additions: 0, deletions: 0, state: 'completed',
+            decision: 'applied', outcome: '已经应用到项目里。', detail: 'Applied 3 files to main',
+          } },
+        ],
+      }) }) })
+      await page.goto('/')
+      const card = page.getByRole('region', { name: '改动' })
+      await expect(card).toContainText('代码改动')
+      await expect(card).toContainText('已经应用到项目里。')
+      await expect(card.getByRole('button', { name: '应用' })).toHaveCount(0)
+      await expect(card.getByRole('button', { name: '丢弃' })).toHaveCount(0)
+      await expect(card.locator('summary')).toHaveText('技术细节')
+      await expect(card.locator('details code')).toBeHidden()
+      await noHorizontalScroll(page)
+    })
+
+    test('delegation card names who handed work to whom', async ({ page }) => {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 })
+      await fixture(page, { history: route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        session_id: conveyor.session_id,
+        messages: [
+          ...history,
+          { role: 'assistant', text: '', kind: 'delegation_card', created_at: iso(9), delegation_card: {
+            from_agent: conveyor.id, to_agent: coder.id, from_name: 'Conveyor', to_name: 'Coder', status: 'leased',
+            result: '三家云厂商的价格对比已经整理好',
+          } },
+          { role: 'assistant', text: '', kind: 'delegation_card', created_at: iso(8), delegation_card: {
+            from_agent: conveyor.id, to_agent: researcher.id, from_name: 'Conveyor', to_name: 'Researcher', status: 'dead', result: '',
+          } },
+        ],
+      }) }) })
+      await page.goto('/')
+      const running = page.getByRole('region', { name: '委派' }).first()
+      await expect(running).toContainText('Conveyor 交给 Coder')
+      await expect(running).toContainText('进行中')
+      await running.getByText('查看结果').click()
+      await expect(running.locator('pre')).toHaveText('三家云厂商的价格对比已经整理好')
+      await expect(page.getByRole('region', { name: '委派' }).nth(1)).toContainText('已停止')
+      await expect(page.getByRole('button', { name: '取消任务' })).toHaveCount(0)
       expect(await page.locator('.agent-screen').innerText()).not.toMatch(ENGLISH)
       await noHorizontalScroll(page)
-      await shot(page, 'tasks', width)
+      await shot(page, 'delegation-card', width)
     })
 
     test('free chat (Agents off) keeps 新会话 in the composer', async ({ page }) => {
@@ -378,56 +461,45 @@ for (const width of [1440, 390]) {
       await noHorizontalScroll(page)
       await shot(page, 'welcome', width)
     })
+
+    test('@助手名 addresses that assistant from the composer', async ({ page }) => {
+      const composer = await openChat(page, width)
+      await composer.fill('@')
+      const mentions = page.getByRole('listbox', { name: '选择助手' })
+      await expect(mentions.getByRole('option', { name: '@Finance' })).toBeVisible()
+      await composer.fill('@Finance 看看这月的账单')
+      await composer.press('Enter')
+      const financeBox = page.getByRole('textbox', { name: '给 Finance 发消息', exact: true })
+      await expect(financeBox).toBeVisible()
+      await expect(financeBox).toHaveValue('看看这月的账单')
+      await expect(page.getByRole('button', { name: '发送' })).toBeEnabled()
+    })
   })
 }
 
-// The owner's phone (375px) with the agent mailbox and delegation records on: the conversation
-// title gets the bar, 新会话 shrinks to its "＋", and the two record views fold into "⋯".
-test('phone (375px): the conversation bar keeps the title whole', async ({ page }) => {
+// The owner's phone (375px): record buttons and the topic rail are gone; the drawer lists conversations.
+test('phone (375px): conversation list opens from the header and keeps tap targets', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await fixture(page)
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: '本周服务器开销' })).toBeVisible()
-  const bar = page.locator('.chat-conversation-bar')
-  const more = bar.getByRole('button', { name: '其他记录' })
-  await expect(more).toBeVisible()
-  await expect(bar.getByRole('button', { name: '助手消息' })).toHaveCount(0)
-  const title = bar.locator('.chat-picker-title')
-  await expect(title).toHaveText('主会话')
-  expect(await title.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
-  const newChat = bar.getByRole('button', { name: '新会话', exact: true })
-  await expect(newChat).toBeVisible()
-  expect((await newChat.boundingBox())!.width).toBeLessThanOrEqual(44)
-  // One row: picker, ＋ and ⋯ side by side.
-  const [picker, plus, menuButton] = await Promise.all([bar.locator('.chat-picker-trigger'), newChat, more].map(item => item.boundingBox()))
-  expect(Math.abs(picker!.y - plus!.y)).toBeLessThanOrEqual(4)
-  expect(Math.abs(plus!.y - menuButton!.y)).toBeLessThanOrEqual(4)
-  expect(picker!.width).toBeGreaterThan(200)
+  await expect(page.getByRole('button', { name: '助手消息' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '委派记录' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '其他记录' })).toHaveCount(0)
+  await expect(page.locator('.chat-topic-rail')).toHaveCount(0)
+  await showConversations(page)
+  const created = page.getByRole('button', { name: '新建对话' })
+  await expect(created).toBeVisible()
+  const box = (await created.boundingBox())!
+  expect(box.width).toBeGreaterThanOrEqual(40)
+  expect(box.height).toBeGreaterThanOrEqual(40)
+  await expect(page.locator('.conv-source').filter({ hasText: 'TG' })).toBeVisible()
   await noHorizontalScroll(page)
-  await shot(page, 'conversation-bar', 375)
-
-  await more.click()
-  const menu = page.getByRole('menu', { name: '其他记录' })
-  await expect(menu.getByRole('menuitemcheckbox')).toHaveText(['助手消息', '委派记录'])
-  await expect(menu.getByRole('menuitemcheckbox', { name: '助手消息' })).toBeFocused()
-  await noHorizontalScroll(page)
-  await shot(page, 'conversation-bar-menu', 375)
+  await shot(page, 'conversation-list', 375)
   await page.keyboard.press('Escape')
-  await expect(menu).toBeHidden()
-  await expect(more).toBeFocused()
-  await more.click()
-  await menu.getByRole('menuitemcheckbox', { name: '委派记录' }).click()
-  await expect(page.getByRole('heading', { name: '委派记录' })).toBeVisible()
-  await expect(more).toHaveAccessibleName('其他记录（正在看委派记录）')
-  await page.getByRole('button', { name: '返回对话' }).click()
+  await expect(page.getByRole('dialog', { name: '助手' })).toBeHidden()
   await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
-
-  // Desktop keeps the two text toggles and the labelled 新会话 button.
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await expect(bar.getByRole('button', { name: '助手消息', exact: true })).toBeVisible()
-  await expect(bar.getByRole('button', { name: '其他记录' })).toHaveCount(0)
-  await expect(bar.locator('.chat-new-label')).toBeVisible()
 })
 
 test.describe('resume long-running jobs', () => {

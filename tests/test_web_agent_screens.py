@@ -127,5 +127,58 @@ class AgentScreenTests(unittest.TestCase):
         self.assertEqual(screens.list_items(self.settings, c["id"], "tasks"), [])
 
 
+    def _result_for(self, task, body):
+        from conveyor.agents import agent_mailbox_db as dbmod
+        with dbmod.transaction(self.settings) as db:
+            db.execute(
+                """INSERT INTO agent_mailbox (
+                  id,from_agent,to_agent,operator,kind,body,idempotency_key,
+                  status,attempts,max_attempts,deadline,created_at,
+                  parent_message_id,depth
+                ) VALUES (?,?,?,?,'result',?,?,'queued',0,3,?,?,?,1)""",
+                ("e" * 32, task["to_agent"], task["from_agent"], WEB_OPERATOR, body,
+                 "delegate-result-" + task["id"], time.time() + 3600, time.time(), task["id"]))
+            db.execute("UPDATE agent_mailbox SET status='done' WHERE id=?", (task["id"],))
+
+    def test_task_results_are_scoped_to_the_agents_own_tasks(self):
+        task = self.send(self.b, kind="task", body='{"v":1,"task":"compare","tools":[]}')
+        self._result_for(task, "<b>对比写好了</b>")
+        self.assertEqual(screens.task_results(self.settings, self.a["id"], [task["id"]]),
+                         {task["id"]: "<b>对比写好了</b>"})
+        c = self.store.create({"name": "Charlie", "tools_allowlist": []})
+        self.assertEqual(screens.task_results(self.settings, c["id"], [task["id"]]), {})
+        with self.assertRaises(PermissionError):
+            screens.task_results(self.settings, self.a["id"], [task["id"]], operator="other")
+
+    def test_history_shows_delegations_as_cards_in_the_main_conversation(self):
+        from conveyor.web.web_chat import build_history
+        done = self.send(self.b, kind="task", body='{"v":1,"task":"compare","tools":[]}')
+        self._result_for(done, "对比写好了")
+        running = self.send(self.b, kind="task", body='{"v":1,"task":"draft","tools":[]}')
+        later = "2999-01-01T00:00:00+00:00"
+        session = {"id": self.a["session_id"], "messages": [
+            {"role": "user", "content": "先对比一下", "kind": "chat", "created_at": "2000-01-01T00:00:00+00:00"},
+            {"role": "assistant", "content": "好了", "kind": "chat", "created_at": later},
+        ]}
+        history = build_history(session, settings=self.settings)
+        kinds = [item["kind"] for item in history]
+        self.assertEqual(kinds, ["chat", "delegation_card", "delegation_card", "chat"])
+        cards = {item["delegation_card"]["id"]: item["delegation_card"] for item in history
+                 if item["kind"] == "delegation_card"}
+        self.assertEqual(cards[done["id"]]["status"], "done")
+        self.assertEqual(cards[done["id"]]["result"], "对比写好了")
+        self.assertFalse(cards[done["id"]]["cancellable"])
+        self.assertEqual(cards[running["id"]]["from_name"], "Atlas")
+        self.assertEqual(cards[running["id"]]["to_name"], "Brava")
+        self.assertTrue(cards[running["id"]]["cancellable"])
+        self.assertEqual(cards[running["id"]]["agent_id"], self.a["id"])
+        # A topic conversation, or the feature turned off, shows none.
+        self.assertEqual([i for i in build_history({"id": "web:web-console:topic-x", "messages": []},
+                                                   settings=self.settings)], [])
+        with patch.dict(os.environ, {"CONVEYOR_AGENT_DELEGATION": "0"}):
+            self.assertEqual(build_history({"id": self.a["session_id"], "messages": []},
+                                           settings=self.settings), [])
+
+
 if __name__ == "__main__":
     unittest.main()

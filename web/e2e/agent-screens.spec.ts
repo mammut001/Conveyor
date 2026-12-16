@@ -72,20 +72,49 @@ async function fixture(page: Page, enabled = true, mobileUI = false) {
   await page.locator('.agent-list button.agent-item').filter({ hasText: 'Beta' }).click()
 }
 
-test('agent Inbox is literal text; task cancel affects only selected task', async ({ page }) => {
+test('delegation result is literal text and a stopped handoff is labelled', async ({ page }) => {
   await fixture(page)
-  const views = page.getByRole('group', { name: '其他记录' })
-  await expect(views).toBeVisible()
-  await views.getByRole('button', { name: '助手消息' }).click()
-  const content = page.locator('.agent-screen-message')
-  await expect(content).toHaveText(attack)
-  await expect(content.locator('img, script')).toHaveCount(0)
+  await page.route('**/api/chat/history?**', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({
+      session_id: beta.session_id,
+      messages: [
+        { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
+          id: 'b'.repeat(32), agent_id: beta.id, cancellable: false,
+          from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta',
+          status: 'done', result: attack,
+        } },
+        { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
+          id: 'a'.repeat(32), agent_id: beta.id, cancellable: true,
+          from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta',
+          status: 'leased', result: '',
+        } },
+        { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: {
+          from_agent: 'default', to_agent: beta.id, from_name: 'Main', to_name: 'Beta', status: 'dead', result: '',
+        } },
+      ],
+    }),
+  }))
+  await page.reload()
+  await page.locator('.agent-list button.agent-item').filter({ hasText: 'Beta' }).click()
+  const card = page.getByRole('region', { name: '委派' }).first()
+  await expect(card).toContainText('Main 交给 Beta')
+  await expect(card).toContainText('完成')
+  await expect(card.getByRole('button', { name: '停止委派' })).toHaveCount(0)
+  await card.getByText('查看结果').click()
+  const body = card.locator('pre')
+  await expect(body).toHaveText(attack)
+  await expect(body.locator('img, script')).toHaveCount(0)
   expect(await page.locator('body').getAttribute('data-agent-xss')).toBeNull()
-  await views.getByRole('button', { name: '委派记录' }).click()
-  await expect(page.getByText('处理中', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '取消任务' }).click()
-  await expect(page.getByText('已停止', { exact: true })).toBeVisible()
+  const running = page.getByRole('region', { name: '委派' }).nth(1)
+  await expect(running).toContainText('进行中')
+  await running.getByRole('button', { name: '停止委派' }).click()
+  await expect(running).toContainText('已停止')
+  await expect(running.getByRole('button', { name: '停止委派' })).toHaveCount(0)
   expect(cancelCount).toBe(1)
+  await expect(page.getByRole('region', { name: '委派' }).nth(2)).toContainText('已停止')
+  await expect(page.getByRole('button', { name: '助手消息' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '委派记录' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '取消任务' })).toHaveCount(0)
 })
 
 test('feature off leaves the old agent chat without extra screen tabs', async ({ page }) => {
@@ -96,24 +125,21 @@ test('feature off leaves the old agent chat without extra screen tabs', async ({
   await expect(page.getByText('Beta', { exact: true }).first()).toBeVisible()
 })
 
-test('agent chat retains a pending reply and next draft while viewing its Inbox', async ({ page }) => {
+test('agent chat retains a pending reply and the next draft', async ({ page }) => {
   await fixture(page, true, true)
   let reply: Route | undefined
   await page.route('**/api/chat', async route => { reply = route })
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
-  await input.fill('Please keep working while I inspect Inbox')
+  await input.fill('Please keep working while I inspect the thread')
   await input.press('Enter')
   await expect.poll(() => Boolean(reply)).toBe(true)
   await input.fill('My next draft')
-  await page.getByRole('group', { name: '其他记录' }).getByRole('button', { name: '助手消息', exact: true }).click()
-  await expect(page.locator('.agent-screen-message')).toBeVisible()
   await reply!.fulfill({ status: 200, contentType: 'text/event-stream', body: [
     `event: session\ndata: ${JSON.stringify({ session_id: beta.session_id })}\n\n`,
-    `event: message\ndata: ${JSON.stringify({ text: 'Reply completed while Inbox was open\n\n```text\n' + 'x'.repeat(200) + '\n```' })}\n\n`,
+    `event: message\ndata: ${JSON.stringify({ text: 'Reply completed while the draft stayed\n\n```text\n' + 'x'.repeat(200) + '\n```' })}\n\n`,
     'event: done\ndata: {"outcome":"answered"}\n\n',
   ].join('') })
-  await page.getByRole('button', { name: '返回对话', exact: true }).click()
-  await expect(page.getByText('Reply completed while Inbox was open', { exact: true })).toBeVisible()
+  await expect(page.getByText('Reply completed while the draft stayed', { exact: true })).toBeVisible()
   await expect(input).toHaveValue('My next draft')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(input).toBeVisible()
@@ -179,26 +205,27 @@ test('agent conversation identifies message origins without guessing legacy hist
   await page.screenshot({ path: test.info().outputPath('agent-history-origins.png') })
 })
 
-test('explicit continuation separates drafts, restores each Agent selection, and locks picker during a reply', async ({ page }) => {
+test('conversation list separates drafts and a new chat posts the chosen assistant', async ({ page }) => {
   await fixture(page)
   const phone = { id: 'a'.repeat(32), title: 'Telegram 独立会话', origin_channel: 'telegram',
-    session_id: `web:web-console:topic-${'a'.repeat(32)}` }
-  const fresh = { id: 'b'.repeat(32), title: '发布计划', origin_channel: 'web',
-    session_id: `web:web-console:topic-${'b'.repeat(32)}` }
-  let created = false
+    session_id: `web:web-console:topic-${'a'.repeat(32)}`, agent_id: beta.id, agent_name: 'Beta',
+    agent_color: beta.color, preview: '', status: 'idle', last_activity: '2026-12-15T00:00:00Z' }
+  const fresh = { id: 'b'.repeat(32), title: '新话题', origin_channel: 'web',
+    session_id: `web:web-console:topic-${'b'.repeat(32)}`, created_at: '2026-12-15T00:01:00Z', last_activity: '2026-12-15T00:01:00Z' }
+  const row = (agent: typeof main, extra: Record<string, unknown> = {}) => ({
+    id: agent.id, title: '主会话', origin_channel: 'web', session_id: agent.session_id,
+    agent_id: agent.id, agent_name: agent.name, agent_color: agent.color, preview: '', status: 'idle', ...extra,
+  })
   let releaseReply!: () => void
   const waiting = new Promise<void>(resolve => { releaseReply = resolve })
-  await page.route('**/api/agent-conversations?**', route => {
-    const isBeta = new URL(route.request().url()).searchParams.get('agent_id') === beta.id
-    const agent = isBeta ? beta : main
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-      conversations: [{ id: agent.id, title: 'Web 原有会话', origin_channel: 'web', session_id: agent.session_id },
-        ...(isBeta ? [phone, ...(created ? [fresh] : [])] : [])],
-    }) })
-  })
+  await page.route('**/api/conversations', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({
+      conversations: [phone, row(beta), row(main)],
+    }),
+  }))
   await page.route('**/api/agent-conversations/new', route => {
-    expect(route.request().postDataJSON()).toEqual({ agent_id: beta.id, title: '发布计划' })
-    created = true
+    expect(route.request().postDataJSON()).toEqual({ agent_id: beta.id, title: '新话题' })
+    expect(route.request().headers()['x-requested-with']).toBe('XMLHttpRequest')
     return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ conversation: fresh }) })
   })
   await page.route('**/api/chat', async route => {
@@ -209,66 +236,43 @@ test('explicit continuation separates drafts, restores each Agent selection, and
       'event: delta\ndata: {"text":"New topic answer"}\n\nevent: message\ndata: {"text":"New topic answer"}\n\nevent: done\ndata: {"outcome":"answered"}\n\n' })
   })
   await page.reload()
-  const picker = page.getByRole('button', { name: /^当前会话/ })
-  const choose = async (name: RegExp) => {
-    await picker.click()
-    await page.getByRole('listbox', { name: '选择会话' }).getByRole('option', { name }).click()
-  }
-  await expect(picker).toHaveAttribute('data-session', beta.session_id)
-  await choose(/Telegram/)
+  const item = (text: string) => page.locator('.conv-item').filter({ hasText: text })
+  await item('TG').click()
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
   await input.fill('Telegram topic draft')
-  await choose(/原有会话/)
+  await item('Beta').filter({ hasNotText: 'TG' }).click()
   await expect(input).toHaveValue('')
-  await choose(/Telegram/)
+  await item('TG').click()
   await expect(input).toHaveValue('Telegram topic draft')
-  await page.locator('.agent-list button.agent-item').filter({ hasText: 'Main' }).click()
-  await expect(picker).toHaveAttribute('data-session', main.session_id)
-  await page.locator('.agent-list button.agent-item').filter({ hasText: 'Beta' }).click()
-  await expect(picker).toHaveAttribute('data-session', phone.session_id)
-  await expect(page.getByLabel('新会话名称')).toBeHidden()
-  await page.getByRole('button', { name: '新会话', exact: true }).click()
-  const topicTitle = page.getByLabel('新会话名称')
-  await expect(topicTitle).toBeFocused()
-  await topicTitle.fill('发布计划')
-  await topicTitle.press('Escape')
-  await expect(topicTitle).toBeHidden()
-  await expect(picker).toHaveAttribute('data-session', phone.session_id)
+  await item('Main').click()
+  await expect(page.getByRole('textbox', { name: '给 Main 发消息', exact: true })).toBeVisible()
+  await item('TG').click()
   await expect(input).toHaveValue('Telegram topic draft')
-  await page.getByRole('button', { name: '新会话', exact: true }).click()
-  await expect(topicTitle).toHaveValue('发布计划')
-  await page.getByRole('button', { name: '取消', exact: true }).click()
-  await expect(topicTitle).toBeHidden()
-  await page.getByRole('button', { name: '新会话', exact: true }).click()
-  await topicTitle.press('Enter')
-  await expect(picker).toHaveAttribute('data-session', fresh.session_id)
+  await page.getByRole('button', { name: '新建对话' }).click()
+  await page.getByRole('menu', { name: '选一个助手' }).getByRole('menuitem', { name: 'Beta' }).click()
   await expect(input).toHaveValue('')
   await input.fill('Plan this release')
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  await expect(picker).toBeDisabled()
-  await expect(page.getByRole('button', { name: '新会话', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
   releaseReply()
   await expect(page.getByText('New topic answer', { exact: true })).toBeVisible()
   await expect(page.getByText('回答中断 · 已保留收到的内容', { exact: true })).toHaveCount(0)
-  await expect(picker).toBeEnabled()
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('conversation lookup failure offers retry without silently opening a cached history', async ({ page }) => {
+test('conversation list failure keeps the composer and says so in Chinese', async ({ page }) => {
   await fixture(page)
-  let fail = true
-  await page.route('**/api/agent-conversations?**', route => route.fulfill({
-    status: fail ? 503 : 200, contentType: 'application/json', body: JSON.stringify(fail ? { error: 'offline' } : {
-      conversations: [{ id: beta.id, title: 'Web 原有会话', origin_channel: 'web', session_id: beta.session_id }],
-    }),
+  await page.route('**/api/conversations', route => route.fulfill({
+    status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }),
   }))
   await page.reload()
-  await expect(page.getByRole('alert')).toContainText('暂时无法读取会话')
-  await expect(page.getByRole('alert')).not.toContainText('offline')
-  await expect(page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })).toHaveCount(0)
-  fail = false
-  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const note = page.locator('.conv-load-note')
+  await expect(note).toContainText('对话列表没加载出来，先显示每个助手的主会话。')
+  await expect(note.locator('code')).toBeHidden()
+  await note.locator('summary').click()
+  await expect(note.locator('code')).toContainText('offline')
   await expect(page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /^当前会话/ })).toHaveAttribute('data-session', beta.session_id)
+  await expect(page.locator('.conv-item').filter({ hasText: 'Beta' })).toBeVisible()
+  await expect(page.locator('.conv-item').filter({ hasText: 'Main' })).toBeVisible()
 })
