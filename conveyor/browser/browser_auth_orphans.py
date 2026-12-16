@@ -16,8 +16,17 @@ from conveyor.browser.browser_auth_owner import owner_alive, try_lock_for_cleanu
 
 
 def _matching_pids(profile: Path):
+    root = Path("/proc")
+    # No /proc means no process can be verified. Do not raise: cleanup still
+    # refuses to signal anything and only removes a directory it already owns.
+    if not root.is_dir():
+        return
+    try:
+        folders = list(root.iterdir())
+    except OSError:
+        return
     target = ("--user-data-dir=" + str(profile)).encode()
-    for folder in Path("/proc").iterdir():
+    for folder in folders:
         if not folder.name.isdigit():
             continue
         try:
