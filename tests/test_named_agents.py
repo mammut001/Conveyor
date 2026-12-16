@@ -6,6 +6,8 @@ import multiprocessing
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -44,6 +46,24 @@ def settings_for(root):
     ), long_term_memory_enabled=True, routines_enabled=True)
 
 
+def _create_legacy_agent_db(path):
+    """Create the old agents table in a fresh interpreter.
+
+    This process imports sqlite3. Opening a connection here and then forking
+    makes macOS system Python 3.9 segfault inside SQLite (exit -11), so the
+    children never report. The race under test is the four children.
+    """
+    script = (
+        "import sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1])\n"
+        "conn.execute('CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT)')\n"
+        "conn.execute(\"INSERT INTO agents(id, name) VALUES('default', 'Conveyor')\")\n"
+        "conn.commit()\n"
+        "conn.close()\n"
+    )
+    subprocess.check_call([sys.executable, "-c", script, str(path)])
+
+
 def _migrate_old_agent_db(path, start, queue):
     try:
         if not start.wait(10):
@@ -54,41 +74,91 @@ def _migrate_old_agent_db(path, start, queue):
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
 
 
+def _race_migration_subprocesses(db):
+    """Four fresh interpreters migrate one database.
+
+    Forking this process after it has opened SQLite segfaults on macOS
+    system Python 3.9. A new interpreter still races the same ALTER.
+    """
+    script = (
+        "import sys\n"
+        "from conveyor.agents import named_agents\n"
+        "named_agents.ensure_schema(sys.argv[1])\n"
+    )
+    env = os.environ.copy()
+    repo = str(Path(__file__).resolve().parents[1])
+    previous = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(part for part in (repo, previous) if part)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(db)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        for _ in range(4)
+    ]
+    finished = []
+    try:
+        for proc in procs:
+            try:
+                out, err = proc.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate()
+                finished.append((None, out, err))
+                continue
+            finished.append((proc.returncode, out, err))
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+    failed = [item for item in finished if item[0] != 0]
+    if failed:
+        details = []
+        for code, out, err in failed:
+            details.append(
+                f"exit {code} stdout={out.decode(errors='replace')[-400:]} "
+                f"stderr={err.decode(errors='replace')[-400:]}"
+            )
+        raise AssertionError("; ".join(details))
+
+
 class MigrationRaceTests(unittest.TestCase):
     def test_four_processes_migrate_old_schema_without_duplicate_columns(self):
-        if "fork" not in multiprocessing.get_all_start_methods():
+        use_subprocess = sys.platform == "darwin"
+        if not use_subprocess and "fork" not in multiprocessing.get_all_start_methods():
             self.skipTest("POSIX fork required by Linux migration regression")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for iteration in range(4):
                 db = root / f"old-{iteration}.sqlite3"
+                _create_legacy_agent_db(db)
+                if use_subprocess:
+                    _race_migration_subprocesses(db)
+                else:
+                    ctx = multiprocessing.get_context("fork")
+                    start, queue = ctx.Event(), ctx.Queue()
+                    children = [ctx.Process(target=_migrate_old_agent_db,
+                                            args=(str(db), start, queue)) for _ in range(4)]
+                    try:
+                        for child in children:
+                            child.start()
+                        start.set()
+                        results = [queue.get(timeout=15) for _ in children]
+                        for child in children:
+                            child.join(timeout=10)
+                        self.assertTrue(all(x == ("ok", "") for x in results), results)
+                        self.assertTrue(all(child.exitcode == 0 for child in children))
+                    finally:
+                        for child in children:
+                            if child.is_alive():
+                                child.terminate()
+                                child.join(timeout=5)
+                        queue.close()
                 with sqlite3.connect(db) as conn:
-                    conn.execute("CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT)")
-                    conn.execute("INSERT INTO agents(id, name) VALUES('default', 'Conveyor')")
-                ctx = multiprocessing.get_context("fork")
-                start, queue = ctx.Event(), ctx.Queue()
-                children = [ctx.Process(target=_migrate_old_agent_db,
-                                        args=(str(db), start, queue)) for _ in range(4)]
-                try:
-                    for child in children:
-                        child.start()
-                    start.set()
-                    results = [queue.get(timeout=15) for _ in children]
-                    for child in children:
-                        child.join(timeout=10)
-                    self.assertTrue(all(x == ("ok", "") for x in results), results)
-                    self.assertTrue(all(child.exitcode == 0 for child in children))
-                    with sqlite3.connect(db) as conn:
-                        columns = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
-                        self.assertTrue({"persona", "memory_scope", "tools_allowlist"} <= columns)
-                        default = conn.execute("SELECT memory_scope FROM agents WHERE id='default'").fetchone()
-                        self.assertEqual(default[0], "operator")
-                finally:
-                    for child in children:
-                        if child.is_alive():
-                            child.terminate()
-                            child.join(timeout=5)
-                    queue.close()
+                    columns = {r[1] for r in conn.execute("PRAGMA table_info(agents)")}
+                    self.assertTrue({"persona", "memory_scope", "tools_allowlist"} <= columns)
+                    default = conn.execute("SELECT memory_scope FROM agents WHERE id='default'").fetchone()
+                    self.assertEqual(default[0], "operator")
 
 
 class NamedAgentTests(unittest.IsolatedAsyncioTestCase):
