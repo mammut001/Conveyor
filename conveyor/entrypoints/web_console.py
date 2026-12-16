@@ -1073,7 +1073,7 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 hist_settings = getattr(self.server.control, "settings", None)
                 self._json(HTTPStatus.OK, {
                     "session_id": session_id,
-                    "messages": build_history(session, settings=hist_settings),
+                    "messages": build_history(session, settings=hist_settings, session_id=session_id),
                 })
             elif path == "/api/nodes":
                 self._json(HTTPStatus.OK, {"nodes": self.server.control.nodes()})

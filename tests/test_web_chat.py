@@ -663,6 +663,54 @@ class WebChatTests(unittest.TestCase):
                 self.assertEqual(cards['delegation_card']['delegation_card']['status'], 'leased')
                 self.assertEqual(cards['delegation_card']['delegation_card']['result'], '对比写好了')
 
+    def test_change_cards_sit_at_their_time_and_carry_the_apply_result(self):
+        import sqlite3
+        from conveyor.web.web_chat import build_history
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "state").mkdir()
+            db = sqlite3.connect(str(root / "state" / "job_queue.sqlite3"))
+            db.execute("""CREATE TABLE web_approvals (id TEXT PRIMARY KEY, job_id TEXT NOT NULL,
+                action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                expires_at REAL NOT NULL, decided_at TEXT, result TEXT)""")
+            now = time.time()
+            db.executemany("INSERT INTO web_approvals VALUES (?,?,?,?,?,?,?,?)", [
+                ("a1", "job-applied", "apply", "rejected", "2026-01-01T00:00:01+00:00", now - 10, "x", None),
+                ("a2", "job-applied", "apply", "accepted", "2026-01-01T00:00:02+00:00", now - 10, "x", "Applied 2 files"),
+                ("a3", "job-waiting", "discard", "pending", "2026-01-01T00:00:03+00:00", now + 300, None, None),
+                ("a4", "job-expired", "apply", "pending", "2026-01-01T00:00:04+00:00", now - 1, None, None),
+            ])
+            db.commit()
+            db.close()
+            settings = SimpleNamespace(codex_memory_root=root)
+            session = {"id": "s", "messages": [
+                {"role": "user", "content": "改登录页", "kind": "chat", "created_at": "2026-01-01T00:00:00+00:00"},
+                {"role": "assistant", "content": "改好了", "kind": "chat", "created_at": "2026-01-01T00:00:10+00:00"},
+                {"role": "user", "content": "再看看别的", "kind": "chat", "created_at": "2026-01-01T00:01:00+00:00"},
+            ], "jobs": [
+                {"id": "job-applied", "state": "completed", "changed_files": [],
+                 "finished_at": "2026-01-01T00:00:05+00:00"},
+                {"id": "job-waiting", "state": "completed", "changed_files": [{"path": "a.py"}],
+                 "finished_at": "2026-01-01T00:00:30+00:00"},
+                {"id": "job-expired", "state": "completed", "changed_files": [{"path": "b.py"}],
+                 "finished_at": "2026-01-01T00:02:00+00:00"},
+                {"id": "job-clean", "state": "completed", "changed_files": []},
+            ]}
+            history = build_history(session, settings=settings)
+            self.assertEqual(
+                [item.get("change_card", {}).get("job_id") or item["text"] for item in history],
+                ["改登录页", "job-applied", "改好了", "job-waiting", "再看看别的", "job-expired"])
+            cards = {item["change_card"]["job_id"]: item["change_card"] for item in history
+                     if item["kind"] == "change_card"}
+            self.assertEqual(cards["job-applied"]["decision"], "applied")
+            self.assertEqual(cards["job-applied"]["outcome"], "已经应用到项目里。")
+            self.assertEqual(cards["job-applied"]["detail"], "Applied 2 files")
+            self.assertEqual(cards["job-waiting"]["decision"], "pending")
+            self.assertIn("待处理", cards["job-waiting"]["outcome"])
+            self.assertEqual(cards["job-expired"]["decision"], "")
+            self.assertEqual(cards["job-expired"]["outcome"], "")
+
     def test_history_unknown_session_is_empty_200(self):
         status, body = self.request("GET", "/api/chat/history?session_id=web%3Aweb-console%3Awebchat-doesnotexist")
         self.assertEqual(status, 200)

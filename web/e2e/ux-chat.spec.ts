@@ -377,9 +377,35 @@ for (const width of [1440, 390]) {
         }
       }
       await card.getByRole('button', { name: '应用' }).click()
-      await expect(card).toContainText('已经交给你确认')
+      await expect(card).toContainText('等你确认：在待处理里批准后才会写进项目。')
+      // Asked once: no second 应用 while the approval waits.
+      await expect(card.getByRole('button', { name: '应用' })).toHaveCount(0)
+      await expect(card.getByRole('button', { name: '丢弃' })).toHaveCount(0)
       await noHorizontalScroll(page)
       await shot(page, 'change-card', width)
+    })
+
+    test('an applied change keeps its card and shows the result', async ({ page }) => {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 })
+      await fixture(page, { history: route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        session_id: conveyor.session_id,
+        messages: [
+          ...history,
+          { role: 'assistant', text: '', kind: 'change_card', created_at: iso(10), change_card: {
+            job_id: 'job-8', files: 0, additions: 0, deletions: 0, state: 'completed',
+            decision: 'applied', outcome: '已经应用到项目里。', detail: 'Applied 3 files to main',
+          } },
+        ],
+      }) }) })
+      await page.goto('/')
+      const card = page.getByRole('region', { name: '改动' })
+      await expect(card).toContainText('代码改动')
+      await expect(card).toContainText('已经应用到项目里。')
+      await expect(card.getByRole('button', { name: '应用' })).toHaveCount(0)
+      await expect(card.getByRole('button', { name: '丢弃' })).toHaveCount(0)
+      await expect(card.locator('summary')).toHaveText('技术细节')
+      await expect(card.locator('details code')).toBeHidden()
+      await noHorizontalScroll(page)
     })
 
     test('delegation card names who handed work to whom', async ({ page }) => {
