@@ -910,10 +910,11 @@ class TestSkillsUiReachable(unittest.TestCase):
         for moved in ('memory', 'teammate', 'browser', 'secrets', 'workers', 'skills'):
             self.assertRegex(shell_nav, rf"\b{moved}: 'settings'")
         self.assertIn("if (features?.skills || view === 'skills') shown.add('skills')", nav)
-        self.assertIn("const settingsNav = navItems.filter(item => item.area === 'settings')", app)
-        self.assertIn("areaNav.map(entry =>", app)
-        self.assertIn("group.items.map(item => navButton(item, true))", app)
-        self.assertIn("settingsNav.map(item =>", app)
+        shell = (root / "web" / "src" / "ux" / "Shell.tsx").read_text(encoding="utf-8")
+        self.assertIn("const settingsNav = navItems.filter(item => item.area === 'settings')", shell)
+        self.assertIn("areaNav.map(entry =>", shell)
+        self.assertIn("group.items.map(item => navButton(item, true))", shell)
+        self.assertIn("settingsNav.map(item =>", shell)
 
 
 if __name__ == "__main__":

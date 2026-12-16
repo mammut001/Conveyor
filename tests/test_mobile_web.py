@@ -204,8 +204,8 @@ class TestMobileUiRegressions(unittest.TestCase):
         return (self.ROOT / rel).read_text(encoding="utf-8")
 
     def test_changes_section_uses_stable_class_not_has_file_list(self) -> None:
-        app = self._read("web/src/App.tsx")
-        self.assertIn('title="改动" className="context-section--changes" collapsible storageKey="conveyor-changes-collapsed"', app)
+        shell = self._read("web/src/ux/Shell.tsx")
+        self.assertIn('title="改动" className="context-section--changes" collapsible storageKey="conveyor-changes-collapsed"', shell)
         # Collapsing removes .file-list from the DOM, so no layout rule may key on it.
         for css in ("web/src/primary.css", "web/src/takeover.css"):
             text = self._read(css)
@@ -220,9 +220,10 @@ class TestMobileUiRegressions(unittest.TestCase):
         self.assertNotIn("has(.file-list)", css)
 
     def test_collapse_state_read_from_local_storage_on_mount(self) -> None:
-        app = self._read("web/src/App.tsx")
-        self.assertIn("localStorage.getItem(storageKey)", app)
-        self.assertIn("localStorage.setItem(storageKey, String(next))", app)
+        # ContextSection moved out of App with the shell split. The mount read stays on the widget.
+        section = self._read("web/src/ux/lateConsole.tsx")
+        self.assertIn("localStorage.getItem(storageKey)", section)
+        self.assertIn("localStorage.setItem(storageKey, String(next))", section)
 
     def test_drawers_close_via_window_capture_listeners(self) -> None:
         app = self._read("web/src/App.tsx")
@@ -241,8 +242,10 @@ class TestMobileUiRegressions(unittest.TestCase):
         self.assertIn("swallowClicksUntil", app)
         # The backdrop must be a real, labelled click target (not aria-hidden).
         self.assertNotIn('className="mobile-backdrop" onClick={() => setSessionsDrawerOpen(false)} aria-hidden="true"', app)
-        self.assertIn('aria-label="关闭列表"', app)
-        self.assertIn('aria-label="关闭详情"', app)
+        # The labelled backdrops render in the shell; the listeners that close them stay in App.
+        shell = self._read("web/src/ux/Shell.tsx")
+        self.assertIn('aria-label="关闭列表"', shell)
+        self.assertIn('aria-label="关闭详情"', shell)
         # Phones get these drawers whatever features.mobile_ui says (flag OR narrow viewport).
         self.assertIn("const mobileUiOn = Boolean(system?.features?.mobile_ui) || narrowViewport", app)
         self.assertIn("useMediaQuery('(max-width: 820px)')", app)

@@ -715,6 +715,10 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 return
         if self._is_api_path(path) and not self._require_auth():
             return
+        if path == "/api/conversations":
+            from conveyor.web.web_agent_conversations_api import list_recent
+            list_recent(self)
+            return
         if path == "/api/agent-conversations":
             from conveyor.web.web_agent_conversations_api import get
             get(self, parse_qs(parsed.query))
@@ -1069,7 +1073,7 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 hist_settings = getattr(self.server.control, "settings", None)
                 self._json(HTTPStatus.OK, {
                     "session_id": session_id,
-                    "messages": build_history(session, settings=hist_settings),
+                    "messages": build_history(session, settings=hist_settings, session_id=session_id),
                 })
             elif path == "/api/nodes":
                 self._json(HTTPStatus.OK, {"nodes": self.server.control.nodes()})
