@@ -163,28 +163,17 @@ class PushLogicTests(unittest.TestCase):
             self.assertEqual(headers["Content-Type"], "application/octet-stream")
             conn.connect()
 
-        # Swap only pywebpush. patch.dict(sys.modules) restores a snapshot and
-        # drops every module first imported inside the block, including
-        # importlib.metadata, which later tests then fail to patch.
-        sentinel = object()
-        previous = modules.get("pywebpush", sentinel)
-        modules["pywebpush"] = SimpleNamespace(webpush=fake_push)
-        try:
-            with patch.object(web_push.socket, "getaddrinfo", resolver), \
-                 patch.object(web_push.socket, "socket", return_value=raw_socket), \
-                 patch.object(web_push.ssl, "create_default_context", return_value=tls), \
-                 patch.object(web_push._PinnedHTTPSConnection, "request",
-                              autospec=True, side_effect=request_and_connect), \
-                 patch.object(web_push._PinnedHTTPSConnection, "getresponse",
-                              return_value=reply), \
-                 patch.dict(os.environ, {"CONVEYOR_VAPID_PUBLIC_KEY": "public-test",
-                                         "CONVEYOR_VAPID_PRIVATE_KEY": "test-key"}):
-                self.assertEqual(web_push.notify_pending(self.settings, "review123"), 1)
-        finally:
-            if previous is sentinel:
-                modules.pop("pywebpush", None)
-            else:
-                modules["pywebpush"] = previous
+        with patch.object(web_push.socket, "getaddrinfo", resolver), \
+             patch.object(web_push.socket, "socket", return_value=raw_socket), \
+             patch.object(web_push.ssl, "create_default_context", return_value=tls), \
+             patch.object(web_push._PinnedHTTPSConnection, "request",
+                          autospec=True, side_effect=request_and_connect), \
+             patch.object(web_push._PinnedHTTPSConnection, "getresponse",
+                          return_value=reply), \
+             patch.dict(os.environ, {"CONVEYOR_VAPID_PUBLIC_KEY": "public-test",
+                                     "CONVEYOR_VAPID_PRIVATE_KEY": "test-key"}), \
+             patch.dict(modules, {"pywebpush": SimpleNamespace(webpush=fake_push)}):
+            self.assertEqual(web_push.notify_pending(self.settings, "review123"), 1)
 
         self.assertEqual(observations, [201])
         self.assertEqual(resolver.call_count, 1)
