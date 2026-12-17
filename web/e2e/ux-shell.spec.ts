@@ -339,14 +339,15 @@ test('desktop: 详情 toggle hides the right panel, remembers it, and stays coll
   await shot(page, `browser-1100`, false)
 })
 
-test('narrow desktop with every optional page on: 工作 and 待处理 show tabs, configuration pages live in 设置', async ({ page }) => {
+test('narrow desktop with every optional page on: 工作 is one list, configuration pages live in 设置', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   await installShellApi(page, { moreFeatures: true })
   await page.goto('/#tasks')
   const nav = primaryNav(page)
   await expect(nav.getByRole('button')).toHaveText(['对话', '工作', /^待处理/])
   await expect(nav.getByRole('button', { name: '密钥', exact: true })).toHaveCount(0)
-  await expect(page.locator('.shell-subnav').getByRole('button')).toHaveText(['任务', '工作流'])
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '工作' })).toBeVisible()
   // 待处理 is one page. The old #approvals link still opens it and keeps the hash.
   await page.goto('/#approvals')
   await expect(page).toHaveURL(/#approvals$/)

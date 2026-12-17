@@ -6,7 +6,7 @@ type Workflow = {
   id: string; title: string; state: string; revision: number; updated_at: number
   steps: Step[]; replayed?: boolean
 }
-type Props = { token: string }
+type Props = { token: string; focusId?: string }
 
 const demoPlan: { kind: StepKind; label: string }[] = [
   { kind: 'documents', label: 'Review generic supporting-document checklist (no personal files)' },
@@ -104,7 +104,7 @@ function actions(item: Workflow): string[] {
   return []
 }
 
-export function WorkflowPanel({ token }: Props) {
+export function WorkflowPanel({ token, focusId }: Props) {
   const [items, setItems] = useState<Workflow[]>([])
   const [selectedId, setSelectedId] = useState('')
   const [title, setTitle] = useState('New personal workflow')
@@ -147,15 +147,19 @@ export function WorkflowPanel({ token }: Props) {
     try {
       const data = await request<{ items: Workflow[] }>('/api/workflows')
       setItems(data.items)
-      setSelectedId(prev => data.items.some(item => item.id === prev) ? prev : data.items[0]?.id || '')
+      setSelectedId(prev => {
+        const preferred = focusId || prev
+        return data.items.some(item => item.id === preferred) ? preferred : data.items[0]?.id || ''
+      })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load workflows')
     } finally {
       setLoading(false)
     }
-  }, [request])
+  }, [request, focusId])
 
   useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => { if (focusId) setSelectedId(focusId) }, [focusId])
   const current = items.find(item => item.id === selectedId)
   const step = current ? nextStep(current) : undefined
   const completedCount = current?.steps.filter(item => item.state === 'completed').length ?? 0

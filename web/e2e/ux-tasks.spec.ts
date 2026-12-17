@@ -281,7 +281,7 @@ async function openTasks(page: Page) {
   }
   // Tasks lives under 更多 on desktop and inside the 更多 sheet on phones.
   await openPage(page, '任务')
-  await expect(page.locator('.stream-panel > .event-stream')).toBeVisible()
+  await expect(page.locator('.work-page > .event-stream')).toBeVisible()
 }
 
 /** The panel is a drawer on phones (and collapsed below 1200px) after the shell pass: open it if it is off screen. */
@@ -356,7 +356,7 @@ for (const size of WIDTHS) {
     test('任务 view: running job with tool events', async ({ page }) => {
       await installApi(page, { job: 'running', takeover: 'disabled', liveScreen: true }, frame)
       await openTasks(page)
-      const stream = page.locator('.stream-panel > .event-stream')
+      const stream = page.locator('.work-page > .event-stream')
       await expect(stream.getByText('Coder 正在处理…')).toBeVisible()
       await expect(stream.getByText('运行命令').first()).toBeVisible()
       await expect(stream.getByText('读取文件')).toBeVisible()
@@ -574,4 +574,78 @@ test('mobile drawer (mobile UI on) keeps the panel inside the drawer', async ({ 
   await expect(drawer.getByText('需要你确认：应用这些改动？')).toBeVisible()
   await expectNoHorizontalOverflow(page)
   await shoot(page, 'mobile-drawer', 390)
+})
+
+test('#tasks selects a chat code-change and 回到对话 opens that conversation', async ({ page }) => {
+  const token = 'ux-tasks-chat-job-token-0001'
+  await page.addInitScript(value => { sessionStorage.setItem('conveyor-token', value) }, token)
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (path === '/api/system/status') {
+      return json({
+        uptime_seconds: 120, load_average: [0.1, 0.1, 0.1], cpu_count: 2,
+        memory: { total: 8_000_000_000, available: 4_000_000_000 },
+        disk: { total: 100_000_000_000, used: 10_000_000_000, free: 90_000_000_000 },
+        queue: { depth: 0, paused: false, states: {} },
+        channels: { telegram: { configured: false }, feishu: { configured: false } },
+        nodes: [],
+        features: { agents: false, routines: false, agent_supervisor: false, workflows: false },
+      })
+    }
+    if (path === '/api/sessions') {
+      return json({
+        sessions: [{
+          id: 'web:web-console:webchat-login',
+          channel: 'web',
+          title: '登录提示改成中文',
+          created_at: '2026-11-10T09:00:00+00:00',
+          last_activity: '2026-11-10T09:20:00+00:00',
+          job_count: 1,
+          message_count: 2,
+          source_chat_id: 'webchat-login',
+          latest_job: { id: 'job-chat-fix', state: 'completed', mode: 'fix', prompt_preview: '把登录提示改成中文' },
+        }],
+      })
+    }
+    if (path === '/api/jobs') {
+      return json({
+        jobs: [{
+          id: 'job-chat-fix',
+          state: 'completed',
+          mode: 'fix',
+          channel: 'web',
+          chat_id: 'web:web-console:webchat-login',
+          created_at: '2026-11-10T09:10:00+00:00',
+          updated_at: '2026-11-10T09:20:00+00:00',
+          prompt_preview: '把登录提示改成中文',
+          changed_files: [{ status: 'M', path: 'web/src/Login.tsx' }],
+        }],
+      })
+    }
+    if (path === '/api/events/stream') return route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: '' })
+    if (path.endsWith('/events')) return json({ events: [] })
+    if (path === '/api/chat/history') return json({ session_id: 'web:web-console:webchat-login', messages: [] })
+    if (path === '/api/approvals') return json({ approvals: [] })
+    if (path === '/api/agents') return json({ enabled: false, agents: [] })
+    if (path === '/api/nodes') return json({ nodes: [] })
+    if (path === '/api/computer/status') return json({ armed: false, arm_remaining_seconds: 0, screenshots: [] })
+    return json({})
+  })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/#tasks')
+  const list = page.getByRole('region', { name: '工作' })
+  const row = list.getByRole('button', { name: '打开：登录提示改成中文' })
+  await expect(row).toContainText('等你看差异')
+  await expect(row).toHaveAttribute('aria-current', 'true')
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  const back = list.getByRole('button', { name: '回到对话' })
+  const box = await back.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.height).toBeGreaterThanOrEqual(40)
+  await back.click()
+  await expect(page).toHaveURL(/#chat$/)
 })

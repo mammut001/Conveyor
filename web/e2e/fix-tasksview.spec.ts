@@ -52,7 +52,7 @@ async function openTasks(page: Page) {
     await page.addStyleTag({ content: '.workbench-modebar { display: none !important; } .primary-interface .app-shell { height: 100dvh !important; }' })
   }
   await openPage(page, '任务')
-  await expect(page.locator('.stream-panel > .event-stream')).toBeVisible()
+  await expect(page.locator('.work-page > .event-stream')).toBeVisible()
 }
 
 async function shoot(page: Page, name: string) {
@@ -108,7 +108,7 @@ test('one failed agents poll does not move the owner off 任务', async ({ page 
   })
   await expect.poll(() => failures, { timeout: 10_000 }).toBeGreaterThanOrEqual(2)
   await expect(box).toBeVisible()
-  await expect(page.locator('.stream-panel > .event-stream')).toBeVisible()
+  await expect(page.locator('.work-page > .event-stream')).toBeVisible()
 })
 
 test('older failure does not stay above a later successful run', async ({ page }) => {

@@ -115,10 +115,10 @@ test('desktop: 待处理 shows how many goals wait, updates on the next poll and
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  // The only count is on 待处理. 项目 stays a plain tab.
+  // The only count is on 待处理. 工作 has no 项目 tab.
   const pendingButton = nav.getByRole('button', { name: /^待处理/ })
-  const projectButton = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
-  await expect(projectButton.locator('.shell-nav-badge')).toHaveCount(0)
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^项目/ })).toHaveCount(0)
   await expect(pendingButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toBeVisible()
   await expect(pendingButton.getByRole('img', { name: '有 2 个目标在等你回复' })).toHaveText('2')
   await expect(page).toHaveTitle('(2) 任务 · Conveyor 控制台')
@@ -133,9 +133,10 @@ test('desktop: 待处理 shows how many goals wait, updates on the next poll and
   await expect(page).toHaveTitle('(3) 任务 · Conveyor 控制台')
   expect(fixture.goalRequests).toBeGreaterThan(before)
 
-  // Clicking 项目 opens the 项目 page as before; the prefix stays.
-  await projectButton.click()
-  await expect(projectButton).toHaveAttribute('aria-current', 'page')
+  // Opening that goal from the one 工作 list lands on 项目; the prefix stays.
+  const goalRow = page.getByRole('region', { name: '工作' }).getByRole('button', { name: '打开：目标 goal-waiting-1', exact: true })
+  await goalRow.click()
+  await expect(goalRow).toHaveAttribute('aria-current', 'true')
   await expect(page).toHaveURL(/#code$/)
   await expect(page).toHaveTitle('(3) 项目 · Conveyor 控制台')
 })
@@ -147,10 +148,10 @@ test('no badge and no title prefix when nothing waits; the badge disappears when
   await page.goto('/#tasks')
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  const projectButton = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
-  await expect(projectButton).toBeVisible()
+  await expect(page.getByRole('region', { name: '工作' })).toBeVisible()
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
   await expect.poll(() => fixture.goalRequests).toBeGreaterThan(0)
-  await expect(projectButton.locator('.shell-nav-badge')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^项目/ })).toHaveCount(0)
   await expect(page.getByRole('img', { name: /个目标在等你回复/ })).toHaveCount(0)
   await expect(page).toHaveTitle('任务 · Conveyor 控制台')
 
@@ -221,9 +222,9 @@ test('phone: the bottom 待处理 tab carries the badge without horizontal overf
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(PHONE.width)
 
-  const projectTab = page.locator('.shell-subnav').getByRole('button', { name: /^项目/ })
+  const projectTab = page.getByRole('region', { name: '工作' }).getByRole('button', { name: '打开：目标 goal-waiting-1', exact: true })
   await projectTab.click()
-  await expect(projectTab).toHaveAttribute('aria-current', 'page')
+  await expect(projectTab).toHaveAttribute('aria-current', 'true')
   await expect(workTab).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveTitle('(12) 项目 · Conveyor 控制台')
   const overflowOnProject = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)

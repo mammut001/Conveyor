@@ -200,7 +200,7 @@ test('historical run review keeps cumulative chain approvals scoped to the sessi
   await expect(page.getByText(/只作用于运行 q2/)).toBeVisible()
   expect(fixture.decisions).toEqual([])
 
-  await page.getByRole('button', { name: /Telegram refinement session/ }).click()
+  await page.locator('.session-item').filter({ hasText: 'Telegram refinement session' }).click()
   await expect(page.getByRole('heading', { name: 'Telegram refinement session' })).toBeVisible()
   await expect(page.getByText(/^需要你确认：/)).toHaveCount(0)
   await expect(page.getByRole('group', { name: '本会话的运行记录' }).getByRole('button')).toHaveCount(2)
@@ -211,7 +211,7 @@ test('historical run review keeps cumulative chain approvals scoped to the sessi
   await expect(page.getByText('正在继续修改 · 第 2 轮', { exact: true })).toHaveCount(0)
   expect(fixture.decisions).toContainEqual({ job_id: 'q4', action: 'discard:approve' })
 
-  await page.getByRole('button', { name: /Web refinement session/ }).click()
+  await page.locator('.session-item').filter({ hasText: 'Web refinement session' }).click()
   await expect(page.getByText(/^需要你确认：/)).toBeVisible()
   await page.getByRole('group', { name: '本会话的运行记录' }).getByRole('button').last().click()
   await page.getByRole('button', { name: '拒绝', exact: true }).click()
@@ -234,7 +234,7 @@ test('a late session response cannot replace the newly selected session', async 
   await unlock(page)
   await expect.poll(() => fixture.webDetailStarted).toBe(true)
   await expect.poll(() => fixture.delayedWebDetail).toBe(true)
-  await page.getByRole('button', { name: /Telegram refinement session/ }).click()
+  await page.locator('.session-item').filter({ hasText: 'Telegram refinement session' }).click()
   await expect(page.getByRole('heading', { name: 'Telegram refinement session' })).toBeVisible()
   await expect(page.getByRole('group', { name: '本会话的运行记录' }).getByRole('button').first()).toContainText('Telegram turn two')
   await page.waitForTimeout(1100)
@@ -266,7 +266,7 @@ test('mobile navigation and session drawer remain keyboard reachable', async ({ 
   await expect(navigation.getByRole('button', { name: /更多/ })).toBeFocused()
   await page.getByRole('button', { name: '会话列表' }).click()
   await expect(page.getByRole('dialog', { name: '会话' })).toBeVisible()
-  await expect(page.getByRole('button', { name: /Web refinement session/ })).toBeVisible()
+  await expect(page.locator('.session-item').filter({ hasText: 'Web refinement session' })).toBeVisible()
 })
 
 test('session history API failures are visible and recover without a false empty state', async ({ page }) => {
