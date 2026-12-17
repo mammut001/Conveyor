@@ -75,34 +75,52 @@ export function WorkList({
 
   useEffect(() => {
     let cancelled = false
-    const failed: { label: string; raw: string }[] = []
-    const load = async (label: string, path: string, keys: string[]) => {
+    let inFlight = false
+    const refresh = async () => {
+      if (inFlight) return
+      inFlight = true
+      const failed: { label: string; raw: string }[] = []
+      const load = async (label: string, path: string, keys: string[]) => {
+        try {
+          return await readList(token, path, keys)
+        } catch (err) {
+          failed.push({ label, raw: err instanceof Error ? err.message : '请求失败' })
+          return []
+        }
+      }
       try {
-        return await readList(token, path, keys)
-      } catch (err) {
-        failed.push({ label, raw: err instanceof Error ? err.message : '请求失败' })
-        return []
+        const [nextGoals, nextTasks, nextRepos, nextJobs, nextSessions, nextFlows] = await Promise.all([
+          supervisor ? load('目标', '/api/supervisor/goals', ['goals']) : Promise.resolve([]),
+          supervisor ? load('任务', '/api/supervisor/tasks', ['tasks']) : Promise.resolve([]),
+          supervisor ? load('仓库', '/api/supervisor/repositories', ['repositories']) : Promise.resolve([]),
+          load('改代码', '/api/jobs', ['jobs']),
+          load('会话', '/api/sessions', ['sessions']),
+          workflows ? load('工作流', '/api/workflows', ['items', 'workflows']) : Promise.resolve([]),
+        ])
+        if (cancelled) return
+        setGoals(nextGoals)
+        setTasks(nextTasks)
+        setRepos(nextRepos)
+        setJobs(nextJobs)
+        setSessions(nextSessions)
+        setFlows(nextFlows)
+        setProblem(problemFrom(failed))
+      } finally {
+        inFlight = false
       }
     }
-    void (async () => {
-      const [nextGoals, nextTasks, nextRepos, nextJobs, nextSessions, nextFlows] = await Promise.all([
-        supervisor ? load('目标', '/api/supervisor/goals', ['goals']) : Promise.resolve([]),
-        supervisor ? load('任务', '/api/supervisor/tasks', ['tasks']) : Promise.resolve([]),
-        supervisor ? load('仓库', '/api/supervisor/repositories', ['repositories']) : Promise.resolve([]),
-        load('改代码', '/api/jobs', ['jobs']),
-        load('会话', '/api/sessions', ['sessions']),
-        workflows ? load('工作流', '/api/workflows', ['items', 'workflows']) : Promise.resolve([]),
-      ])
-      if (cancelled) return
-      setGoals(nextGoals)
-      setTasks(nextTasks)
-      setRepos(nextRepos)
-      setJobs(nextJobs)
-      setSessions(nextSessions)
-      setFlows(nextFlows)
-      setProblem(problemFrom(failed))
-    })()
-    return () => { cancelled = true }
+    void refresh()
+    // The list shows live goal/task/job states. Keep it fresh while visible; stop in the background.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh()
+    }, 5000)
+    const onVisibility = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [token, supervisor, workflows])
 
   const names = useMemo(() => {
