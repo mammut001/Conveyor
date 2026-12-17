@@ -1328,3 +1328,123 @@ test('mock fixture: the 目标 tab shows no English goal/iteration words', async
   expect(visibleText).toContain('第 2 轮')
   expect(visibleText).toContain('需要你决定')
 })
+
+test('one 工作 list groups a running goal and a failed check, and opens the existing 目标 page', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  const goal = {
+    ...RUNNING_GOAL,
+    id: 'goal-mock-round-3',
+    iterations_used: 3,
+    iterations: [1, 2, 3].map(n => ({ ...RUNNING_GOAL.iterations[0], n, task_id: `goal-task-${n}` })),
+  }
+  const failedCheck: SupervisorTaskDetail = {
+    ...GOAL_TASK_1,
+    id: 'task-check-failed',
+    goal: '补上首页的自动检查',
+    state: 'failed',
+    stage: 'validation',
+    error: 'npm test exited 1',
+    updated_at: '2026-11-10T08:30:00+00:00',
+  }
+  await installGoalsMockFixture(page, {
+    initialGoalsByWt: { 'wt-fix-console': [goal] },
+    initialTasksByWt: { 'wt-fix-console': [failedCheck] },
+  })
+  await page.goto('/#code')
+
+  const list = page.getByRole('region', { name: '工作' })
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  const group = list.getByRole('group', { name: 'Conveyor' })
+  const goalRow = group.getByRole('button', { name: '打开：首页加载时间降到 1 秒以内' })
+  await expect(goalRow).toContainText('进行中')
+  await expect(goalRow).toContainText('正在跑第 3 轮')
+  await expect(goalRow).toHaveAttribute('aria-current', 'true')
+  const checkRow = group.getByRole('button', { name: '打开：补上首页的自动检查' })
+  await expect(checkRow).toContainText('检查没过')
+
+  await goalRow.click()
+  await expect(page).toHaveURL(/#code$/)
+  await expect(page.getByRole('tab', { name: '目标' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('region', { name: '目标进度' })).toContainText('首页加载时间降到 1 秒以内')
+
+  await page.getByRole('tab', { name: '任务与结果' }).click()
+  await expect(page.getByRole('tab', { name: '任务与结果' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#sup-auto-checks > summary')).toContainText('自动检查')
+
+  await page.setViewportSize(PHONE)
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+  expect(overflow).toBe(true)
+  const box = await goalRow.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.height).toBeGreaterThanOrEqual(40)
+  expect(box!.width).toBeGreaterThanOrEqual(40)
+})
+
+test('opening a failed check still shows 自动检查 and 合并到主分支 when a finished round can merge', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  const failedCheck: SupervisorTaskDetail = {
+    ...GOAL_TASK_1,
+    id: 'task-check-failed',
+    goal: '补上首页的自动检查',
+    state: 'failed',
+    stage: 'validation',
+    error: 'validation failed',
+    updated_at: '2026-11-10T09:40:00+00:00',
+  }
+  await installGoalsMockFixture(page, {
+    initialTasksByWt: { 'wt-fix-console': [GOAL_TASK_2, failedCheck] },
+  })
+  await page.goto('/#code')
+
+  const row = page.getByRole('region', { name: '工作' }).getByRole('button', { name: '打开：补上首页的自动检查' })
+  await expect(row).toContainText('检查没过')
+  await expect(row).toHaveAttribute('aria-current', 'true')
+  await row.click()
+  await expect(page).toHaveURL(/#code$/)
+  await expect(page.getByRole('tab', { name: '任务与结果' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#sup-auto-checks > summary')).toContainText('自动检查')
+  await expect(page.getByRole('button', { name: '合并到主分支…' })).toBeVisible()
+})
+
+test('a failed source shows one Chinese line and the other rows stay', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  await installGoalsMockFixture(page)
+  await page.route('**/api/supervisor/goals*', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path !== '/api/supervisor/goals') return route.fallback()
+    return route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'database is locked' }),
+    })
+  })
+  await page.route('**/api/jobs*', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path !== '/api/jobs') return route.fallback()
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [{
+          id: 'job-login-hint',
+          state: 'running',
+          mode: 'fix',
+          channel: 'web',
+          chat_id: 'web:web-console:agent-default',
+          created_at: '2026-11-10T09:00:00+00:00',
+          updated_at: '2026-11-10T09:05:00+00:00',
+          prompt_preview: '把登录页的错误提示改成中文',
+        }],
+      }),
+    })
+  })
+  await page.goto('/#code')
+
+  const note = page.locator('.work-note')
+  await expect(note).toHaveCount(1)
+  await expect(note).toContainText('目标没加载出来，其他的还在。')
+  await expect(note.locator('pre')).toBeHidden()
+  await note.locator('summary').click()
+  await expect(note.locator('pre')).toContainText('database is locked')
+  await expect(page.getByRole('button', { name: '打开：把登录页的错误提示改成中文' })).toBeVisible()
+})

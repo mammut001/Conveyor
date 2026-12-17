@@ -419,7 +419,25 @@
 
 /* Every page scrolls inside the middle column (the column itself never grows). */
 .primary-interface .stream-panel > :not(.stream-header):not(.composer) { min-height: 0; }
-.primary-interface .stream-panel > :not(.stream-header):not(.composer):not(.event-stream):not(.stream-chat-column) { overflow-y: auto; }
+.primary-interface .stream-panel > :not(.stream-header):not(.composer):not(.event-stream):not(.stream-chat-column):not(.work-page) { overflow-y: auto; }
+/* 工作: the list and the existing detail share one column. The detail keeps its own scroller. */
+.primary-interface .stream-panel > .work-page {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.primary-interface .work-page > .work-list { flex: 0 0 auto; overflow: visible; }
+.primary-interface .work-page > .event-stream,
+.primary-interface .work-page > .sup-workspace,
+.primary-interface .work-page > .workflow-panel,
+.primary-interface .work-page > .welcome-state {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+.primary-interface .work-page > .composer { flex: 0 0 auto; }
 .primary-interface .stream-panel > .stream-chat-column { overflow: hidden !important; }
 
 /* Page header: one line — title, task state, a muted subtitle; 详情 toggle on the right. */

@@ -515,7 +515,9 @@ test('mock fixture: repo/worktree tree selection, register repo, create managed 
   await page.goto('/#code')
   const nav = page.getByRole('navigation', { name: '主导航' })
   await expect(nav.getByRole('button', { name: /工作/ })).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByRole('navigation', { name: '工作分区' }).getByRole('button', { name: /^项目/ })).toHaveAttribute('aria-current', 'page')
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '工作' })).toBeVisible()
+  await expect(page).toHaveURL(/#code$/)
 
   // Default selected worktree is the managed unlocked wt-fix-console
   await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()
@@ -553,10 +555,11 @@ test('mock fixture: repo/worktree tree selection, register repo, create managed 
   await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()
   await expect(goalBox).toHaveValue('')
 
-  // Wait past the 700ms delayed response from feat/no-chat-binding: it must NOT paint into fix/console
+  // Wait past the 700ms delayed response from feat/no-chat-binding: it must NOT paint into fix/console.
+  // The unified 工作 list is allowed to show that running task; the workspace itself must stay empty of it.
   await page.waitForTimeout(850)
   await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()
-  await expect(page.getByText('只属于 no-chat 分支的延迟任务')).toHaveCount(0)
+  await expect(page.locator('.sup-workspace').getByText('只属于 no-chat 分支的延迟任务')).toHaveCount(0)
 
   // Switching back to feat/supervisor-e2e restores its isolated draft
   await page.locator('.sup-worktree-item').filter({ hasText: 'feat/supervisor-e2e' }).click()

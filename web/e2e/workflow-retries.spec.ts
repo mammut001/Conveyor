@@ -167,3 +167,63 @@ test('workflow studio keeps checklist prominent and secondary actions discoverab
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
 })
+
+test('#workflows selects the waiting workflow row and keeps it on one page', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('conveyor-token', 'workflow-row-token-0001')
+  })
+  await page.route('**/api/**', async (route: Route) => {
+    const path = new URL(route.request().url()).pathname
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (path === '/api/system/status') {
+      return json({
+        uptime_seconds: 120, load_average: [0.1, 0.1, 0.1], cpu_count: 2,
+        memory: { total: null, available: null },
+        disk: { total: 1024, used: 0, free: 1024 },
+        queue: { depth: 0, paused: false, states: {} },
+        channels: { telegram: { configured: false }, feishu: { configured: false } },
+        nodes: [],
+        features: { workflows: true, agents: false, agent_supervisor: false },
+      })
+    }
+    if (path === '/api/workflows' && route.request().method() === 'GET') {
+      return json({
+        items: [{
+          id: 'a'.repeat(32),
+          title: '等你确认签证材料',
+          state: 'waiting_for_human',
+          revision: 2,
+          updated_at: 1_763_000_000,
+          steps: [{ ordinal: 0, kind: 'human', label: '等你确认这一步', state: 'ready', attempts: 0 }],
+        }],
+      })
+    }
+    if (path === '/api/sessions') return json({ sessions: [] })
+    if (path === '/api/jobs') return json({ jobs: [] })
+    if (path === '/api/agents') return json({ enabled: false, agents: [] })
+    if (path === '/api/approvals') return json({ approvals: [] })
+    if (path === '/api/nodes') return json({ nodes: [] })
+    if (path === '/api/computer/status') return json({ armed: false, arm_remaining_seconds: 0, screenshots: [] })
+    return json({})
+  })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/#workflows')
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  const row = page.getByRole('region', { name: '工作' }).getByRole('button', { name: '打开：等你确认签证材料' })
+  await expect(row).toContainText('等你')
+  await expect(row).toContainText('等你处理')
+  await expect(row).toHaveAttribute('aria-current', 'true')
+  await expect(page.getByRole('heading', { name: '等你确认签证材料' })).toBeVisible()
+  await row.click()
+  await expect(page).toHaveURL(/#workflows$/)
+  await expect(page.getByRole('heading', { name: '等你确认签证材料' })).toBeVisible()
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(overflow).toBeLessThanOrEqual(1)
+  const box = await row.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.height).toBeGreaterThanOrEqual(40)
+})

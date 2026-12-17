@@ -1,0 +1,108 @@
+.work-list {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 12px 4px;
+}
+
+.work-note,
+.work-empty {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.work-note {
+  color: var(--text, #3a2e24);
+}
+
+.work-note summary {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.work-note pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.work-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.work-group-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.work-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.work-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.work-list .work-row,
+.work-list .work-back {
+  min-height: 40px;
+  min-width: 40px;
+  box-sizing: border-box;
+}
+
+.work-row {
+  flex: 1 1 220px;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.work-row[aria-current='true'] {
+  border-color: currentColor;
+}
+
+.work-row-title {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.work-row-status,
+.work-row-next {
+  font-size: 13px;
+}
+
+.work-back {
+  padding: 8px 12px;
+}

@@ -153,11 +153,11 @@ test('desktop top bar shows 对话/工作/待处理 (+设置, 锁定); 设置 li
   await expect(menu).toBeHidden()
   await expect(settingsBtn).toHaveClass(/active/)
 
-  // 工作 holds 项目 and 任务 as tabs under the page title.
+  // 工作 is one list. 项目 and 任务 are rows and hashes, not tabs.
   await nav.getByRole('button', { name: '工作' }).click()
   await expect(page).toHaveURL(/#code$/)
-  const tabs = page.locator('.shell-subnav')
-  await expect(tabs.getByRole('button')).toHaveText(['项目', '任务'])
+  await expect(page.locator('.shell-subnav')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '工作' })).toBeVisible()
   await openPage(page, '任务')
   await expect(page).toHaveURL(/#tasks$/)
   await expect(nav.getByRole('button', { name: '工作' })).toHaveAttribute('aria-current', 'page')
