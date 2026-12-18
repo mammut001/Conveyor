@@ -2727,7 +2727,7 @@ def list_scoped_tasks(
     clean_state: str | None = None
     if state:
         clean_state = state.strip()
-        if clean_state not in ags.STATES:
+        if clean_state not in ags.TASK_STATES:
             raise SupervisorServiceError(
                 HTTPStatus.BAD_REQUEST,
                 f"不知道的筛选状态：{clean_state}",

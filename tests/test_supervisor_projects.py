@@ -13,6 +13,7 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
 
+from conveyor.agents import agent_supervisor as ags
 from conveyor.agents.supervisor_service import (
     SupervisorServiceError,
     _project_git_env,
@@ -470,6 +471,44 @@ class ManagedProjectHttpTests(unittest.TestCase):
         }), "origin")
         self.assertEqual(reason({"Host": "app.example", "Origin": "not a url"}), "origin")
         self.assertIsNone(reason({}))
+
+    def test_task_list_filters_a_known_state(self) -> None:
+        settings = _make_settings(self.root / "http-state")
+        harness = _HttpHarness(settings)
+        self._harnesses.append(harness)
+        repo = self.root / "repo"
+        repo.mkdir()
+        waiting = ags.create_task(settings, goal="还在等", repo_path=str(repo))
+        stopped = ags.create_task(settings, goal="已经停", repo_path=str(repo))
+        ags.transition(settings, stopped["id"], "cancelled")
+
+        status, body = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=pending_dispatch"
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual([item["id"] for item in body["tasks"]], [waiting["id"]])
+        self.assertEqual(body["count"], 1)
+
+        other_status, other = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=cancelled"
+        )
+        self.assertEqual(other_status, 200, other)
+        self.assertEqual([item["id"] for item in other["tasks"]], [stopped["id"]])
+
+    def test_task_list_rejects_an_unknown_state(self) -> None:
+        settings = _make_settings(self.root / "http-bad-state")
+        harness = _HttpHarness(settings)
+        self._harnesses.append(harness)
+        repo = self.root / "repo"
+        repo.mkdir()
+        ags.create_task(settings, goal="还在", repo_path=str(repo))
+
+        status, body = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=not-a-state"
+        )
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_state")
+        self.assertNotIn("AttributeError", json.dumps(body))
 
 
 if __name__ == "__main__":
