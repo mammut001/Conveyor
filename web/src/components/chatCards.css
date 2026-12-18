@@ -76,6 +76,10 @@
   background: transparent;
   border: 0;
 }
+.conv-agent-menu-create {
+  border-top: 1px solid #eadfd8;
+  margin-top: 4px;
+}
 .chat-mention-list {
   display: flex;
   flex-wrap: wrap;

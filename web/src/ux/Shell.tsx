@@ -6,7 +6,7 @@ import { FormattedText } from '../components/FormattedText'
 import { PwaNotifications } from '../components/PwaNotifications'
 import { leavePwa } from '../pwa'
 import { AgentLibrary } from '../components/AgentLibrary'
-import { AgentAvatar, AgentDialog, AgentList, agentTag, relativeTime, type Agent, type AgentDraft } from '../components/AgentList'
+import { AgentAvatar, AgentDialog, agentTag, relativeTime, type Agent, type AgentDraft } from '../components/AgentList'
 import { RuntimeOwnerCard } from '../components/RuntimeOwnerCard'
 import { TranscriptPanel } from '../components/TranscriptPanel'
 import { terminalJobState, type TranscriptMessage } from '../runtime'
@@ -676,9 +676,7 @@ export function ConsoleShell({
       <aside ref={sessionsDrawerRef} id="shell-side-panel" tabIndex={sessionsDrawerOpen ? -1 : undefined} role={sessionsDrawerOpen ? 'dialog' : undefined} aria-modal={sessionsDrawerOpen ? true : undefined} aria-label={agentState.enabled ? '助手' : '会话'} className={`sessions-panel panel ${sessionsDrawerOpen ? 'drawer-open' : ''}`}>
         {/* In the phone drawer the list heading doubles as the drawer header (title, 新建, close). */}
         {agentState.enabled
-          ? (view === 'chat'
-            ? <ConversationList token={token} agents={agentState.agents} selectedSessionId={conversationSession || selectedAgent?.session_id || ''} onSelect={chooseConversation} onNewAgent={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEditAgent={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />
-            : <AgentList agents={agentState.agents} selectedId={selectedAgent?.id || ''} onSelect={selectAgent} onNew={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEdit={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />)
+          ? <ConversationList token={token} agents={agentState.agents} selectedSessionId={conversationSession || selectedAgent?.session_id || ''} onSelect={chooseConversation} onNewAgent={() => { setSessionsDrawerOpen(false); setAgentDialog({}) }} onEditAgent={agent => { setSessionsDrawerOpen(false); setAgentDialog({ agent }) }} headerEnd={listDrawerClose} />
           : <>
         <div className="panel-heading session-list-heading"><h2>会话</h2><button type="button" className="agent-new-btn" onClick={() => { selectSession('', ''); setCreatingSession(true); setPrompt(''); setSessionsDrawerOpen(false); }} aria-label="新建会话" title="新建会话"><span aria-hidden="true">+</span> 新建</button>{listDrawerClose}</div>
         <div className="session-list">

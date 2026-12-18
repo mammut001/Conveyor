@@ -134,7 +134,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
       <div className="panel-heading agent-list-heading">
         <h2>对话</h2>
         <span style={{ position: 'relative' }}>
-          <button type="button" className="agent-new-btn" disabled={creating || !agents.length} aria-expanded={menu} aria-controls={menuId} onClick={() => setMenu(open => !open)}>
+          <button type="button" className="agent-new-btn" disabled={creating} aria-expanded={menu} aria-controls={menuId} onClick={() => setMenu(open => !open)}>
             <span aria-hidden="true">+</span> 新建对话
           </button>
           {menu && (
@@ -142,12 +142,10 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
               {agents.map(agent => (
                 <button key={agent.id} type="button" role="menuitem" onClick={() => void create(agent)}>{agent.name}</button>
               ))}
+              <button type="button" role="menuitem" className="conv-agent-menu-create" onClick={() => { setMenu(false); onNewAgent() }}>新建助手</button>
             </div>
           )}
         </span>
-        <button type="button" className="agent-new-btn" onClick={onNewAgent} aria-label="新建助手" title="新建助手">
-          <span aria-hidden="true">+</span> 新建
-        </button>
         {headerEnd}
       </div>
       {note && (
@@ -197,7 +195,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
                 </span>
               </button>
               {agent && (
-                <button type="button" className="agent-edit-btn" title="编辑助手" aria-label={`编辑 ${agent.name}`} onClick={() => onEditAgent(agent)}>
+                <button type="button" className="agent-edit-btn" title={`编辑助手 ${agent.name}`} aria-label={`编辑 ${agent.name}`} onClick={() => onEditAgent(agent)}>
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
                     <path d="M10.9 2.6a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5 2.5 13.5l1-3.1 7.4-7.8Z" />
                     <path d="M9.6 4l2.4 2.4" />

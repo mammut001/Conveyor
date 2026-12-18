@@ -170,7 +170,8 @@ for (const [view, path, over] of RAW_CASES) {
 test('agent dialog: duplicate names, name limit with counter, folder rules, existence warning', async ({ page }) => {
   await install(page)
   await goto(page, 'chat')
-  await page.getByRole('button', { name: '新建助手' }).click()
+  await page.getByRole('button', { name: '新建对话' }).click()
+  await page.getByRole('menuitem', { name: '新建助手' }).click()
   const dialog = page.getByRole('dialog', { name: '新建助手' })
   const name = dialog.getByLabel('名称')
   await expect(name).toHaveAttribute('maxlength', '60')
