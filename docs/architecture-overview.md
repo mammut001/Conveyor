@@ -19,7 +19,7 @@ flowchart LR
     IM --> EX[可配置执行器]
 ```
 
-Supervisor 已接入 Web：在「项目」页派发任务后，服务端的后台 worker 会运行下面的流程（见下一节）。真实执行器与真实任务的端到端验证仍未完成。角色定义位于 `skills/agent-supervisor.md`，运行时代码位于 `conveyor/agents/supervisor/runtime/`，旧路径 `conveyor/agents/agent_supervisor.py` 仍可导入。服务层仍在 `conveyor/agents/supervisor_service.py`。模型和执行器按角色配置，不应将任何单一模型或产品写成项目必需的“大脑”。
+Supervisor 已接入 Web：在「项目」页派发任务后，服务端的后台 worker 会运行下面的流程（见下一节）。真实执行器与真实任务的端到端验证仍未完成。角色定义位于 `skills/agent-supervisor.md`，运行时代码位于 `conveyor/agents/supervisor/runtime/`，旧路径 `conveyor/agents/agent_supervisor.py` 仍可导入。服务层位于 `conveyor/agents/supervisor/service/`，旧路径 `conveyor/agents/supervisor_service.py` 仍可导入。模型和执行器按角色配置，不应将任何单一模型或产品写成项目必需的“大脑”。
 
 ## 本地 Supervisor 代码：实际边界
 
@@ -37,7 +37,7 @@ flowchart LR
     FLOW --> DB
 ```
 
-- `run_supervisor_flow` 实现分析、实现、审阅及有限修复循环，并把状态与交接记录写入 Supervisor SQLite。Web 派发后，`conveyor/agents/supervisor_service.py` 中的 `SupervisorWorkerManager` 会唤醒后台 worker，由它领取任务并调用该函数；同时最多运行 2 个流程（`MAX_CONCURRENT_FLOWS`）。worker 首次启动时会执行一次 `recover_on_startup`。
+- `run_supervisor_flow` 实现分析、实现、审阅及有限修复循环，并把状态与交接记录写入 Supervisor SQLite。Web 派发后，`conveyor/agents/supervisor/service/` 中的 `SupervisorWorkerManager`（`conveyor/agents/supervisor_service.py` 仍可导入） 会唤醒后台 worker，由它领取任务并调用该函数；同时最多运行 2 个流程（`MAX_CONCURRENT_FLOWS`）。worker 首次启动时会执行一次 `recover_on_startup`。
 - 仓库中的 smoke（如 `scripts/supervisor_pool_smoke.py`）用假 CLI 走通这一流程。真实模型只在 `scripts/agent_supervisor_live.py --run-real-models` 下运行。
 - 接口行为：`dispatch` 返回 202 并唤醒 worker；`cancel` 返回 200 并终止进程组；直接 `transition` 返回 409；部署阶段的浏览器修改返回 409。部署阶段只是数据库记录，不等于自动完成部署。
 - 网页入口：「项目」页（`code` 视图，在 `features.agent_supervisor` 开启时显示）；「执行者」页（`workers` 视图）管理执行者池。见 `web/src/App.tsx` 与 `web/src/ux/shellNav.tsx`。
