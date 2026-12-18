@@ -842,7 +842,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
                 )
         finally:
             conn.close()
-        with patch.object(ags, "_pgid_alive", return_value=None):
+        with patch("conveyor.agents.supervisor.runtime.process._pgid_alive", return_value=None):
             self.assertFalse(lock_release_safe(settings, str(wt_lock), t_lock["id"]))
             self.assertFalse(release_worktree_lock(settings, str(wt_lock), t_lock["id"]))
 
