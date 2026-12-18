@@ -713,6 +713,16 @@ SUPERVISOR_SERVICE_NAMES = (
 )
 
 
+# These three are assigned with `global` in the module that defines them.
+# The facade's import captures the object at import time, so a later
+# assignment in that module does not update the facade.
+_REBOUND = frozenset({
+    "_CACHED_BOOT_ID",
+    "_DARWIN_LIB",
+    "_MISSING_TOOLS_CACHE",
+})
+
+
 def _public(mod):
     return sorted(name for name in dir(mod) if not name.startswith("__"))
 
@@ -745,7 +755,7 @@ class SupervisorFacadeTests(unittest.TestCase):
             for info in pkgutil.iter_modules(package_path):
                 module = importlib.import_module(f"{package_name}.{info.name}")
                 for name, value in module.__dict__.items():
-                    if name not in frozen_set:
+                    if name not in frozen_set or name in _REBOUND:
                         continue
                     self.assertIs(
                         getattr(facade, name),
