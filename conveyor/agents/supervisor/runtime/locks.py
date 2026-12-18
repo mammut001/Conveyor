@@ -37,7 +37,7 @@ def _can_takeover_lock_row(
     task may be safely taken over. Never opens a nested connection and never
     allows expiry while a confirmed or possibly live writer exists.
     """
-    from conveyor.agents.agent_supervisor import _LIVE
+    from .executions import _LIVE
     w_status = row["writer_status"] if "writer_status" in row.keys() else ""
     w_state = _writer_liveness(
         row["writer_pid"],
@@ -247,7 +247,7 @@ def lock_release_safe(settings: Any, worktree_path: str, task_id: str) -> bool:
 
     Unknown/spawning liveness is NEVER safe for releasing locks.
     """
-    from conveyor.agents.agent_supervisor import _LIVE
+    from .executions import _LIVE
     canonical_wp = _canonical_path(worktree_path)
     if not canonical_wp:
         return True
@@ -284,7 +284,7 @@ def lock_release_safe(settings: Any, worktree_path: str, task_id: str) -> bool:
 
 
 def release_worktree_lock(settings: Any, worktree_path: str, task_id: str | None = None) -> bool:
-    from conveyor.agents.agent_supervisor import _LIVE
+    from .executions import _LIVE
     canonical_wp = _canonical_path(worktree_path)
     if not canonical_wp:
         return True
