@@ -18,6 +18,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -91,7 +92,7 @@ class _TimeboxedGoalBase(unittest.TestCase):
         _init_repo(self.repo_dir)
 
         self.clock = _Clock(datetime(2026, 11, 15, 10, 0, 0, tzinfo=timezone.utc))
-        clock_patch = patch.object(goals, "_now", side_effect=self.clock.now)
+        clock_patch = patch_goal("_now", "store", side_effect=self.clock.now)
         clock_patch.start()
         self.addCleanup(clock_patch.stop)
 

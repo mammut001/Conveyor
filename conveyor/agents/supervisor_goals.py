@@ -51,105 +51,102 @@ from conveyor.core.redaction import redact_text, truncate
 
 log = logging.getLogger("conveyor.supervisor_goals")
 
-GOAL_ID_PREFIX = "goal-"
-
-GOAL_STATES = ("running", "waiting_user", "waiting_quota", "achieved", "stopped", "exhausted", "failed")
-GOAL_RUNNING = "running"
-GOAL_WAITING_USER = "waiting_user"
-GOAL_WAITING_QUOTA = "waiting_quota"
-GOAL_ACHIEVED = "achieved"
-GOAL_STOPPED = "stopped"
-GOAL_EXHAUSTED = "exhausted"
-GOAL_FAILED = "failed"
-GOAL_TERMINAL_STATES = (GOAL_ACHIEVED, GOAL_STOPPED, GOAL_EXHAUSTED, GOAL_FAILED)
-MAX_FINISH_REPORT_BULLETS = 8
-
-GOAL_MODE_OUTCOME = "outcome"
-GOAL_MODE_CONTINUOUS = "continuous"
-GOAL_MODES = (GOAL_MODE_OUTCOME, GOAL_MODE_CONTINUOUS)
-
-STOP_REASON_DEADLINE = "deadline"
-STOP_REASON_QUOTA = "quota"
-
-DECISION_CONTINUE = "continue"
-DECISION_ACHIEVED = "achieved"
-DECISION_ASK_USER = "ask_user"
-DECISION_GIVE_UP = "give_up"
-DECISIONS = (DECISION_CONTINUE, DECISION_ACHIEVED, DECISION_ASK_USER, DECISION_GIVE_UP)
-
-# 目标标题：取结果描述的第一行，超过 40 个字就截断并加「…」。
-# 绝不用 `truncate()` 的 `...[truncated]` 标记——老板只看中文，看不懂那种标记。
-MAX_TITLE_CHARS = 40
-TITLE_ELLIPSIS = "…"
-MAX_OUTCOME_CHARS = 4000
-MAX_QUESTION_CHARS = 1000
-MAX_SUMMARY_CHARS = 1200
-MAX_REASON_CHARS = 500
-MAX_NEXT_PROMPT_CHARS = 6000
-LATE_ROUND_FRACTION = 0.5
-# Phrase in the summary of a goal stopped because the next round would not fit.
-LATE_ROUND_MARKER = "不够再跑一轮"
-MAX_EVAL_EXCERPT_CHARS = 3000
-# Every previous iteration is included (max_iterations is clamped to 20 below).
-EVAL_STALE_SECONDS = 1800
-DEFAULT_MAX_ITERATIONS = 5
-MIN_MAX_ITERATIONS = 1
-MAX_MAX_ITERATIONS = 20
-MAX_EVAL_ITERATIONS = MAX_MAX_ITERATIONS
-MAX_TIMEBOXED_ITERATIONS = 200
-MIN_DURATION_MINUTES = 30
-MAX_DURATION_MINUTES = 1440
-DEFAULT_QUOTA_PAUSE_MINUTES = 30
-CONTINUOUS_CONSECUTIVE_FAILURE_LIMIT = 3
-MAX_PASSED_ROUND_TITLES_IN_PROMPT = 30
-DIGEST_EVERY_ROUNDS = 3
-DIGEST_INTERVAL_SECONDS = 3600
-DIGEST_RECENT_TITLES = 3
-MIN_EXTEND_ROUNDS = 1
-MAX_EXTEND_ROUNDS = 10
-MAX_EXTEND_MESSAGE_CHARS = 2000
-# 手机上打不出 16 位 hex：`/goals` 和通知里只显示 `goal-` 后面的前 6 位。
-SHORT_ID_CHARS = 6
-MAX_LESSON_ITEMS = 3
-MAX_LESSON_CHARS = 200
-
-FIRST_ITERATION_NOTE = "这是目标的第 1 轮。"
-CHECK_SCRIPT_PROMPT_NOTE = (
-    "自动检查要求（scripts/check.sh）：创建或维护 `scripts/check.sh`（POSIX sh，`set -e`），"
-    "在里面运行这个项目真正的测试/构建；代码有问题时必须失败。"
-    "禁止敷衍脚本（禁止只写 `exit 0`、`true`、`echo ok`）。"
-    "如果项目还没有测试，请为本轮改动补一个最小真实测试，并在 `scripts/check.sh` 中运行它。\n"
-    "Validation requirement: Create or maintain `scripts/check.sh` (POSIX `sh`, `set -e`) "
-    "to run this project's real tests/build; it must fail when the code is broken. "
-    "Never make it a no-op (`exit 0`, `true`, `echo ok`). "
-    "If the project has no tests yet, add a minimal real test for this round's changes and run it from `scripts/check.sh`."
+from conveyor.agents.supervisor.goals.constants import (
+    CHECK_SCRIPT_PROMPT_NOTE,
+    CONTINUOUS_CONSECUTIVE_FAILURE_LIMIT,
+    CONTINUOUS_FAILURES_QUESTION,
+    DECISIONS,
+    DECISION_ACHIEVED,
+    DECISION_ASK_USER,
+    DECISION_CONTINUE,
+    DECISION_GIVE_UP,
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_QUOTA_PAUSE_MINUTES,
+    DIGEST_EVERY_ROUNDS,
+    DIGEST_INTERVAL_SECONDS,
+    DIGEST_RECENT_TITLES,
+    EVALUATOR_UNAVAILABLE_QUESTION,
+    EVAL_STALE_SECONDS,
+    FIRST_ITERATION_NOTE,
+    GOAL_ACHIEVED,
+    GOAL_EXHAUSTED,
+    GOAL_FAILED,
+    GOAL_ID_PREFIX,
+    GOAL_MODES,
+    GOAL_MODE_CONTINUOUS,
+    GOAL_MODE_OUTCOME,
+    GOAL_RUNNING,
+    GOAL_STATES,
+    GOAL_STOPPED,
+    GOAL_TERMINAL_STATES,
+    GOAL_WAITING_QUOTA,
+    GOAL_WAITING_USER,
+    LATE_ROUND_FRACTION,
+    LATE_ROUND_MARKER,
+    MAX_DURATION_MINUTES,
+    MAX_EVAL_EXCERPT_CHARS,
+    MAX_EVAL_ITERATIONS,
+    MAX_EXTEND_MESSAGE_CHARS,
+    MAX_EXTEND_ROUNDS,
+    MAX_FINISH_REPORT_BULLETS,
+    MAX_LESSON_CHARS,
+    MAX_LESSON_ITEMS,
+    MAX_MAX_ITERATIONS,
+    MAX_NEXT_PROMPT_CHARS,
+    MAX_OUTCOME_CHARS,
+    MAX_PASSED_ROUND_TITLES_IN_PROMPT,
+    MAX_QUESTION_CHARS,
+    MAX_REASON_CHARS,
+    MAX_SUMMARY_CHARS,
+    MAX_TIMEBOXED_ITERATIONS,
+    MAX_TITLE_CHARS,
+    MIN_DURATION_MINUTES,
+    MIN_EXTEND_ROUNDS,
+    MIN_MAX_ITERATIONS,
+    NEEDS_VALIDATION_QUESTION,
+    NO_NEXT_PROMPT_QUESTION,
+    QUOTA_EXCEEDED_DEADLINE_SUMMARY,
+    SHORT_ID_CHARS,
+    STOP_REASON_DEADLINE,
+    STOP_REASON_QUOTA,
+    TITLE_ELLIPSIS,
+)
+from conveyor.agents.supervisor.goals.store import (
+    _GOALS_SCHEMA_SQL,
+    _GOAL_ACTIVE_TASK_STATES,
+    _GOAL_INFLIGHT_STATES,
+    _GOAL_SCHEMA_MIGRATIONS,
+    _INITIALIZED_DBS,
+    _REPLY_LOCKS,
+    _REPLY_LOCKS_GUARD,
+    _SCHEMA_INIT_LOCK,
+    _claim_iteration,
+    _clear_iteration_for_retry,
+    _clear_iteration_task,
+    _connect,
+    _db_path,
+    _deadline_passed,
+    _decode_json_object,
+    _ensure_iteration,
+    _format_utc,
+    _get_goal_row,
+    _goal_reply_lock,
+    _goal_row_to_dict,
+    _iteration_completed,
+    _iteration_ran,
+    _iteration_row_to_dict,
+    _iterations,
+    _migrate_schema,
+    _now,
+    _parse_utc,
+    _record_decision,
+    _service_error,
+    _set_iteration_task,
+    _update_goal,
+    _utc_now,
+    digests_enabled,
 )
 
-# Hard-coded Chinese operator question for the zero-validation-commands case:
-# the supervisor never fabricates completion, so the human must judge.
-NEEDS_VALIDATION_QUESTION = (
-    "这一轮的改动已经做完，但没有配置自动验证命令，请检查结果后告诉我是否达成或还要改什么"
-)
-EVALUATOR_UNAVAILABLE_QUESTION = (
-    "评估器这一轮无法给出明确判断（模型不可用或返回内容无法解析），"
-    "请你人工确认这一轮的结果是否达成目标，或者告诉我下一步要改什么。"
-)
-NO_NEXT_PROMPT_QUESTION = (
-    "评估器建议继续迭代，但没有给出明确的下一步指令。"
-    "请补充这一轮要做的具体事情，我再继续跑。"
-)
-CONTINUOUS_FAILURES_QUESTION = (
-    "已经连续 3 轮没能通过检查了，可能需求方向或环境有问题。"
-    "请看看最新的失败原因，告诉我接下来怎么改，或者先停在这里。"
-)
-QUOTA_EXCEEDED_DEADLINE_SUMMARY = "模型额度用完了，下次可用时间已经超过截止时间，先停在这里。"
-
-_SCHEMA_INIT_LOCK = threading.Lock()
-_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
-_REPLY_LOCKS_GUARD = threading.Lock()
-_REPLY_LOCKS: dict[str, threading.Lock] = {}
-_GOAL_INFLIGHT_STATES = svc._INFLIGHT_STATES | frozenset({"pending_dispatch"})
-_GOAL_ACTIVE_TASK_STATES = svc._ACTIVE_WORKTREE_STATES | frozenset({"pending_dispatch"})
 
 # 唤醒钩子：跑 `advance_goals` 的 worker 挂在 Web 服务器的
 # `SupervisorWorkerManager` 事件循环上，而手机上的一条 `/goal_reply` 是在 bot 进程里
@@ -157,276 +154,6 @@ _GOAL_ACTIVE_TASK_STATES = svc._ACTIVE_WORKTREE_STATES | frozenset({"pending_dis
 # 目标闭环立刻被叫醒，不用等下一个 tick、也不依赖 web 服务是否起着。
 _WAKE_HOOKS_GUARD = threading.Lock()
 _WAKE_HOOKS: list[Callable[[Any], None]] = []
-
-
-def _goal_reply_lock(goal_id: str) -> threading.Lock:
-    with _REPLY_LOCKS_GUARD:
-        lock = _REPLY_LOCKS.get(goal_id)
-        if lock is None:
-            lock = threading.Lock()
-            _REPLY_LOCKS[goal_id] = lock
-        return lock
-
-_GOALS_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS supervisor_goals (
-    id TEXT PRIMARY KEY,
-    repo_id TEXT NOT NULL,
-    worktree_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    max_iterations INTEGER NOT NULL DEFAULT 5,
-    role_overrides_json TEXT NOT NULL DEFAULT '{}',
-    state TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    question TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '',
-    stop_reason TEXT NOT NULL DEFAULT '',
-    last_next_prompt TEXT NOT NULL DEFAULT '',
-    deadline_at TEXT,
-    mode TEXT NOT NULL DEFAULT 'outcome',
-    resume_at TEXT,
-    consecutive_failures INTEGER NOT NULL DEFAULT 0,
-    origin_session_id TEXT,
-    last_digest_at TEXT,
-    last_digest_rounds INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS supervisor_goal_iterations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    goal_id TEXT NOT NULL,
-    n INTEGER NOT NULL,
-    task_id TEXT NOT NULL DEFAULT '',
-    prompt TEXT NOT NULL DEFAULT '',
-    decision TEXT NOT NULL DEFAULT '',
-    decision_reason TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL DEFAULT '',
-    finished_at TEXT NOT NULL DEFAULT '',
-    task_final_state TEXT NOT NULL DEFAULT '',
-    evaluating INTEGER NOT NULL DEFAULT 0,
-    evaluating_since TEXT NOT NULL DEFAULT '',
-    passed INTEGER NOT NULL DEFAULT 0,
-    round_title TEXT NOT NULL DEFAULT '',
-    UNIQUE(goal_id, n)
-);
-CREATE INDEX IF NOT EXISTS idx_sup_goals_state ON supervisor_goals(state);
-CREATE INDEX IF NOT EXISTS idx_sup_goal_iters_goal ON supervisor_goal_iterations(goal_id, n);
-
--- goal_notify.py: which (goal, state, updated_at) transitions the owner was already
--- told about. Survives restarts, so a second tick never repeats a notification.
-CREATE TABLE IF NOT EXISTS supervisor_goal_notifications (
-    goal_id TEXT NOT NULL,
-    state TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    sent_at TEXT NOT NULL,
-    PRIMARY KEY (goal_id, state, updated_at)
-);
-
--- Finish report idempotency: at most one web-chat finish report per goal.
-CREATE TABLE IF NOT EXISTS supervisor_goal_reports (
-    goal_id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL DEFAULT '',
-    card_id TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-"""
-
-
-_GOAL_SCHEMA_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
-    ("supervisor_goals", "deadline_at", "TEXT"),
-    ("supervisor_goals", "mode", "TEXT NOT NULL DEFAULT 'outcome'"),
-    ("supervisor_goals", "resume_at", "TEXT"),
-    ("supervisor_goals", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
-    ("supervisor_goals", "origin_session_id", "TEXT"),
-    ("supervisor_goals", "last_digest_at", "TEXT"),
-    ("supervisor_goals", "last_digest_rounds", "INTEGER"),
-    ("supervisor_goal_iterations", "passed", "INTEGER NOT NULL DEFAULT 0"),
-    ("supervisor_goal_iterations", "round_title", "TEXT NOT NULL DEFAULT ''"),
-)
-
-
-def _now() -> datetime:
-    """Return current UTC datetime. Tests patch this function for deterministic clocks."""
-    return datetime.now(timezone.utc)
-
-
-def _format_utc(dt: datetime) -> str:
-    utc_dt = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    return utc_dt.isoformat(timespec="seconds")
-
-
-def _parse_utc(raw: Any) -> datetime | None:
-    if not raw or not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _utc_now() -> str:
-    return _format_utc(_now())
-
-
-def _deadline_passed(goal: dict[str, Any], *, at: datetime | None = None) -> bool:
-    deadline_dt = _parse_utc(goal.get("deadline_at"))
-    if deadline_dt is None:
-        return False
-    now_dt = at or _now()
-    return now_dt >= deadline_dt
-
-
-def _service_error(status: int | HTTPStatus, message: str, *, code: str | None = None) -> svc.SupervisorServiceError:
-    """HTTP-mappable error in the exact same JSON shape as every other supervisor route."""
-    return svc.SupervisorServiceError(status, message, code=code)
-
-
-# ---------------------------------------------------------------------------
-# SQLite persistence (sibling DB under the same supervisor state root)
-# ---------------------------------------------------------------------------
-
-def _db_path(settings: Any) -> Path:
-    mem_root = getattr(settings, "codex_memory_root", "") or ""
-    if not mem_root:
-        raise _service_error(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            "supervisor storage root is not configured",
-        )
-    state_dir = Path(os.path.realpath(os.path.expanduser(str(mem_root)))) / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir / "supervisor_goals.sqlite3"
-
-
-def _migrate_schema(conn: sqlite3.Connection) -> None:
-    table_cols: dict[str, set[str]] = {}
-    for table, column, column_def in _GOAL_SCHEMA_MIGRATIONS:
-        cols = table_cols.get(table)
-        if cols is None:
-            rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-            cols = {str(r["name"]) for r in rows}
-            table_cols[table] = cols
-        if column not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_def}")
-            cols.add(column)
-
-
-def _connect(settings: Any) -> sqlite3.Connection:
-    path = _db_path(settings)
-    key = str(path)
-    st_before = path.stat() if path.exists() else None
-    key_before = (key, st_before.st_dev, st_before.st_ino) if st_before is not None else None
-    with _SCHEMA_INIT_LOCK:
-        need_init = key_before is None or key_before not in _INITIALIZED_DBS
-    conn = sqlite3.connect(key, timeout=15.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=10000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    if need_init:
-        with _SCHEMA_INIT_LOCK:
-            st = path.stat()
-            cur_key = (key, st.st_dev, st.st_ino)
-            if cur_key not in _INITIALIZED_DBS:
-                conn.executescript(_GOALS_SCHEMA_SQL)
-                _migrate_schema(conn)
-                _INITIALIZED_DBS.add(cur_key)
-    return conn
-
-
-# ---------------------------------------------------------------------------
-# Row shaping / validation helpers
-# ---------------------------------------------------------------------------
-
-def _decode_json_object(raw: Any) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return {}
-    return obj if isinstance(obj, dict) else {}
-
-
-def _goal_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    keys = set(row.keys())
-    raw_deadline = row["deadline_at"] if "deadline_at" in keys else None
-    raw_mode = row["mode"] if "mode" in keys else GOAL_MODE_OUTCOME
-    raw_resume = row["resume_at"] if "resume_at" in keys else None
-    raw_consec = row["consecutive_failures"] if "consecutive_failures" in keys else 0
-    raw_origin = row["origin_session_id"] if "origin_session_id" in keys else None
-    raw_last_digest_at = row["last_digest_at"] if "last_digest_at" in keys else None
-    raw_last_digest_rounds = row["last_digest_rounds"] if "last_digest_rounds" in keys else None
-    return {
-        "id": str(row["id"]),
-        "repo_id": str(row["repo_id"]),
-        "worktree_id": str(row["worktree_id"]),
-        "title": str(row["title"]),
-        "outcome": str(row["outcome"]),
-        "max_iterations": int(row["max_iterations"]),
-        "role_overrides": _decode_json_object(row["role_overrides_json"]),
-        "state": str(row["state"]),
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
-        "question": str(row["question"] or ""),
-        "summary": str(row["summary"] or ""),
-        "stop_reason": str(row["stop_reason"] or ""),
-        "last_next_prompt": str(row["last_next_prompt"] or ""),
-        "deadline_at": str(raw_deadline) if raw_deadline else None,
-        "mode": str(raw_mode or GOAL_MODE_OUTCOME),
-        "resume_at": str(raw_resume) if raw_resume else None,
-        "consecutive_failures": int(raw_consec or 0),
-        "origin_session_id": str(raw_origin).strip() if raw_origin else None,
-        "last_digest_at": str(raw_last_digest_at) if raw_last_digest_at else None,
-        "last_digest_rounds": int(raw_last_digest_rounds) if raw_last_digest_rounds is not None else None,
-    }
-
-
-def _iteration_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    keys = set(row.keys())
-    raw_passed = row["passed"] if "passed" in keys else 0
-    raw_title = row["round_title"] if "round_title" in keys else ""
-    return {
-        "n": int(row["n"]),
-        "task_id": str(row["task_id"] or ""),
-        "prompt": str(row["prompt"] or ""),
-        "decision": str(row["decision"] or ""),
-        "decision_reason": str(row["decision_reason"] or ""),
-        "started_at": str(row["started_at"] or ""),
-        "finished_at": str(row["finished_at"] or ""),
-        "task_final_state": str(row["task_final_state"] or ""),
-        "passed": bool(raw_passed),
-        "round_title": str(raw_title or ""),
-    }
-
-
-def _iteration_ran(iteration: dict[str, Any]) -> bool:
-    return bool(
-        iteration.get("task_id")
-        or iteration.get("decision")
-        or iteration.get("task_final_state")
-    )
-
-
-def _iteration_completed(iteration: dict[str, Any]) -> bool:
-    return bool(
-        iteration.get("finished_at")
-        or iteration.get("decision")
-        or iteration.get("task_final_state")
-    )
-
-
-def digests_enabled(settings: Any) -> bool:
-    """Off switch: ``CONVEYOR_GOAL_DIGESTS=false`` (`Settings.goal_digests_enabled`)."""
-    return bool(getattr(settings, "goal_digests_enabled", True))
 
 
 def _compute_remaining_seconds(deadline_at: str | None) -> int | None:
@@ -587,32 +314,6 @@ def _clean_title(raw: Any, outcome: str) -> str:
     return _display_title(cleaned)
 
 
-def _get_goal_row(settings: Any, goal_id: Any) -> dict[str, Any]:
-    if not isinstance(goal_id, str) or not goal_id.strip():
-        raise _service_error(HTTPStatus.BAD_REQUEST, "goal_id is required", code="invalid_goal_id")
-    gid = goal_id.strip()
-    conn = _connect(settings)
-    try:
-        row = conn.execute("SELECT * FROM supervisor_goals WHERE id = ?", (gid,)).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise _service_error(HTTPStatus.NOT_FOUND, f"目标不存在: {gid}", code="goal_not_found")
-    return _goal_row_to_dict(row)
-
-
-def _iterations(settings: Any, goal_id: str) -> list[dict[str, Any]]:
-    conn = _connect(settings)
-    try:
-        rows = conn.execute(
-            "SELECT * FROM supervisor_goal_iterations WHERE goal_id = ? ORDER BY n ASC",
-            (goal_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-    return [_iteration_row_to_dict(r) for r in rows]
-
-
 # ---------------------------------------------------------------------------
 # Short goal ids (what the owner types on a phone)
 # ---------------------------------------------------------------------------
@@ -741,48 +442,6 @@ def _scope_paths(settings: Any, goal: dict[str, Any]) -> tuple[str, str, bool]:
             code="goal_scope_missing",
         )
     return str(repo["canonical_path"]), str(wt["canonical_path"]), bool(wt["managed"])
-
-
-def _update_goal(settings: Any, goal_id: str, **fields: Any) -> dict[str, Any]:
-    if not fields:
-        return _get_goal_row(settings, goal_id)
-    allowed = {
-        "state",
-        "question",
-        "summary",
-        "stop_reason",
-        "last_next_prompt",
-        "updated_at",
-        "max_iterations",
-        "deadline_at",
-        "mode",
-        "resume_at",
-        "consecutive_failures",
-        "last_digest_at",
-        "last_digest_rounds",
-    }
-    assignments = []
-    values: list[Any] = []
-    for key, value in fields.items():
-        if key not in allowed:
-            raise KeyError(f"unsupported goal field: {key}")
-        assignments.append(f"{key} = ?")
-        values.append(value)
-    values.append(goal_id)
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            f"UPDATE supervisor_goals SET {', '.join(assignments)} WHERE id = ?",
-            values,
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-    return _get_goal_row(settings, goal_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1385,168 +1044,6 @@ def extend_goal(server: Any, settings: Any, goal_id: str, body: dict[str, Any]) 
     _start_iteration(server, settings, updated_goal, next_n, prompt)
     svc.ensure_server_worker(server, settings, wake=True)
     return get_goal(settings, goal["id"])
-
-
-# ---------------------------------------------------------------------------
-# Iteration persistence helpers
-# ---------------------------------------------------------------------------
-
-def _ensure_iteration(settings: Any, goal_id: str, n: int, prompt: str) -> dict[str, Any]:
-    """Insert iteration `n` when absent (idempotent), then return the stored row."""
-    now = _utc_now()
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """INSERT OR IGNORE INTO supervisor_goal_iterations
-               (goal_id, n, task_id, prompt, decision, decision_reason,
-                started_at, finished_at, task_final_state, evaluating, evaluating_since)
-               VALUES (?, ?, '', ?, '', '', ?, '', '', 0, '')""",
-            (goal_id, n, prompt, now),
-        )
-        conn.commit()
-        row = conn.execute(
-            "SELECT * FROM supervisor_goal_iterations WHERE goal_id = ? AND n = ?",
-            (goal_id, n),
-        ).fetchone()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-    if row is None:  # pragma: no cover - defensive
-        raise _service_error(HTTPStatus.INTERNAL_SERVER_ERROR, "无法记录目标轮次")
-    return _iteration_row_to_dict(row)
-
-
-def _set_iteration_task(settings: Any, goal_id: str, n: int, task_id: str) -> None:
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "UPDATE supervisor_goal_iterations SET task_id = ? WHERE goal_id = ? AND n = ?",
-            (task_id, goal_id, n),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _clear_iteration_task(settings: Any, goal_id: str, n: int) -> None:
-    """Forget a task that never ran, so the next tick can create a fresh one."""
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "UPDATE supervisor_goal_iterations SET task_id = '' WHERE goal_id = ? AND n = ?",
-            (goal_id, n),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _clear_iteration_for_retry(settings: Any, goal_id: str, n: int) -> None:
-    """Reset task_id and claim flags so the same iteration `n` can retry after quota pause."""
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """UPDATE supervisor_goal_iterations
-               SET task_id = '', evaluating = 0, evaluating_since = ''
-               WHERE goal_id = ? AND n = ?""",
-            (goal_id, n),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _claim_iteration(settings: Any, goal_id: str, n: int) -> bool:
-    """Atomically claim an iteration for evaluation.
-
-    Returns False when another tick is already evaluating it, or when it already
-    carries a decision (evaluation is idempotent: never re-evaluated). A claim
-    left behind by a crashed tick is taken over once it is older than
-    `EVAL_STALE_SECONDS`.
-    """
-    now = _utc_now()
-    try:
-        stale_cutoff = _format_utc(
-            datetime.fromtimestamp(_now().timestamp() - EVAL_STALE_SECONDS, tz=timezone.utc)
-        )
-    except Exception:  # pragma: no cover - defensive
-        stale_cutoff = ""
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        cur = conn.execute(
-            """UPDATE supervisor_goal_iterations
-               SET evaluating = 1, evaluating_since = ?
-               WHERE goal_id = ? AND n = ?
-                 AND (decision = '' OR decision IS NULL)
-                 AND (evaluating = 0 OR evaluating_since = '' OR evaluating_since < ?)""",
-            (now, goal_id, n, stale_cutoff),
-        )
-        claimed = cur.rowcount == 1
-        if claimed:
-            conn.commit()
-        else:
-            conn.rollback()
-        return claimed
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _record_decision(
-    settings: Any,
-    goal_id: str,
-    n: int,
-    *,
-    decision: str,
-    reason: str,
-    task_state: str,
-    passed: bool = False,
-    round_title: str = "",
-) -> None:
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """UPDATE supervisor_goal_iterations
-               SET decision = ?, decision_reason = ?, task_final_state = ?,
-                   finished_at = ?, passed = ?, round_title = ?,
-                   evaluating = 0, evaluating_since = ''
-               WHERE goal_id = ? AND n = ?""",
-            (
-                decision,
-                truncate(redact_text(str(reason or "")), MAX_REASON_CHARS),
-                str(task_state or ""),
-                _utc_now(),
-                1 if passed else 0,
-                _display_title(round_title) if round_title else "",
-                goal_id,
-                n,
-            ),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 _GOAL_REPORTS_SCHEMA_SQL = """
