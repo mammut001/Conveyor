@@ -451,7 +451,7 @@ def _is_reply_already_processing(goal: dict[str, Any], iterations: list[dict[str
 
 def reply_goal(server: Any, settings: Any, goal_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Answer a `waiting_user` goal: confirm achievement, or push it forward with guidance."""
-    from conveyor.agents.supervisor_goals import _reply_prompt
+    from .prompts import _reply_prompt
     from .reports import _on_goal_terminal
     svc.require_enabled(settings)
     if not isinstance(body, dict):
@@ -624,8 +624,8 @@ def reply_goal(server: Any, settings: Any, goal_id: str, body: dict[str, Any]) -
 def extend_goal(server: Any, settings: Any, goal_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """「再试几轮」 for an `exhausted` or `failed` goal: raise `max_iterations` by
     `rounds` (1-10), set state back to `running`, and start the next round."""
-    from conveyor.agents.supervisor_goals import _extend_prompt
-    from conveyor.agents.supervisor_goals import _start_iteration
+    from .prompts import _extend_prompt
+    from .iterations import _start_iteration
     svc.require_enabled(settings)
     if not isinstance(body, dict):
         raise _service_error(HTTPStatus.BAD_REQUEST, "请求体必须是 JSON 对象", code="invalid_body")

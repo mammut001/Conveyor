@@ -406,7 +406,7 @@ def _build_finish_report_bundle(
     *,
     state: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    from conveyor.agents.supervisor_goals import _repo_uses_check_script
+    from .prompts import _repo_uses_check_script
     eff_state = str(state if state is not None else goal.get("state") or "").strip()
     stop_reason = str(goal.get("stop_reason") or "").strip()
     label = goal_status_label(eff_state, stop_reason)
