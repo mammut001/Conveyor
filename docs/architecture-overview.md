@@ -19,7 +19,7 @@ flowchart LR
     IM --> EX[可配置执行器]
 ```
 
-Supervisor 已接入 Web：在「项目」页派发任务后，服务端的后台 worker 会运行下面的流程（见下一节）。真实执行器与真实任务的端到端验证仍未完成。角色定义位于 `skills/agent-supervisor.md`，运行时代码位于 `conveyor/agents/agent_supervisor.py` 与 `conveyor/agents/supervisor_service.py`。模型和执行器按角色配置，不应将任何单一模型或产品写成项目必需的“大脑”。
+Supervisor 已接入 Web：在「项目」页派发任务后，服务端的后台 worker 会运行下面的流程（见下一节）。真实执行器与真实任务的端到端验证仍未完成。角色定义位于 `skills/agent-supervisor.md`，运行时代码位于 `conveyor/agents/supervisor/runtime/`，旧路径 `conveyor/agents/agent_supervisor.py` 仍可导入。服务层仍在 `conveyor/agents/supervisor_service.py`。模型和执行器按角色配置，不应将任何单一模型或产品写成项目必需的“大脑”。
 
 ## 本地 Supervisor 代码：实际边界
 
