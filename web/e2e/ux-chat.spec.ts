@@ -74,12 +74,12 @@ async function fixture(page: Page, options: Options = {}) {
     if (path === '/api/agent-screens/config') return json({ enabled: true, inbox: true, tasks: true })
     if (path === '/api/agent-screens') return json({ agent_id: url.searchParams.get('agent_id'), items: url.searchParams.get('view') === 'inbox' ? inbox : tasks })
     if (path === '/api/conversations') return json({ conversations: [
-      { id: 'c-tg', title: 'Telegram 独立会话', origin_channel: 'telegram', session_id: telegramTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '昨晚的部署已经完成', status: 'idle', last_activity: iso(1), last_failed: false },
-      { id: 'c-plan', title: '发布计划', origin_channel: 'web', session_id: planTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '等你确认发布时间', status: 'waiting', last_activity: iso(5), last_failed: false },
-      { id: 'c-web', title: 'Web 会话（原有记录）', origin_channel: 'web', session_id: conveyor.session_id, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '本周服务器开销', status: 'idle', last_activity: iso(11), last_failed: false },
-      { id: 'c-fin', title: '主会话', origin_channel: 'web', session_id: finance.session_id, agent_id: finance.id, agent_name: finance.name, agent_color: finance.color, preview: '本月账单', status: 'working', last_activity: iso(20), last_failed: false },
-      { id: 'c-res', title: '主会话', origin_channel: 'web', session_id: researcher.session_id, agent_id: researcher.id, agent_name: researcher.name, agent_color: researcher.color, preview: '论文还在读', status: 'idle', last_activity: iso(40), last_failed: true },
-      { id: 'c-code', title: '主会话', origin_channel: 'feishu', session_id: coder.session_id, agent_id: coder.id, agent_name: coder.name, agent_color: coder.color, preview: '', status: 'idle', last_activity: iso(80), last_failed: false },
+      { id: 'c-tg', title: 'Telegram 独立会话', origin_channel: 'telegram', session_id: telegramTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '昨晚的部署已经完成', status: 'idle', is_root: false, last_activity: iso(1), last_failed: false },
+      { id: 'c-plan', title: '发布计划', origin_channel: 'web', session_id: planTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '等你确认发布时间', status: 'waiting', is_root: false, last_activity: iso(5), last_failed: false },
+      { id: 'c-web', title: 'Web 会话（原有记录）', origin_channel: 'web', session_id: conveyor.session_id, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '本周服务器开销', status: 'idle', is_root: true, last_activity: iso(11), last_failed: false },
+      { id: 'c-fin', title: '主会话', origin_channel: 'web', session_id: finance.session_id, agent_id: finance.id, agent_name: finance.name, agent_color: finance.color, preview: '本月账单', status: 'working', is_root: true, last_activity: iso(20), last_failed: false },
+      { id: 'c-res', title: '主会话', origin_channel: 'web', session_id: researcher.session_id, agent_id: researcher.id, agent_name: researcher.name, agent_color: researcher.color, preview: '论文还在读', status: 'idle', is_root: true, last_activity: iso(40), last_failed: true },
+      { id: 'c-code', title: '主会话', origin_channel: 'feishu', session_id: coder.session_id, agent_id: coder.id, agent_name: coder.name, agent_color: coder.color, preview: '', status: 'idle', is_root: true, last_activity: iso(80), last_failed: false },
     ] })
     if (path === '/api/agent-conversations') {
       const agentId = url.searchParams.get('agent_id')
@@ -500,6 +500,43 @@ test('phone (375px): conversation list opens from the header and keeps tap targe
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: '助手' })).toBeHidden()
   await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
+})
+
+test('phone (375px): select mode archives two conversations and keeps the main session', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await fixture(page)
+  await page.route('**/api/agent-conversations/archive', async route => {
+    const body = route.request().postDataJSON() as { items: { agent_id: string; id: string }[] }
+    expect(route.request().headers()['x-requested-with']).toBe('XMLHttpRequest')
+    expect(body.items.map(item => item.id).sort()).toEqual(['c-plan', 'c-tg'])
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ archived: ['c-tg', 'c-plan'], skipped: [] }) })
+  })
+  await page.goto('/')
+  await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
+  await showConversations(page)
+  const before = await page.locator('.conv-item').count()
+  await page.getByRole('button', { name: '选择', exact: true }).click()
+  const root = page.getByRole('checkbox', { name: '选择 Conveyor · 主会话', disabled: true })
+  await expect(root).toBeDisabled()
+  await expect(root.locator('..')).toHaveAttribute('title', '主会话不能归档')
+  const topic = page.getByRole('checkbox', { name: '选择 Conveyor · 主会话', disabled: false })
+  const plan = page.getByRole('checkbox', { name: '选择 Conveyor · 发布计划' })
+  const box = (await topic.boundingBox())!
+  expect(box.width).toBeGreaterThanOrEqual(40)
+  expect(box.height).toBeGreaterThanOrEqual(40)
+  await topic.click()
+  await plan.click()
+  await expect(page.getByText('已选 2 个')).toBeVisible()
+  await expect(page.locator('.agent-edit-btn')).toHaveCount(0)
+  await page.getByRole('button', { name: '归档', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '归档对话' })
+  await expect(dialog).toContainText('2')
+  await expect(dialog).toContainText('记录会保留，只是从列表里移除')
+  await dialog.getByRole('button', { name: '确认归档' }).click()
+  await expect(page.locator('.conv-item')).toHaveCount(before - 2)
+  await expect(page.locator('.conv-source').filter({ hasText: 'TG' })).toHaveCount(0)
+  await expect(page.locator('.conv-item').filter({ hasText: '发布计划' })).toHaveCount(0)
+  await expect(root).toBeDisabled()
 })
 
 test.describe('resume long-running jobs', () => {
