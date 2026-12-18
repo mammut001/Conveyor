@@ -500,7 +500,7 @@ def dispatch_scoped_task(
     body: dict[str, Any],
 ) -> dict[str, Any]:
     """Validate, durably queue (`queue_task`), and wake the server-owned worker."""
-    from conveyor.agents.supervisor_service import ensure_server_worker
+    from .worker import ensure_server_worker
     require_enabled(settings)
     tid = _validate_id_token(task_id, "task_id")
     task = ags.get_task(settings, tid)
@@ -836,7 +836,7 @@ def cancel_scoped_task(
     *,
     reason: Any = None,
 ) -> dict[str, Any]:
-    from conveyor.agents.supervisor_service import _worker_manager_for_server
+    from .worker import _worker_manager_for_server
     require_enabled(settings)
     tid = _validate_id_token(task_id, "task_id")
     task = ags.get_task(settings, tid)
