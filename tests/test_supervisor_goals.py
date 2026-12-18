@@ -1210,7 +1210,7 @@ class SupervisorGoalTests(unittest.TestCase):
                     return True
                 return orig_is_running(settings, gid)
 
-            with patch("conveyor.agents.supervisor_goals._goal_is_running", side_effect=_is_running_first_true):
+            with patch_goal("_goal_is_running", "iterations", side_effect=_is_running_first_true):
                 ret = goals._start_iteration(
                     None, self.settings, goal, 1, goals._first_iteration_prompt(goal)
                 )
