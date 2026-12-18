@@ -39,195 +39,46 @@ from conveyor.core.transcript_store import get_transcript_store, session_identit
 
 log = logging.getLogger("conveyor.supervisor_service")
 
-WEB_CHANNEL = "web"
-WEB_OPERATOR_ID = "web-console"
-SUPERVISOR_CHAT_PREFIX = "supwt-"
-SUPERVISOR_DURABLE_PREFIX = f"{WEB_CHANNEL}:{WEB_OPERATOR_ID}:{SUPERVISOR_CHAT_PREFIX}"
-
-MAX_PATH_CHARS = 1024
-MAX_NAME_CHARS = 120
-MAX_PROJECT_NAME_CHARS = 64
-MAX_BRANCH_CHARS = 100
-MAX_REF_CHARS = 100
-MAX_GOAL_CHARS = 8000
-MAX_CRITERIA_CHARS = 8000
-MAX_REQUEST_ID_CHARS = 128
-MAX_REASON_CHARS = 500
-MAX_MODEL_CHARS = 120
-MAX_EXEC_OUTPUT_PREVIEW_CHARS = 4000
-
-_ID_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-_PROJECT_NAME_RE = re.compile(r"^(?![-.])(?!.*\.\.)[\w][\w ._-]{0,63}$")
-_PROJECT_CREATE_MARKER = ".conveyor-project-create"
-_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,119}$")
-_FORBIDDEN_REF_SUBSTRINGS = ("..", "@{", "\\", "\x00", "\r", "\n", "\t", " ")
-_UI_EXPOSED_EXECUTORS: tuple[tuple[str, str], ...] = (
-    # Pool first: it is the recommended choice whenever a pool worker is usable.
-    ("pool", "执行者池（自动轮换）"),
-    ("pi", "Pi（内置）"),
-    ("claude", "Claude Code"),
-    ("command-code", "Command Code"),
-    ("codex", "Codex CLI"),
-    ("antigravity", "Antigravity"),
+from conveyor.agents.supervisor.service.common import (
+    MAX_BRANCH_CHARS,
+    MAX_CRITERIA_CHARS,
+    MAX_EXEC_OUTPUT_PREVIEW_CHARS,
+    MAX_GOAL_CHARS,
+    MAX_MODEL_CHARS,
+    MAX_NAME_CHARS,
+    MAX_PATH_CHARS,
+    MAX_PROJECT_NAME_CHARS,
+    MAX_REASON_CHARS,
+    MAX_REF_CHARS,
+    MAX_REQUEST_ID_CHARS,
+    SUPERVISOR_CHAT_PREFIX,
+    SUPERVISOR_DURABLE_PREFIX,
+    SupervisorServiceError,
+    WEB_CHANNEL,
+    WEB_OPERATOR_ID,
+    WORKTREE_FOLDER_MISSING_MESSAGE,
+    _ACTIVE_WORKTREE_STATES,
+    _FORBIDDEN_REF_SUBSTRINGS,
+    _ID_TOKEN_RE,
+    _INFLIGHT_STATES,
+    _MODEL_NAME_RE,
+    _OVERRIDABLE_ROLES,
+    _PROJECT_CREATE_MARKER,
+    _PROJECT_NAME_RE,
+    _UI_EXPOSED_EXECUTORS,
+    _utc_now,
+    is_enabled,
+    require_enabled,
 )
-_OVERRIDABLE_ROLES = frozenset({"analyst", "implementer", "reviewer"})
-_INFLIGHT_STATES = frozenset({
-    "queued",
-    "dispatching",
-    "analyzing",
-    "implementing",
-    "reviewing",
-    "repair_pending",
-})
-_ACTIVE_WORKTREE_STATES = _INFLIGHT_STATES | frozenset({"waiting_user"})
+from conveyor.agents.supervisor.service.store import (
+    _INITIALIZED_DBS,
+    _SCHEMA_INIT_LOCK,
+    _WEB_SCHEMA_SQL,
+    _connect,
+    _db_path,
+    _migrate_web_schema,
+)
 
-# A worktree whose folder was deleted on disk still owns its branch and every commit
-# on it; this is the one sentence every route answers with until it is restored.
-WORKTREE_FOLDER_MISSING_MESSAGE = "工作目录的文件夹丢了，请先在 项目 里点「恢复工作目录」"
-
-_SCHEMA_INIT_LOCK = threading.Lock()
-_INITIALIZED_DBS: set[str] = set()
-
-_WEB_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS supervisor_repositories (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    canonical_path TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    archived_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS supervisor_worktrees (
-    id TEXT PRIMARY KEY,
-    repo_id TEXT NOT NULL,
-    canonical_path TEXT NOT NULL UNIQUE,
-    managed INTEGER NOT NULL DEFAULT 0,
-    chat_session_id TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    branch TEXT,
-    FOREIGN KEY(repo_id) REFERENCES supervisor_repositories(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_sup_worktrees_repo ON supervisor_worktrees(repo_id);
-
-CREATE TABLE IF NOT EXISTS supervisor_task_requests (
-    request_id TEXT PRIMARY KEY,
-    repo_id TEXT NOT NULL,
-    worktree_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    payload_sha256 TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS supervisor_repo_validation (
-    repo_id TEXT PRIMARY KEY,
-    selected_json TEXT NOT NULL,
-    specs_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY(repo_id) REFERENCES supervisor_repositories(id) ON DELETE CASCADE
-);
-"""
-
-
-class SupervisorServiceError(Exception):
-    """Structured HTTP-mappable error with redacted message and optional code."""
-
-    def __init__(
-        self,
-        status: int | HTTPStatus,
-        message: str,
-        *,
-        code: str | None = None,
-    ) -> None:
-        clean = redact_text(str(message or "服务端出错")).strip() or "服务端出错"
-        super().__init__(clean)
-        self.status = int(status)
-        self.message = truncate(clean, 600)
-        self.code = code
-
-    @property
-    def status_code(self) -> int:
-        return self.status
-
-    def to_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {"error": self.message}
-        if self.code:
-            payload["code"] = self.code
-        return payload
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def is_enabled(settings: Any) -> bool:
-    return bool(settings is not None and ags.enabled(settings))
-
-
-def require_enabled(settings: Any) -> None:
-    if not is_enabled(settings):
-        raise SupervisorServiceError(
-            HTTPStatus.CONFLICT,
-            "项目功能还没有打开（需要在服务端设置 CONVEYOR_AGENT_SUPERVISOR_ENABLED=true）",
-            code="agent_supervisor_disabled",
-        )
-
-
-# ---------------------------------------------------------------------------
-# SQLite persistence (isolated from agent_supervisor.sqlite3 lock domain)
-# ---------------------------------------------------------------------------
-
-def _db_path(settings: Any) -> Path:
-    mem_root = getattr(settings, "codex_memory_root", "") or ""
-    if not mem_root:
-        raise SupervisorServiceError(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            "还没有配置存储目录",
-        )
-    state_dir = Path(os.path.realpath(os.path.expanduser(str(mem_root)))) / "state"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    return state_dir / "supervisor_web.sqlite3"
-
-
-def _connect(settings: Any) -> sqlite3.Connection:
-    path = _db_path(settings)
-    key = str(path)
-    with _SCHEMA_INIT_LOCK:
-        need_init = key not in _INITIALIZED_DBS or not path.exists()
-    conn = sqlite3.connect(key, timeout=15.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=10000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    if need_init:
-        with _SCHEMA_INIT_LOCK:
-            if key not in _INITIALIZED_DBS or not path.exists():
-                conn.executescript(_WEB_SCHEMA_SQL)
-                _migrate_web_schema(conn)
-                _INITIALIZED_DBS.add(key)
-    return conn
-
-
-def _migrate_web_schema(conn: sqlite3.Connection) -> None:
-    """Additive columns for databases created by older builds."""
-    repo_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(supervisor_repositories)").fetchall()}
-    if "archived_at" not in repo_cols:
-        try:
-            conn.execute("ALTER TABLE supervisor_repositories ADD COLUMN archived_at TEXT")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column" not in str(exc).lower():
-                raise
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(supervisor_worktrees)").fetchall()}
-    if "branch" not in cols:
-        # The branch a managed worktree was created on; the merge refuses to
-        # commit/merge when the worktree HEAD has been moved to another branch.
-        try:
-            conn.execute("ALTER TABLE supervisor_worktrees ADD COLUMN branch TEXT")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column" not in str(exc).lower():
-                raise
 
 
 # ---------------------------------------------------------------------------
