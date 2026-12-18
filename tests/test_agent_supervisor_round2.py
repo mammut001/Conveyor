@@ -906,7 +906,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         t = create_task(s_flow, goal="boom", repo_path=str(self.repo), base_sha=self.head)
         queue_task(s_flow, t["id"], worktree_path=str(self.wt))
         claim_task(s_flow)
-        with patch.object(ags, "build_reviewer_prompt", side_effect=RuntimeError("unexpected prompt crash")):
+        with patch("conveyor.agents.supervisor.runtime.flow.build_reviewer_prompt", side_effect=RuntimeError("unexpected prompt crash")):
             # Let implementer succeed too so it reaches build_reviewer_prompt
             final = asyncio.run(run_supervisor_flow(s_flow, t["id"]))
         self.assertEqual(final["state"], "failed")
@@ -1669,7 +1669,7 @@ class Round2ReviewFormatRetryTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, self._clean_pi_env(fake_pi), clear=True),
-            patch.object(ags, "parse_review_verdict", side_effect=mutate_between_attempts),
+            patch("conveyor.agents.supervisor.runtime.flow.parse_review_verdict", side_effect=mutate_between_attempts),
         ):
             final = asyncio.run(run_supervisor_flow(settings, t["id"]))
 
