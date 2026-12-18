@@ -90,7 +90,7 @@ def _enrich_goal_dict(
     *,
     settings: Any = None,
 ) -> dict[str, Any]:
-    from conveyor.agents.supervisor_goals import INTEGRITY_STATES, _goal_integrity_warnings
+    from .reports import INTEGRITY_STATES, _goal_integrity_warnings
     rounds_total = sum(1 for it in iterations if _iteration_ran(it))
     rounds_passed = sum(
         1 for it in iterations
@@ -406,7 +406,7 @@ def stop_goal(
     post_report: bool = True,
 ) -> dict[str, Any]:
     """User stops the goal: state → `stopped`, and the active task (if any) is cancelled."""
-    from conveyor.agents.supervisor_goals import _on_goal_terminal
+    from .reports import _on_goal_terminal
     svc.require_enabled(settings)
     goal = store._get_goal_row(settings, goal_id)
     if goal["state"] in (GOAL_STOPPED, GOAL_ACHIEVED, GOAL_FAILED, GOAL_EXHAUSTED):
@@ -452,7 +452,7 @@ def _is_reply_already_processing(goal: dict[str, Any], iterations: list[dict[str
 def reply_goal(server: Any, settings: Any, goal_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Answer a `waiting_user` goal: confirm achievement, or push it forward with guidance."""
     from conveyor.agents.supervisor_goals import _reply_prompt
-    from conveyor.agents.supervisor_goals import _on_goal_terminal
+    from .reports import _on_goal_terminal
     svc.require_enabled(settings)
     if not isinstance(body, dict):
         raise _service_error(HTTPStatus.BAD_REQUEST, "request body must be an object", code="invalid_body")
