@@ -177,7 +177,8 @@ class _GoalLiveTestBase(unittest.TestCase):
         self.fake = FakeExecutor("fake")
         self.unavailable: dict[str, FakeExecutor] = {}
         self.requested: list[str] = []
-        exec_patch = patch.object(ags, "get_executor", self._get_executor)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        exec_patch = patch_get_executor(self._get_executor)
         exec_patch.start()
         self.addCleanup(exec_patch.stop)
 

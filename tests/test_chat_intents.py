@@ -75,11 +75,8 @@ def _start_available_executor_patches(test: unittest.TestCase) -> None:
     caps_patch.start()
     test.addCleanup(caps_patch.stop)
 
-    executor_patch = patch.object(
-        chat_intents.ags,
-        "get_executor",
-        lambda _settings, _name: _AlwaysAvailableExecutor(),
-    )
+    from tests.supervisor_patch_helpers import patch_get_executor
+    executor_patch = patch_get_executor(lambda _settings, _name: _AlwaysAvailableExecutor())
     executor_patch.start()
     test.addCleanup(executor_patch.stop)
 

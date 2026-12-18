@@ -306,9 +306,8 @@ class ReviewerPromptAndFlowTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.repo, self.wt, self.head = _make_repo_and_worktree(self.tmp)
         self._active_executor: _LeakFlowExecutor = _LeakFlowExecutor(self.wt)
-        self._executor_patch = patch.object(
-            ags, "get_executor", lambda _settings, _name: self._active_executor
-        )
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._executor_patch = patch_get_executor(lambda _settings, _name: self._active_executor)
         self._executor_patch.start()
         self.addCleanup(self._executor_patch.stop)
 

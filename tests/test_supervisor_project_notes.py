@@ -215,7 +215,8 @@ class SupervisorProjectNotesTests(unittest.TestCase):
             worktree_path=str(self.wt_dir),
             metadata=metadata,
         )
-        with patch.object(ags, "get_executor", return_value=executor):
+        from tests.supervisor_patch_helpers import patch_get_executor
+        with patch_get_executor(lambda *_args, **_kwargs: executor):
             ags.queue_task(settings, task["id"], worktree_path=str(self.wt_dir))
             claimed = ags.claim_task(settings)
             self.assertIsNotNone(claimed)

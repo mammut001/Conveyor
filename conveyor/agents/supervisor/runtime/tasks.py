@@ -110,7 +110,7 @@ def queue_task(settings: Any, task_id: str, *, worktree_path: str | None = None,
     `roles` may override the executor/model/location per role (from the operator);
     anything unknown or unavailable fails here, before dispatch.
     """
-    from conveyor.agents.agent_supervisor import get_executor
+    from .executors import get_executor
     task = get_task(settings, task_id)
     if task is None:
         raise SupervisorStateError(f"task not found: {task_id}")
