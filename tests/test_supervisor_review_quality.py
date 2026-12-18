@@ -249,7 +249,7 @@ class DiffLeakScannerTests(unittest.TestCase):
             "@@ -0,0 +1,1 @@",
             "+deployed on mock-box-77",
         ])
-        with patch("conveyor.agents.agent_supervisor.socket.gethostname", return_value="mock-box-77"):
+        with patch("conveyor.agents.supervisor.runtime.leak_scan.socket.gethostname", return_value="mock-box-77"):
             issues = ags.scan_diff_for_leaks(diff, hostname=None, goal="update docs")
         self.assertEqual(len(issues), 1)
         self.assertIn("docs/info.md 第 1 行", issues[0])
