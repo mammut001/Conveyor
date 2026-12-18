@@ -41,6 +41,17 @@ from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, truncate
 
 log = logging.getLogger("agent_supervisor")
 
+from conveyor.agents.supervisor.runtime.locks import (
+    _acquire_lock_in_tx,
+    _can_takeover_lock_row,
+    _clear_lock_writer_if_matches,
+    _clear_lock_writer_spawning,
+    acquire_worktree_lock,
+    has_active_task_for_worktree,
+    lock_release_safe,
+    record_lock_writer_pgid,
+    release_worktree_lock,
+)
 from conveyor.agents.supervisor.runtime.models import (
     ALLOWED_ROLE_LOCATIONS,
     ALLOWED_ROLE_TOOLS,
@@ -89,6 +100,23 @@ from conveyor.agents.supervisor.runtime.process import (
     _writer_liveness,
     kill_process_group,
     runtime_owner_id,
+)
+from conveyor.agents.supervisor.runtime.roles import (
+    AUTO_EXECUTOR_ORDER,
+    _configured_implementation_executor,
+    _executor_is_available,
+    _field,
+    _role_env,
+    analysis_model,
+    auto_executor_name,
+    chat_model,
+    enabled,
+    implementation_executor_name,
+    load_roles,
+    load_roles_with_sources,
+    max_repair_rounds,
+    role_executor_sources,
+    task_timeout,
 )
 from conveyor.agents.supervisor.runtime.snapshot import (
     MAX_HASH_FILE_BYTES,
@@ -191,216 +219,6 @@ def missing_search_tools(settings: Any) -> list[str]:
             missing.append("fd")
         _MISSING_TOOLS_CACHE = (now, missing)
         return list(missing)
-
-
-# ---------------------------------------------------------------------------
-# Config compatibility: read generic or legacy fields
-# ---------------------------------------------------------------------------
-
-def enabled(settings: Any) -> bool:
-    # Generic flag first, then legacy antigravity flag for compatibility.
-    if getattr(settings, "agent_supervisor_enabled", None) is not None:
-        if getattr(settings, "agent_supervisor_enabled", False):
-            return True
-    return bool(getattr(settings, "antigravity_supervisor_enabled", False))
-
-
-def max_repair_rounds(settings: Any) -> int:
-    try:
-        return max(1, int(getattr(settings, "agent_supervisor_max_repair_rounds",
-                                  getattr(settings, "supervisor_max_repair_rounds", MAX_REPAIR_ROUNDS_DEFAULT)) or 3))
-    except (TypeError, ValueError):
-        return MAX_REPAIR_ROUNDS_DEFAULT
-
-
-def task_timeout(settings: Any) -> int:
-    try:
-        return max(1, int(getattr(settings, "agent_supervisor_task_timeout_seconds",
-                                  getattr(settings, "supervisor_task_timeout_seconds", 3600)) or 3600))
-    except (TypeError, ValueError):
-        return 3600
-
-
-def _field(settings: Any, generic: str, legacy: str, default: Any = None) -> Any:
-    v = getattr(settings, generic, None)
-    if v is None:
-        v = getattr(settings, legacy, None)
-    return default if v is None else v
-
-
-def chat_model(settings: Any) -> str | None:
-    return _field(settings, "agent_supervisor_chat_model", "supervisor_chat_model",
-                  getattr(settings, "chat_model", None))
-
-
-def analysis_model(settings: Any) -> str | None:
-    return _field(settings, "agent_supervisor_analysis_model", "supervisor_analysis_model", None)
-
-
-# Automatic default order for a role with no explicit executor: the pool rotates
-# over the owner's own workers, the built-in Pi needs no install at all, then the
-# external CLIs. ``claude`` stays last so a machine with nothing installed still
-# gets the concrete reason why it cannot run instead of a silent substitution.
-AUTO_EXECUTOR_ORDER: tuple[str, ...] = ("pool", "pi", "claude", "antigravity", "command-code")
-
-
-def _executor_is_available(settings: Any, name: str, cache: dict[str, bool]) -> bool:
-    """Cheap, network-free availability probe with a per-call cache."""
-    if name not in cache:
-        try:
-            # Auto-pick Pi when the CLI is installed locally; provider/key
-            # readiness is reported separately so the UI does not claim "ready"
-            # while still showing pi as the default executor on fresh installs.
-            if name == "pi":
-                exe = get_executor(settings, name)
-                cache[name] = bool(_executable_exists(exe.binary))
-            else:
-                cache[name] = bool(get_executor(settings, name).available()[0])
-        except Exception:
-            cache[name] = False
-    return cache[name]
-
-
-def auto_executor_name(settings: Any, cache: dict[str, bool] | None = None) -> str:
-    """First usable executor for roles that have no explicit configuration.
-
-    Availability checks only look at local binaries / the built-in Pi / the local
-    workers table (no network). ``cache`` lets one ``load_roles()`` call probe
-    each candidate at most once.
-    """
-    seen = {} if cache is None else cache
-    for name in AUTO_EXECUTOR_ORDER:
-        if _executor_is_available(settings, name, seen):
-            return name
-    return "claude"
-
-
-def _configured_implementation_executor(settings: Any) -> str:
-    """Explicitly configured implementation executor, or "" when none is set.
-
-    ``None``/empty means "not configured" and is what makes the automatic
-    default possible: ``config.Settings`` leaves the field ``None`` unless the
-    operator sets ``CONVEYOR_AGENT_SUPERVISOR_IMPLEMENTATION_EXECUTOR``. Any
-    non-empty value is an explicit choice and always wins, available or not.
-    """
-    env = (
-        os.getenv("CONVEYOR_AGENT_SUPERVISOR_IMPLEMENTATION_EXECUTOR")
-        or os.getenv("CONVEYOR_SUPERVISOR_IMPLEMENTATION_EXECUTOR")
-        or ""
-    ).strip()
-    if env:
-        return env
-    configured = _field(
-        settings, "agent_supervisor_implementation_executor", "supervisor_implementation_executor", None
-    )
-    return str(configured).strip() if configured else ""
-
-
-def implementation_executor_name(settings: Any) -> str:
-    """Implementation executor for the worktree roles.
-
-    Explicit configuration always wins, even when that executor is unavailable
-    (the owner is then told why). With nothing configured the first usable
-    executor is picked automatically, so a machine without Claude Code but with
-    the built-in Pi still has working role defaults.
-    """
-    return _configured_implementation_executor(settings) or auto_executor_name(settings)
-
-
-def _role_env(settings: Any, role: str, key: str) -> str | None:
-    raw = os.getenv(f"CONVEYOR_AGENT_SUPERVISOR_{role.upper()}_{key}")
-    return raw.strip() or None if raw else None
-
-
-# ---------------------------------------------------------------------------
-# Role configuration
-# ---------------------------------------------------------------------------
-
-def load_roles(settings: Any) -> dict[str, RoleConfig]:
-    """Load role configuration from JSON file or env defaults."""
-    roles, _sources = load_roles_with_sources(settings)
-    return roles
-
-
-def load_roles_with_sources(settings: Any) -> tuple[dict[str, RoleConfig], dict[str, str]]:
-    """Roles plus, per role, where its executor came from.
-
-    ``"explicit"`` when the operator named the executor (the role's own
-    ``CONVEYOR_AGENT_SUPERVISOR_<ROLE>_EXECUTOR`` / ``supervisor_roles.json`` /
-    settings entry, or the shared implementation executor), ``"auto"`` when the
-    server picked the first usable executor for the owner.
-    """
-    roles: dict[str, RoleConfig] = {}
-    sources: dict[str, str] = {}
-    path = _root(settings) / "supervisor_roles.json"
-    file_cfg: dict[str, Any] = {}
-    if path.exists():
-        try:
-            file_cfg = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            file_cfg = {}
-    # One availability probe per load_roles() call; shared by every role that
-    # falls back to the automatic default.
-    availability: dict[str, bool] = {}
-    base_configured = _configured_implementation_executor(settings)
-    base_executor = base_configured or auto_executor_name(settings, availability)
-    defaults = {
-        "coordinator": RoleConfig("coordinator", executor="chat", tools=["read"], location="control_plane"),
-        "analyst": RoleConfig("analyst", executor=base_executor, tools=["read"], location="worktree"),
-        "implementer": RoleConfig("implementer", executor=base_executor, tools=["read", "write"], location="worktree"),
-        "reviewer": RoleConfig("reviewer", executor=base_executor, tools=["read"], location="worktree"),
-    }
-    for name in ROLES:
-        cfg = file_cfg.get(name, {}) if isinstance(file_cfg, dict) else {}
-        base = defaults[name]
-        env_executor = _role_env(settings, name, "EXECUTOR")
-        explicit_executor = (
-            env_executor
-            or cfg.get("executor")
-            or getattr(settings, f"agent_supervisor_{name}_executor", None)
-        )
-        executor = str(explicit_executor or base.executor)
-        # Explicit = the role named its own executor, or it inherited an
-        # explicitly configured implementation executor. Everything else is the
-        # automatic default, which the owner did not choose.
-        sources[name] = (
-            "explicit"
-            if explicit_executor or (base_configured and name in WORKTREE_ROLES)
-            else "auto"
-        )
-        env_model = _role_env(settings, name, "MODEL")
-        model = env_model or cfg.get("model") or getattr(settings, f"agent_supervisor_{name}_model", None) or base.model
-        env_location = _role_env(settings, name, "LOCATION")
-        location = str(
-            env_location
-            or cfg.get("location")
-            or getattr(settings, f"agent_supervisor_{name}_location", None)
-            or base.location
-        )
-        roles[name] = RoleConfig(
-            name=name,
-            executor=executor,
-            model=model,
-            tools=list(cfg.get("tools", base.tools)),
-            location=location,
-        )
-    # Model binding from generic settings: never leak codex_model onto non-codex executors.
-    if roles["coordinator"].model is None and roles["coordinator"].executor.strip().lower() == "chat":
-        roles["coordinator"].model = chat_model(settings)
-    if roles["analyst"].model is None:
-        roles["analyst"].model = analysis_model(settings)
-    if roles["reviewer"].model is None:
-        roles["reviewer"].model = analysis_model(settings)
-    for role_cfg in roles.values():
-        if role_cfg.model is None and role_cfg.executor.strip().lower() == "codex":
-            role_cfg.model = getattr(settings, "codex_model", None)
-    return roles, sources
-
-
-def role_executor_sources(settings: Any) -> dict[str, str]:
-    """Per role: ``"explicit"`` when its executor was configured, else ``"auto"``."""
-    _, sources = load_roles_with_sources(settings)
-    return sources
 
 
 # ---------------------------------------------------------------------------
@@ -774,113 +592,6 @@ def transition(settings: Any, task_id: str, new_state: str, *, stage: str | None
     return updated
 
 
-def _can_takeover_lock_row(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    now_ts: float,
-) -> tuple[bool, str]:
-    """Evaluate on an existing SQLite connection whether a lock held by another
-    task may be safely taken over. Never opens a nested connection and never
-    allows expiry while a confirmed or possibly live writer exists.
-    """
-    w_status = row["writer_status"] if "writer_status" in row.keys() else ""
-    w_state = _writer_liveness(
-        row["writer_pid"],
-        row["writer_pgid"],
-        row["writer_identity"],
-        w_status,
-    )
-    if w_state in ("alive", "unknown", "spawning"):
-        return False, f"writer liveness is {w_state}; lock cannot expire or be taken over"
-
-    tid = str(row["task_id"])
-    active_exec = conn.execute(
-        "SELECT 1 FROM supervisor_executions WHERE task_id = ? AND status IN ('spawning', 'running') LIMIT 1",
-        (tid,),
-    ).fetchone()
-    if active_exec is not None:
-        return False, f"task {tid} has active/spawning execution; lock cannot be taken over"
-
-    for handle in tuple(_LIVE.values()):
-        if handle.task_id == tid:
-            if handle.proc is None or handle.proc.returncode is None:
-                return False, f"task {tid} has active in-memory execution handle; lock cannot be taken over"
-
-    task_row = conn.execute(
-        "SELECT state FROM supervisor_tasks WHERE id = ?",
-        (tid,),
-    ).fetchone()
-    if task_row is not None and task_row["state"] in TERMINAL_STATES:
-        if w_state in ("none", "dead"):
-            return True, f"previous task {row['task_id']} is terminal ({task_row['state']})"
-        return False, f"previous task {row['task_id']} is terminal but writer liveness is {w_state}; lock cannot be taken over"
-
-    exp = _parse_iso_ts(row["expires_at"])
-    if exp > now_ts:
-        return False, f"lease active until {row['expires_at']}"
-
-    if w_state == "dead":
-        return True, "lease expired and previous writer process group is confirmed dead"
-
-    owner_proc_ident = str(row["owner_process_identity"] or "").strip()
-    legacy_owner = str(row["owner_identity"] or "").strip()
-    if _identity_boot_mismatch(owner_proc_ident) or _identity_boot_mismatch(legacy_owner):
-        return True, "lease expired and previous owner ran before this boot"
-    if owner_proc_ident and row["owner_pid"]:
-        owner_match = _verify_process_identity(int(row["owner_pid"]), owner_proc_ident)
-        if owner_match is False:
-            return True, "lease expired and previous supervisor owner is confirmed dead"
-        return False, "lease expired but previous supervisor owner is still alive or unverified"
-    return False, "lease expired without verifiable owner or writer death"
-
-
-def _acquire_lock_in_tx(
-    conn: sqlite3.Connection,
-    canonical_wp: str,
-    task_id: str,
-    ttl_seconds: int = 3600,
-    *,
-    allow_same_task_refresh: bool = True,
-) -> None:
-    if not canonical_wp:
-        return
-    now_ts = time.time()
-    now = _utc_now()
-    expires = _time_in(ttl_seconds)
-    owner_id = runtime_owner_id()
-    owner_pid = os.getpid()
-    owner_proc_ident = _process_identity(owner_pid) or ""
-
-    row = conn.execute(
-        "SELECT * FROM supervisor_locks WHERE worktree_path = ?",
-        (canonical_wp,),
-    ).fetchone()
-    if row is not None:
-        if row["task_id"] == task_id:
-            w_status = row["writer_status"] if "writer_status" in row.keys() else ""
-            w_state = _writer_liveness(row["writer_pid"], row["writer_pgid"], row["writer_identity"], w_status)
-            if not allow_same_task_refresh or w_state in ("alive", "unknown", "spawning"):
-                raise SupervisorLockError(
-                    f"task {task_id} already holds an active/unverified lock on {canonical_wp}"
-                )
-        else:
-            can_take, reason = _can_takeover_lock_row(conn, row, now_ts)
-            if not can_take:
-                raise SupervisorLockError(
-                    f"worktree {canonical_wp} is locked by task {row['task_id']} ({reason}); no takeover"
-                )
-        conn.execute("DELETE FROM supervisor_locks WHERE worktree_path = ?", (canonical_wp,))
-
-    conn.execute(
-        """INSERT INTO supervisor_locks
-           (worktree_path, task_id, acquired_at, expires_at,
-            owner_identity, owner_pid, owner_process_identity,
-            writer_pid, writer_pgid, writer_identity, writer_status)
-           VALUES (?,?,?,?,?,?,?,NULL,NULL,'','')""",
-        (canonical_wp, task_id, now, expires, owner_id, owner_pid, owner_proc_ident),
-    )
-
-
 def claim_task(settings: Any) -> dict[str, Any] | None:
     """Atomically claim one queued task for execution (compare-and-set)."""
     conn = _connect(settings)
@@ -943,221 +654,6 @@ def claim_task(settings: Any) -> dict[str, Any] | None:
     finally:
         conn.close()
     return get_task(settings, task_id) if task_id else None
-
-
-# ---------------------------------------------------------------------------
-# Locking
-# ---------------------------------------------------------------------------
-
-def acquire_worktree_lock(settings: Any, worktree_path: str, task_id: str, ttl_seconds: int = 3600) -> None:
-    canonical_wp = _canonical_path(worktree_path)
-    if not canonical_wp:
-        return
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        _acquire_lock_in_tx(conn, canonical_wp, task_id, ttl_seconds=ttl_seconds)
-        conn.commit()
-    except SupervisorLockError:
-        conn.rollback()
-        raise
-    except sqlite3.Error as exc:
-        conn.rollback()
-        raise SupervisorLockError(f"lock acquisition failed: {exc}") from exc
-    finally:
-        conn.close()
-
-
-def record_lock_writer_pgid(
-    settings: Any,
-    task_id: str,
-    pgid: int,
-    *,
-    pid: int | None = None,
-    process_identity: str | None = None,
-) -> None:
-    """Bind a live writer process group + durable process identity to the lock
-    so takeover/recovery can verify writer liveness rather than guessing."""
-    if not pgid or int(pgid) <= 0:
-        return
-    writer_pid = int(pid) if pid else int(pgid)
-    writer_ident = (
-        str(process_identity)
-        if process_identity is not None
-        else (_process_identity(writer_pid) or "")
-    )
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        t_row = conn.execute("SELECT worktree_path FROM supervisor_tasks WHERE id = ?", (task_id,)).fetchone()
-        wp = _canonical_path(t_row["worktree_path"]) if t_row and t_row["worktree_path"] else ""
-        if not wp:
-            l_row = conn.execute("SELECT worktree_path FROM supervisor_locks WHERE task_id = ? LIMIT 1", (task_id,)).fetchone()
-            wp = _canonical_path(l_row["worktree_path"]) if l_row else ""
-        if wp:
-            existing = conn.execute(
-                "SELECT writer_pid, writer_pgid, writer_identity FROM supervisor_locks WHERE worktree_path = ? AND task_id = ?",
-                (wp, task_id),
-            ).fetchone()
-            if existing is not None and existing["writer_pgid"] and int(existing["writer_pgid"]) != int(pgid):
-                prev_state = _writer_liveness(existing["writer_pid"], existing["writer_pgid"], existing["writer_identity"])
-                if prev_state in ("alive", "unknown"):
-                    conn.rollback()
-                    raise SupervisorLockError(
-                        f"worktree {wp} still has {prev_state} writer pgid {existing['writer_pgid']}"
-                    )
-            conn.execute(
-                "UPDATE supervisor_locks SET writer_pid=?, writer_pgid=?, writer_identity=?"
-                " WHERE worktree_path=? AND task_id=?",
-                (writer_pid, int(pgid), writer_ident, wp, task_id),
-            )
-        conn.commit()
-    except SupervisorLockError:
-        raise
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def _clear_lock_writer_if_matches(settings: Any, task_id: str, pgid: int) -> None:
-    if not task_id:
-        return
-    conn = _connect(settings)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE supervisor_locks SET writer_pid=NULL, writer_pgid=NULL, writer_identity='', writer_status=''"
-                " WHERE task_id=? AND (writer_pgid=? OR writer_status='spawning')",
-                (task_id, int(pgid)),
-            )
-    finally:
-        conn.close()
-
-
-def _clear_lock_writer_spawning(settings: Any, task_id: str) -> None:
-    if not task_id:
-        return
-    conn = _connect(settings)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE supervisor_locks SET writer_status='' WHERE task_id=? AND writer_status='spawning'",
-                (task_id,),
-            )
-    finally:
-        conn.close()
-
-
-def lock_release_safe(settings: Any, worktree_path: str, task_id: str) -> bool:
-    """Lock may only be released when writer liveness is provably 'none' or 'dead'
-    and there are no pending or running executions for this task.
-
-    Unknown/spawning liveness is NEVER safe for releasing locks.
-    """
-    canonical_wp = _canonical_path(worktree_path)
-    if not canonical_wp:
-        return True
-
-    for handle in tuple(_LIVE.values()):
-        if handle.task_id == task_id:
-            if handle.proc is None:
-                return False
-            if handle.proc.returncode is None:
-                return False
-
-    conn = _connect_ro(settings)
-    try:
-        active_exec = conn.execute(
-            "SELECT 1 FROM supervisor_executions WHERE task_id = ? AND status IN ('spawning', 'running') LIMIT 1",
-            (task_id,),
-        ).fetchone()
-        if active_exec is not None:
-            return False
-
-        row = conn.execute(
-            "SELECT task_id, writer_pid, writer_pgid, writer_identity, writer_status FROM supervisor_locks WHERE worktree_path = ?",
-            (canonical_wp,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        return True
-    if row["task_id"] != task_id:
-        return False
-    w_status = row["writer_status"] if "writer_status" in row.keys() else ""
-    w_state = _writer_liveness(row["writer_pid"], row["writer_pgid"], row["writer_identity"], w_status)
-    return w_state in ("none", "dead")
-
-
-def release_worktree_lock(settings: Any, worktree_path: str, task_id: str | None = None) -> bool:
-    canonical_wp = _canonical_path(worktree_path)
-    if not canonical_wp:
-        return True
-    conn = _connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT task_id, writer_pid, writer_pgid, writer_identity, writer_status FROM supervisor_locks WHERE worktree_path = ?",
-            (canonical_wp,),
-        ).fetchone()
-        if row is None:
-            conn.commit()
-            return True
-        if task_id and row["task_id"] != task_id:
-            conn.commit()
-            return False
-        effective_tid = str(task_id or row["task_id"])
-        active_exec = conn.execute(
-            "SELECT 1 FROM supervisor_executions WHERE task_id = ? AND status IN ('spawning', 'running') LIMIT 1",
-            (effective_tid,),
-        ).fetchone()
-        if active_exec is not None:
-            conn.commit()
-            return False
-        for handle in tuple(_LIVE.values()):
-            if handle.task_id == effective_tid:
-                if handle.proc is None or handle.proc.returncode is None:
-                    conn.commit()
-                    return False
-        w_status = row["writer_status"] if "writer_status" in row.keys() else ""
-        w_state = _writer_liveness(row["writer_pid"], row["writer_pgid"], row["writer_identity"], w_status)
-        if w_state not in ("none", "dead"):
-            conn.commit()
-            return False
-        if task_id:
-            conn.execute("DELETE FROM supervisor_locks WHERE worktree_path = ? AND task_id = ?",
-                         (canonical_wp, task_id))
-        else:
-            conn.execute("DELETE FROM supervisor_locks WHERE worktree_path = ?", (canonical_wp,))
-        conn.commit()
-        return True
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-def has_active_task_for_worktree(settings: Any, worktree_path: str, exclude_task_id: str | None = None) -> bool:
-    canonical_wp = _canonical_path(worktree_path)
-    if not canonical_wp:
-        return False
-    conn = _connect_ro(settings)
-    try:
-        rows = conn.execute(
-            "SELECT id, worktree_path, state FROM supervisor_tasks WHERE state IN ("
-            "'queued','dispatching','analyzing','implementing','reviewing','repair_pending','waiting_user')",
-        ).fetchall()
-        for r in rows:
-            if exclude_task_id and r["id"] == exclude_task_id:
-                continue
-            if _canonical_path(r["worktree_path"]) == canonical_wp:
-                return True
-        return False
-    finally:
-        conn.close()
 
 
 def dispatch_task(settings: Any, task_id: str, *, worktree_path: str | None = None,
