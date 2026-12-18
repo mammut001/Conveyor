@@ -1539,7 +1539,7 @@ class LateRoundStartTests(_TimeboxedGoalBase):
 
     def test_long_rounds_and_nine_minutes_left_stop(self) -> None:
         iterations = [self._round(60, 20), self._round(40, 24)]
-        with patch.object(goals, "_enrich_goal_dict", return_value={"rounds_total": 2, "rounds_passed": 2}):
+        with patch_goal("_enrich_goal_dict", "api", return_value={"rounds_total": 2, "rounds_passed": 2}):
             note = goals._late_round_note(self._deadline_goal(9), iterations)
         self.assertIsNotNone(note)
         self.assertIn("只剩约 9 分钟，不够再跑一轮（每轮大约 24 分钟）", note)
