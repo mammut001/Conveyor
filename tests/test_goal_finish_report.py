@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -185,7 +186,7 @@ class GoalFinishReportTests(unittest.TestCase):
 
         start_dt = datetime(2026, 11, 16, 0, 0, 0, tzinfo=timezone.utc)
         end_dt = start_dt + timedelta(hours=1, minutes=15)
-        with patch.object(goals_mod, "_now", return_value=start_dt):
+        with patch_goal("_now", "store", return_value=start_dt):
             g_deadline = goals_mod.create_goal(None, self.settings, {
                 "repo_id": repo["id"],
                 "worktree_id": wt["id"],
@@ -227,7 +228,7 @@ class GoalFinishReportTests(unittest.TestCase):
             provenance_verified=True,
         )
 
-        with patch.object(goals_mod, "_now", return_value=end_dt):
+        with patch_goal("_now", "store", return_value=end_dt):
             finished = goals_mod._finish_deadline(self.settings, g_deadline)
 
         report_deadline = goals_mod.build_finish_report_text(self.settings, finished)
@@ -257,7 +258,7 @@ class GoalFinishReportTests(unittest.TestCase):
 
         # 3) Without check-script and without commits (fresh repo/worktree)
         repo2, wt2 = self._create_project("clean-proj")
-        with patch.object(goals_mod, "_now", return_value=start_dt):
+        with patch_goal("_now", "store", return_value=start_dt):
             g_quota = goals_mod.create_goal(None, self.settings, {
                 "repo_id": repo2["id"],
                 "worktree_id": wt2["id"],
@@ -265,7 +266,7 @@ class GoalFinishReportTests(unittest.TestCase):
                 "duration_minutes": 60,
                 "mode": "continuous",
             })
-        with patch.object(goals_mod, "_now", return_value=start_dt + timedelta(minutes=25)):
+        with patch_goal("_now", "store", return_value=start_dt + timedelta(minutes=25)):
             g_quota = goals_mod._finish_goal(
                 self.settings,
                 g_quota,
