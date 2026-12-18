@@ -36,7 +36,7 @@ class ProjectCreateMarkerTests(unittest.TestCase):
         self.assertFalse((path / MARKER).exists())
 
     def test_failed_create_still_rolls_back(self) -> None:
-        with patch.object(svc, "register_repository", side_effect=RuntimeError("boom")):
+        with patch("conveyor.agents.supervisor.service.repositories.register_repository", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 svc.create_managed_project(self.settings, name="marker-fail")
         self.assertFalse(self._project_dir("marker-fail").exists())
@@ -70,7 +70,7 @@ class ProjectCreateMarkerTests(unittest.TestCase):
         self.assertTrue((unregistered / MARKER).exists())
 
     def test_cleanup_never_raises_and_never_creates_projects_root(self) -> None:
-        with patch.object(svc, "list_repositories", side_effect=RuntimeError("db down")):
+        with patch("conveyor.agents.supervisor.service.repositories.list_repositories", side_effect=RuntimeError("db down")):
             self.assertEqual(svc.clear_stale_project_create_markers(self.settings), 0)
         fresh = _make_settings(self.root / "fresh")
         self.assertEqual(svc.clear_stale_project_create_markers(fresh), 0)
