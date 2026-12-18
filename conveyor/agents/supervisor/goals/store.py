@@ -501,7 +501,7 @@ def _record_decision(
     passed: bool = False,
     round_title: str = "",
 ) -> None:
-    from conveyor.agents.supervisor_goals import _display_title
+    from .inputs import _display_title
     conn = _connect(settings)
     try:
         conn.execute("BEGIN IMMEDIATE")

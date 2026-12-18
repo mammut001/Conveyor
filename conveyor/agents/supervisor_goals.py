@@ -111,6 +111,15 @@ from conveyor.agents.supervisor.goals.constants import (
     STOP_REASON_QUOTA,
     TITLE_ELLIPSIS,
 )
+from conveyor.agents.supervisor.goals.inputs import (
+    _clamp_duration_minutes,
+    _clamp_max_iterations,
+    _clean_mode,
+    _clean_outcome,
+    _clean_title,
+    _display_title,
+    _title_from_outcome,
+)
 from conveyor.agents.supervisor.goals.store import (
     _GOALS_SCHEMA_SQL,
     _GOAL_ACTIVE_TASK_STATES,
@@ -146,14 +155,17 @@ from conveyor.agents.supervisor.goals.store import (
     _utc_now,
     digests_enabled,
 )
+from conveyor.agents.supervisor.goals.wake import (
+    _WAKE_HOOKS,
+    _WAKE_HOOKS_GUARD,
+    _wake_goal_worker,
+    resolve_goal_id,
+    set_goal_wake_hook,
+    short_goal_id,
+    wake_goal_loop,
+    wake_hooks,
+)
 
-
-# 唤醒钩子：跑 `advance_goals` 的 worker 挂在 Web 服务器的
-# `SupervisorWorkerManager` 事件循环上，而手机上的一条 `/goal_reply` 是在 bot 进程里
-# 发生的，手里根本没有 server 句柄。Manager 启动时把自己注册进来，这样回复之后
-# 目标闭环立刻被叫醒，不用等下一个 tick、也不依赖 web 服务是否起着。
-_WAKE_HOOKS_GUARD = threading.Lock()
-_WAKE_HOOKS: list[Callable[[Any], None]] = []
 
 
 def _compute_remaining_seconds(deadline_at: str | None) -> int | None:
@@ -203,222 +215,6 @@ def _enrich_goal_dict(
     if settings is not None and str(enriched.get("state") or "") in INTEGRITY_STATES:
         enriched["integrity_warnings"] = _goal_integrity_warnings(settings, enriched)
     return enriched
-
-
-def _clamp_duration_minutes(raw: Any) -> int | None:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return None
-    if isinstance(raw, bool):
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"持续时间必须是 {MIN_DURATION_MINUTES} 到 {MAX_DURATION_MINUTES} 之间的整数（分钟）",
-            code="invalid_duration",
-        )
-    if isinstance(raw, float) and not raw.is_integer():
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"持续时间必须是 {MIN_DURATION_MINUTES} 到 {MAX_DURATION_MINUTES} 之间的整数（分钟）",
-            code="invalid_duration",
-        )
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"持续时间必须是 {MIN_DURATION_MINUTES} 到 {MAX_DURATION_MINUTES} 之间的整数（分钟）",
-            code="invalid_duration",
-        )
-    if value < MIN_DURATION_MINUTES or value > MAX_DURATION_MINUTES:
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"持续时间必须在 {MIN_DURATION_MINUTES} 到 {MAX_DURATION_MINUTES} 分钟之间（最长 24 小时）",
-            code="invalid_duration",
-        )
-    return value
-
-
-def _clean_mode(raw: Any) -> str:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return GOAL_MODE_OUTCOME
-    mode = str(raw).strip().lower()
-    if mode not in GOAL_MODES:
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            "目标运行模式无效，只支持达标即停或持续改进",
-            code="invalid_mode",
-        )
-    return mode
-
-
-def _clamp_max_iterations(raw: Any) -> int:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return DEFAULT_MAX_ITERATIONS
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"max_iterations must be an integer between {MIN_MAX_ITERATIONS} and {MAX_MAX_ITERATIONS}",
-            code="invalid_max_iterations",
-        )
-    return max(MIN_MAX_ITERATIONS, min(MAX_MAX_ITERATIONS, value))
-
-
-def _clean_outcome(raw: Any) -> str:
-    if not isinstance(raw, str):
-        raise _service_error(HTTPStatus.BAD_REQUEST, "outcome is required", code="invalid_outcome")
-    outcome = raw.strip()
-    if not outcome:
-        raise _service_error(HTTPStatus.BAD_REQUEST, "outcome is required", code="invalid_outcome")
-    if len(outcome) > MAX_OUTCOME_CHARS:
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            f"outcome must be 1-{MAX_OUTCOME_CHARS} characters",
-            code="invalid_outcome",
-        )
-    if any(ch in outcome for ch in ("\x00",)):
-        raise _service_error(HTTPStatus.BAD_REQUEST, "outcome contains invalid characters", code="invalid_outcome")
-    return outcome
-
-
-def _display_title(text: str) -> str:
-    """One-line title: whitespace collapsed, cut at `MAX_TITLE_CHARS` with 「…」.
-
-    Never the `...[truncated]` marker from `truncate()` (an 81-character single-line
-    outcome used to collapse into nothing but that marker).
-    """
-    collapsed = " ".join(redact_text(str(text or "")).split())
-    if len(collapsed) > MAX_TITLE_CHARS:
-        return collapsed[:MAX_TITLE_CHARS] + TITLE_ELLIPSIS
-    return collapsed
-
-
-def _title_from_outcome(outcome: str) -> str:
-    """Title = first non-empty line of the outcome (whitespace collapsed)."""
-    raw = str(outcome or "")
-    for line in raw.splitlines():
-        title = _display_title(line)
-        if title:
-            return title
-    return _display_title(raw)
-
-
-def _clean_title(raw: Any, outcome: str) -> str:
-    if raw is None:
-        return _title_from_outcome(outcome)
-    if not isinstance(raw, str):
-        raise _service_error(HTTPStatus.BAD_REQUEST, "title must be a string", code="invalid_title")
-    cleaned = raw.strip()
-    if not cleaned:
-        return _title_from_outcome(outcome)
-    return _display_title(cleaned)
-
-
-# ---------------------------------------------------------------------------
-# Short goal ids (what the owner types on a phone)
-# ---------------------------------------------------------------------------
-
-def short_goal_id(goal_id: Any) -> str:
-    """The phone-friendly id: the first `SHORT_ID_CHARS` characters after ``goal-``.
-
-    A full id keeps working everywhere a short one is accepted, so a paste from
-    the web console is never rejected.
-    """
-    raw = str(goal_id or "").strip()
-    if raw.startswith(GOAL_ID_PREFIX):
-        raw = raw[len(GOAL_ID_PREFIX):]
-    return raw[:SHORT_ID_CHARS]
-
-
-def resolve_goal_id(settings: Any, token: Any) -> str:
-    """Resolve what the owner typed (short id or full id) to exactly one goal id.
-
-    Raises a Simplified-Chinese `SupervisorServiceError` when nothing matches or
-    when the short id is ambiguous — acting on the wrong goal would be worse than
-    asking the owner to be more precise.
-    """
-    raw = str(token or "").strip()
-    if not raw:
-        raise _service_error(
-            HTTPStatus.BAD_REQUEST,
-            "请给出目标短编号（/goals 里可以看到）",
-            code="invalid_goal_ref",
-        )
-    svc.require_enabled(settings)
-    conn = _connect(settings)
-    try:
-        rows = conn.execute(
-            """SELECT id FROM supervisor_goals
-               WHERE id = ? OR lower(substr(id, ?, ?)) = lower(?)
-               ORDER BY created_at DESC, id DESC""",
-            (raw, len(GOAL_ID_PREFIX) + 1, SHORT_ID_CHARS, raw),
-        ).fetchall()
-    finally:
-        conn.close()
-    matches = [str(row["id"]) for row in rows]
-    if not matches:
-        raise _service_error(
-            HTTPStatus.NOT_FOUND,
-            f"找不到目标：{raw}。用 /goals 查看短编号。",
-            code="goal_not_found",
-        )
-    if len(matches) > 1:
-        raise _service_error(
-            HTTPStatus.CONFLICT,
-            f"短编号 {raw} 对应 {len(matches)} 个目标，请用完整目标 ID（用 /goals 查看）。",
-            code="goal_ref_ambiguous",
-        )
-    return matches[0]
-
-
-# ---------------------------------------------------------------------------
-# Waking the goal loop without a web server handle
-# ---------------------------------------------------------------------------
-
-def set_goal_wake_hook(hook: Callable[[Any], None]) -> Callable[[], None] | None:
-    """Register `hook(settings)`, called whenever a goal is answered without a server.
-
-    Returns a callable that unregisters the hook again (used on worker shutdown).
-    """
-    if not callable(hook):
-        return None
-    with _WAKE_HOOKS_GUARD:
-        if hook not in _WAKE_HOOKS:
-            _WAKE_HOOKS.append(hook)
-
-    def _unregister() -> None:
-        with _WAKE_HOOKS_GUARD:
-            if hook in _WAKE_HOOKS:
-                _WAKE_HOOKS.remove(hook)
-
-    return _unregister
-
-
-def wake_hooks() -> tuple[Callable[[Any], None], ...]:
-    with _WAKE_HOOKS_GUARD:
-        return tuple(_WAKE_HOOKS)
-
-
-def wake_goal_loop(settings: Any) -> None:
-    """Wake whatever runs `advance_goals` (best effort, never raises)."""
-    for hook in wake_hooks():
-        try:
-            hook(settings)
-        except Exception:
-            log.debug("goal wake hook failed", exc_info=True)
-
-
-def _wake_goal_worker(server: Any, settings: Any) -> None:
-    """Wake the goal loop after the owner acted on a goal.
-
-    With a server handle the web server's own `SupervisorWorkerManager` is woken
-    (and started when it is not running yet). Without one — a Telegram
-    `/goal_reply` runs in the bot process, which owns no server — the registered
-    wake hook is used instead, so the next iteration starts immediately.
-    """
-    if server is not None:
-        svc.ensure_server_worker(server, settings, wake=True)
-    wake_goal_loop(settings)
 
 
 def _scope_paths(settings: Any, goal: dict[str, Any]) -> tuple[str, str, bool]:
