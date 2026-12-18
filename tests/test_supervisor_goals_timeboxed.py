@@ -97,7 +97,8 @@ class _TimeboxedGoalBase(unittest.TestCase):
 
         self.responder = self._default_responder
         self.fake = FakeChatExecutor(self.settings, lambda prompt: self.responder(prompt))
-        executor_patch = patch.object(ags, "get_executor", lambda _s, _n: self.fake)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        executor_patch = patch_get_executor(lambda _s, _n: self.fake)
         executor_patch.start()
         self.addCleanup(executor_patch.stop)
 

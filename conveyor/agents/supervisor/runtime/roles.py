@@ -70,7 +70,7 @@ AUTO_EXECUTOR_ORDER: tuple[str, ...] = ("pool", "pi", "claude", "antigravity", "
 
 def _executor_is_available(settings: Any, name: str, cache: dict[str, bool]) -> bool:
     """Cheap, network-free availability probe with a per-call cache."""
-    from conveyor.agents.agent_supervisor import get_executor, _executable_exists
+    from .executors import get_executor, _executable_exists
     if name not in cache:
         try:
             # Auto-pick Pi when the CLI is installed locally; provider/key

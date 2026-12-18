@@ -502,7 +502,8 @@ class GoalPreflightTests(unittest.TestCase):
             def available(self):
                 return True, "ok"
 
-        with patch.object(ags, "get_executor", lambda _settings, _name: _FakeExecutor()):
+        from tests.supervisor_patch_helpers import patch_get_executor
+        with patch_get_executor(lambda _settings, _name: _FakeExecutor()):
             goal = goals.create_goal(
                 None,
                 self.settings,

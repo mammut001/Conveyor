@@ -727,7 +727,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         old_env = os.environ.get("CONVEYOR_COMMAND_CODE_BIN")
         os.environ["CONVEYOR_COMMAND_CODE_BIN"] = str(fake_cc)
         try:
-            with patch.object(ags, "OUTPUT_BYTE_LIMIT", 128 * 1024):
+            with patch("conveyor.agents.supervisor.runtime.spawn.OUTPUT_BYTE_LIMIT", 128 * 1024):
                 ex = CommandCodeExecutor(settings)
                 t0 = time.monotonic()
                 res = asyncio.run(
@@ -862,7 +862,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         ex = AntigravityExecutor(settings)
 
         # 1. DB failure right after subprocess spawn leaves ZERO orphan process!
-        with patch.object(ags, "_register_spawned_execution", side_effect=sqlite3.OperationalError("simulated disk I/O error")):
+        with patch("conveyor.agents.supervisor.runtime.spawn._register_spawned_execution", side_effect=sqlite3.OperationalError("simulated disk I/O error")):
             res_db = asyncio.run(
                 ex.run(
                     role=RoleConfig("analyst", executor="antigravity", tools=["read"], location="worktree"),
@@ -889,7 +889,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         )
         s_ok = make_settings(self.tmp, antigravity_bin=str(ok_agy))
         ex_ok = AntigravityExecutor(s_ok)
-        with patch.object(ags, "write_evidence", side_effect=OSError("simulated ENOSPC")):
+        with patch("conveyor.agents.supervisor.runtime.spawn.write_evidence", side_effect=OSError("simulated ENOSPC")):
             res_ev = asyncio.run(
                 ex_ok.run(
                     role=RoleConfig("analyst", executor="antigravity", tools=["read"], location="worktree"),
