@@ -320,7 +320,8 @@ def archive(settings, agent_id, conversation_ids):
         chosen = []
         for cid in wanted:
             row = found.get(cid)
-            if row is None or _stamp(row) is not None:
+            # Only rows the owner's entries can see. _visible is also false once archived.
+            if row is None or not _visible(settings, row, agent_id):
                 skipped.append({'id': cid, 'reason': 'not_found'})
                 continue
             if is_root(row):

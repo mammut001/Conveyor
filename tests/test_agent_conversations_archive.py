@@ -169,6 +169,20 @@ class ArchiveTests(unittest.TestCase):
         self.assertIsNone(conversations.current(
             self.settings, 'telegram', self.tg.chat_id, self.tg.operator_id, self.agent['id']))
 
+    def test_a_row_from_another_operator_is_not_archived(self):
+        topic = conversations.new(self.settings, self.tg, '别人的')
+        path = Path(self.settings.codex_memory_root) / 'state' / 'job_queue.sqlite3'
+        db = sqlite3.connect(path)
+        db.execute('UPDATE agent_conversations SET origin_operator=? WHERE id=?', ('someone-else', topic['id']))
+        db.commit()
+        db.close()
+        result = conversations.archive(self.settings, self.agent['id'], [topic['id']])
+        self.assertEqual(result, {'archived': [], 'skipped': [{'id': topic['id'], 'reason': 'not_found'}]})
+        db = sqlite3.connect(path)
+        stamp = db.execute('SELECT archived_at FROM agent_conversations WHERE id=?', (topic['id'],)).fetchone()
+        db.close()
+        self.assertIsNone(stamp[0])
+
     def test_old_database_without_archived_at_migrates(self):
         path = (Path(self.settings.codex_memory_root) / 'state' / 'job_queue.sqlite3').resolve()
         cid = 'oldtopic0123456789abcdef0123456'
