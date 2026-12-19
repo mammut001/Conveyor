@@ -44,6 +44,9 @@ def _connect(settings):
               agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
               PRIMARY KEY(channel,chat_id,operator,agent_id));
         ''')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(agent_conversations)')}
+        if 'archived_at' not in columns:
+            db.execute('ALTER TABLE agent_conversations ADD COLUMN archived_at REAL')
         _SCHEMA_READY.add((path, path.stat().st_ino))
     return db
 
@@ -53,9 +56,29 @@ def _owner(settings, channel):
     return 'web-console' if channel == 'web' else agent_channel_routing._owner(settings, channel)
 
 
+def _stamp(row):
+    if not row:
+        return None
+    try:
+        return row['archived_at']
+    except (IndexError, KeyError):
+        return None
+
+
 def _visible(settings, row, agent_id):
     return bool(row and row['agent_id'] == agent_id
-                and row['origin_operator'] == _owner(settings, row['origin_channel']))
+                and row['origin_operator'] == _owner(settings, row['origin_channel'])
+                and _stamp(row) is None)
+
+
+def _root_id(agent_id, channel, operator, chat_id):
+    identity = '\0'.join((agent_id, channel, operator, chat_id))
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
+def is_root(row):
+    """A root id is the hash of its own entry fields. Archiving it would make ensure_entry recreate it."""
+    return row['id'] == _root_id(row['agent_id'], row['origin_channel'], row['origin_operator'], row['origin_chat_id'])
 
 
 def _agent(settings, agent_id):
@@ -86,8 +109,7 @@ def _entry_agent(settings, msg):
 def _root(settings, agent_id, channel, chat_id, operator):
     """Create the independent root for an entry; legacy Web history stays intact."""
     from conveyor.agents import agents
-    identity = '\0'.join((agent_id, channel, operator, chat_id))
-    cid = hashlib.sha256(identity.encode()).hexdigest()[:32]
+    cid = _root_id(agent_id, channel, operator, chat_id)
     is_web = channel == 'web'
     transport = chat_id if is_web else 'topic-' + cid
     key = ((f'web:{chat_id}' if agent_id == 'default'
@@ -102,8 +124,12 @@ def _root(settings, agent_id, channel, chat_id, operator):
         if existing:
             return dict(existing)
         with db:
-            db.execute('INSERT OR IGNORE INTO agent_conversations VALUES(?,?,?,?,?,?,?,?,?)',
-                       (cid, agent_id, channel, operator, chat_id, transport, key, title, time.time()))
+            db.execute(
+                'INSERT OR IGNORE INTO agent_conversations'
+                ' (id, agent_id, origin_channel, origin_operator, origin_chat_id,'
+                ' transport_chat_id, history_key, title, created_at)'
+                ' VALUES (?,?,?,?,?,?,?,?,?)',
+                (cid, agent_id, channel, operator, chat_id, transport, key, title, time.time()))
         return dict(db.execute('SELECT * FROM agent_conversations WHERE id=?', (cid,)).fetchone())
     finally:
         db.close()
@@ -218,13 +244,143 @@ def new(settings, msg, title='新话题'):
     db = _connect(settings)
     try:
         with db:
-            db.execute('INSERT INTO agent_conversations VALUES(?,?,?,?,?,?,?,?,?)',
-                       (cid, agent['id'], msg.channel, msg.operator_id, msg.chat_id,
-                        'topic-' + cid, f"agent:{agent['id']}:conversation:{cid}",
-                        truncate(redact_text(title.strip() or '新话题'), 80), time.time()))
+            db.execute(
+                'INSERT INTO agent_conversations'
+                ' (id, agent_id, origin_channel, origin_operator, origin_chat_id,'
+                ' transport_chat_id, history_key, title, created_at)'
+                ' VALUES (?,?,?,?,?,?,?,?,?)',
+                (cid, agent['id'], msg.channel, msg.operator_id, msg.chat_id,
+                 'topic-' + cid, f"agent:{agent['id']}:conversation:{cid}",
+                 truncate(redact_text(title.strip() or '新话题'), 80), time.time()))
     finally:
         db.close()
     return select(settings, msg, cid)
+
+
+def _clean_ids(conversation_ids):
+    chosen = []
+    seen = set()
+    for raw in conversation_ids or ():
+        if not isinstance(raw, str) or not raw or raw in seen:
+            continue
+        seen.add(raw)
+        chosen.append(raw)
+    return chosen
+
+
+def _waiting_session_ids():
+    """Session ids with a live tool approval. Same set list_recent passes to conversation_status."""
+    try:
+        from handlers.tools.confirm import list_pending
+        from conveyor.core.transcript_store import session_identity
+        return {
+            session_identity(action.channel, action.chat_id, action.operator_id)
+            for action in list_pending(channel='web')
+        }
+    except Exception:
+        return set()
+
+
+def _row_status(db, row):
+    from conveyor.web.web_agent_conversations_api import conversation_status
+    session_id = transcript_id(row)
+    latest = None
+    try:
+        job = db.execute(
+            '''SELECT state FROM queued_jobs
+               WHERE channel=? AND operator_id=? AND chat_id=?
+               ORDER BY created_at DESC LIMIT 1''',
+            ('web', 'web-console', row['transport_chat_id'])).fetchone()
+    except sqlite3.OperationalError:
+        job = None
+    if job is not None:
+        latest = {'state': job['state']}
+    session = {'latest_job': latest} if latest else None
+    return conversation_status(session, _waiting_session_ids(), session_id)
+
+
+def _rows_for(db, agent_id, ids):
+    if not ids:
+        return {}
+    marks = ','.join('?' * len(ids))
+    found = db.execute(
+        f'SELECT * FROM agent_conversations WHERE agent_id=? AND id IN ({marks})',
+        (agent_id, *ids)).fetchall()
+    return {row['id']: row for row in found}
+
+
+def archive(settings, agent_id, conversation_ids):
+    """Hide conversations. Transcripts stay. Roots and busy rows are skipped."""
+    archived = []
+    skipped = []
+    wanted = _clean_ids(conversation_ids)
+    db = _connect(settings)
+    try:
+        found = _rows_for(db, agent_id, wanted)
+        chosen = []
+        for cid in wanted:
+            row = found.get(cid)
+            # Only rows the owner's entries can see. _visible is also false once archived.
+            if row is None or not _visible(settings, row, agent_id):
+                skipped.append({'id': cid, 'reason': 'not_found'})
+                continue
+            if is_root(row):
+                skipped.append({'id': cid, 'reason': 'root'})
+                continue
+            if _row_status(db, row) in ('working', 'waiting'):
+                skipped.append({'id': cid, 'reason': 'running'})
+                continue
+            chosen.append(cid)
+        if chosen:
+            marks = ','.join('?' * len(chosen))
+            with db:
+                db.execute(
+                    f'UPDATE agent_conversations SET archived_at=? WHERE agent_id=? AND id IN ({marks})',
+                    (time.time(), agent_id, *chosen))
+                selections = db.execute(
+                    f'''SELECT channel, chat_id, operator FROM agent_conversation_selections
+                        WHERE agent_id=? AND conversation_id IN ({marks})''',
+                    (agent_id, *chosen)).fetchall()
+                for sel in selections:
+                    root = _root_id(agent_id, sel['channel'], sel['operator'], sel['chat_id'])
+                    present = db.execute(
+                        'SELECT 1 FROM agent_conversations WHERE id=? AND agent_id=?',
+                        (root, agent_id)).fetchone()
+                    if not present:
+                        continue
+                    db.execute(
+                        '''UPDATE agent_conversation_selections SET conversation_id=?
+                           WHERE channel=? AND chat_id=? AND operator=? AND agent_id=?''',
+                        (root, sel['channel'], sel['chat_id'], sel['operator'], agent_id))
+        archived.extend(chosen)
+    finally:
+        db.close()
+    return {'archived': archived, 'skipped': skipped}
+
+
+def unarchive(settings, agent_id, conversation_ids):
+    restored = []
+    skipped = []
+    wanted = _clean_ids(conversation_ids)
+    db = _connect(settings)
+    try:
+        found = _rows_for(db, agent_id, wanted)
+        chosen = []
+        for cid in wanted:
+            if cid not in found:
+                skipped.append({'id': cid, 'reason': 'not_found'})
+                continue
+            chosen.append(cid)
+        if chosen:
+            marks = ','.join('?' * len(chosen))
+            with db:
+                db.execute(
+                    f'UPDATE agent_conversations SET archived_at=NULL WHERE agent_id=? AND id IN ({marks})',
+                    (agent_id, *chosen))
+        restored.extend(chosen)
+    finally:
+        db.close()
+    return {'unarchived': restored, 'skipped': skipped}
 
 
 def transcript_id(row):

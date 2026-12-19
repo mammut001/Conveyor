@@ -182,7 +182,9 @@ for (const size of WIDTHS) {
       await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
       // One title, also in the phone drawer (its header is the list heading).
       await expect(page.locator('aside.sessions-panel').getByText('对话', { exact: true })).toHaveCount(1)
-      await expect(page.getByRole('button', { name: '新建助手' })).toBeVisible()
+      await page.getByRole('button', { name: '新建对话' }).click()
+      await expect(page.getByRole('menuitem', { name: '新建助手' })).toBeVisible()
+      await page.getByRole('button', { name: '新建对话' }).click()
 
       const conveyor = list.locator('.agent-item').filter({ hasText: 'Conveyor' })
       await expect(conveyor).toHaveAttribute('aria-pressed', 'true')
@@ -241,7 +243,8 @@ for (const size of WIDTHS) {
       const api = await installApi(page)
       await unlock(page)
       await showList(page)
-      await page.getByRole('button', { name: '新建助手' }).click()
+      await page.getByRole('button', { name: '新建对话' }).click()
+      await page.getByRole('menuitem', { name: '新建助手' }).click()
       const dialog = page.getByRole('dialog', { name: '新建助手' })
       await expect(dialog).toBeVisible()
       await expect(dialog.getByLabel('名称')).toBeFocused()

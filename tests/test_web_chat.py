@@ -631,9 +631,10 @@ class WebChatTests(unittest.TestCase):
                 self.assertIn(older['id'], by_agent)
                 self.assertIn(newer['id'], by_agent)
                 sample = by_agent[newer['id']]
-                for key in ('session_id', 'preview', 'status', 'last_failed', 'agent_name', 'agent_color', 'origin_channel', 'last_activity', 'workspace_path'):
+                for key in ('session_id', 'preview', 'status', 'last_failed', 'agent_name', 'agent_color', 'origin_channel', 'last_activity', 'workspace_path', 'is_root'):
                     self.assertIn(key, sample)
                 self.assertEqual(sample['agent_name'], 'Newer')
+                self.assertTrue(sample['is_root'])
                 self.assertEqual(sample['status'], 'idle')
                 self.assertFalse(sample['last_failed'])
                 store = get_transcript_store(settings)
@@ -662,6 +663,78 @@ class WebChatTests(unittest.TestCase):
                 self.assertEqual(cards['delegation_card']['delegation_card']['to_name'], 'Older')
                 self.assertEqual(cards['delegation_card']['delegation_card']['status'], 'leased')
                 self.assertEqual(cards['delegation_card']['delegation_card']['result'], '对比写好了')
+
+    def test_conversation_archive_http_csrf_cap_and_round_trip(self):
+        import os
+        from conveyor.core.config import Settings
+        from conveyor.agents.agents import AgentStore
+        from conveyor.core.transcript_store import get_transcript_store
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(
+                telegram_bot_token='test', telegram_allowed_user_id=1,
+                codex_workspace_root=root, codex_bin='codex', codex_task_root=root / 'tasks',
+                codex_model=None, codex_timeout_seconds=30, codex_retry_429_delays_seconds=(),
+                telegram_progress_seconds=1, codex_memory_root=root, user_timezone='UTC',
+                agents_enabled=True, chat_mode='auto', chat_api_key='test', chat_model='test')
+            flags = {'CONVEYOR_NAMED_AGENTS': '1', 'CONVEYOR_AGENT_CONTEXT': '1', 'CONVEYOR_AGENT_CHANNEL_ROUTING': '1'}
+            with patch.dict(os.environ, flags), patch.object(self.control, 'settings', settings):
+                agent = AgentStore(settings).create({'name': 'Archivist', 'tools_allowlist': []})
+                origin = 'http://127.0.0.1:' + str(self.port)
+
+                def post(path, payload, *, origin_value=origin, requested=True):
+                    conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+                    headers = {'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json'}
+                    if requested:
+                        headers['X-Requested-With'] = 'XMLHttpRequest'
+                    if origin_value:
+                        headers['Origin'] = origin_value
+                    conn.request('POST', path, body=json.dumps(payload), headers=headers)
+                    response = conn.getresponse()
+                    raw = response.read()
+                    conn.close()
+                    return response.status, json.loads(raw or b'{}')
+
+                for path in ('/api/agent-conversations/archive', '/api/agent-conversations/unarchive'):
+                    self.assertEqual(self.request('POST', path, {'items': []}, authorized=False)[0], 401)
+                    self.assertEqual(self.request('POST', path, {'items': []})[0], 403)
+                    self.assertEqual(post(path, {'items': []}, origin_value='https://outside.invalid')[0], 403)
+                    self.assertEqual(post(path, {'items': [{'agent_id': agent['id'], 'id': 'x'} for _ in range(201)]})[0], 400)
+
+                status, body = post('/api/agent-conversations/archive', {'items': [{'agent_id': 'missing-agent', 'id': 'gone'}]})
+                self.assertEqual(status, 200)
+                self.assertEqual(body, {'archived': [], 'skipped': [{'id': 'gone', 'reason': 'not_found'}]})
+
+                _, listing = self.request('GET', '/api/conversations')
+                root_row = next(row for row in listing['conversations'] if row['agent_id'] == agent['id'] and row['is_root'])
+                status, body = post('/api/agent-conversations/archive', {'items': [{'agent_id': agent['id'], 'id': root_row['id']}]})
+                self.assertEqual(status, 200)
+                self.assertEqual(body['archived'], [])
+                self.assertEqual(body['skipped'], [{'id': root_row['id'], 'reason': 'root'}])
+                _, still = self.request('GET', '/api/conversations')
+                self.assertIn(root_row['id'], [row['id'] for row in still['conversations']])
+
+                status, created = post('/api/agent-conversations/new', {'agent_id': agent['id'], 'title': 'Budget topic'})
+                self.assertEqual(status, 201)
+                conv = created['conversation']
+                get_transcript_store(settings).append(conv['session_id'], 'assistant', '账单对过了', kind='chat')
+                status, body = post('/api/agent-conversations/archive', {'items': [
+                    {'agent_id': 'missing-agent', 'id': 'gone'},
+                    {'agent_id': agent['id'], 'id': conv['id']},
+                ]})
+                self.assertEqual(status, 200)
+                self.assertEqual(body['archived'], [conv['id']])
+                self.assertEqual(body['skipped'], [{'id': 'gone', 'reason': 'not_found'}])
+                _, hidden = self.request('GET', '/api/conversations')
+                self.assertNotIn(conv['id'], [row['id'] for row in hidden['conversations']])
+                _, history = self.request('GET', '/api/chat/history?session_id=' + conv['session_id'])
+                self.assertIn('账单对过了', str(history['messages']))
+
+                status, body = post('/api/agent-conversations/unarchive', {'items': [{'agent_id': agent['id'], 'id': conv['id']}]})
+                self.assertEqual(status, 200)
+                self.assertEqual(body['unarchived'], [conv['id']])
+                _, shown = self.request('GET', '/api/conversations')
+                self.assertIn(conv['id'], [row['id'] for row in shown['conversations']])
 
     def test_change_cards_sit_at_their_time_and_carry_the_apply_result(self):
         import sqlite3

@@ -1341,11 +1341,20 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
                 agent_security_controls.web_post(self, parsed.path, body)
             return
 
-        if parsed.path == "/api/agent-conversations/new":
+        if parsed.path in (
+            "/api/agent-conversations/new",
+            "/api/agent-conversations/archive",
+            "/api/agent-conversations/unarchive",
+        ):
             body = self._body()
             if body is not None:
-                from conveyor.web.web_agent_conversations_api import post
-                post(self, body)
+                from conveyor.web import web_agent_conversations_api as conversations_api
+                if parsed.path.endswith("/new"):
+                    conversations_api.post(self, body)
+                elif parsed.path.endswith("/unarchive"):
+                    conversations_api.unarchive(self, body)
+                else:
+                    conversations_api.archive(self, body)
             return
         if parsed.path == "/api/agent-screens/cancel":
             body = self._body()
