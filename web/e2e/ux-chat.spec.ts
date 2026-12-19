@@ -59,7 +59,7 @@ const tasks = [
   { id: 'e'.repeat(32), from_agent: finance.id, to_agent: conveyor.id, status: 'dead', attempts: 3, created_at: epoch(60 * 30), deadline: epoch(60 * 20) },
 ]
 
-type Options = { chat?: (route: Route) => Promise<void> | void; jobs?: (route: Route) => Promise<void> | void; history?: (route: Route) => Promise<void> | void; emptyHistory?: boolean; agentsOff?: boolean }
+type Options = { chat?: (route: Route) => Promise<void> | void; jobs?: (route: Route) => Promise<void> | void; history?: (route: Route) => Promise<void> | void; emptyHistory?: boolean; agentsOff?: boolean; extraConversations?: Record<string, unknown>[] }
 
 async function fixture(page: Page, options: Options = {}) {
   // Skip the unlock form (its labels differ between branches): a remembered token unlocks on load.
@@ -80,6 +80,7 @@ async function fixture(page: Page, options: Options = {}) {
       { id: 'c-fin', title: '主会话', origin_channel: 'web', session_id: finance.session_id, agent_id: finance.id, agent_name: finance.name, agent_color: finance.color, preview: '本月账单', status: 'working', is_root: true, last_activity: iso(20), last_failed: false },
       { id: 'c-res', title: '主会话', origin_channel: 'web', session_id: researcher.session_id, agent_id: researcher.id, agent_name: researcher.name, agent_color: researcher.color, preview: '论文还在读', status: 'idle', is_root: true, last_activity: iso(40), last_failed: true },
       { id: 'c-code', title: '主会话', origin_channel: 'feishu', session_id: coder.session_id, agent_id: coder.id, agent_name: coder.name, agent_color: coder.color, preview: '', status: 'idle', is_root: true, last_activity: iso(80), last_failed: false },
+      ...(options.extraConversations ?? []),
     ] })
     if (path === '/api/agent-conversations') {
       const agentId = url.searchParams.get('agent_id')
@@ -504,12 +505,15 @@ test('phone (375px): conversation list opens from the header and keeps tap targe
 
 test('phone (375px): select mode archives two conversations and keeps the main session', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
-  await fixture(page)
+  const notesTopic = `web:web-console:topic-${'f'.repeat(32)}`
+  await fixture(page, { extraConversations: [
+    { id: 'c-notes', title: '会议纪要', origin_channel: 'web', session_id: notesTopic, agent_id: conveyor.id, agent_name: conveyor.name, agent_color: conveyor.color, preview: '纪要已经整理好', status: 'idle', is_root: false, last_activity: iso(30), last_failed: false },
+  ] })
   await page.route('**/api/agent-conversations/archive', async route => {
     const body = route.request().postDataJSON() as { items: { agent_id: string; id: string }[] }
     expect(route.request().headers()['x-requested-with']).toBe('XMLHttpRequest')
-    expect(body.items.map(item => item.id).sort()).toEqual(['c-plan', 'c-tg'])
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ archived: ['c-tg', 'c-plan'], skipped: [] }) })
+    expect(body.items.map(item => item.id).sort()).toEqual(['c-notes', 'c-tg'])
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ archived: ['c-tg', 'c-notes'], skipped: [] }) })
   })
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
@@ -519,13 +523,18 @@ test('phone (375px): select mode archives two conversations and keeps the main s
   const root = page.getByRole('checkbox', { name: '选择 Conveyor · 主会话', disabled: true })
   await expect(root).toBeDisabled()
   await expect(root.locator('..')).toHaveAttribute('title', '主会话不能归档')
-  const topic = page.getByRole('checkbox', { name: '选择 Conveyor · 主会话', disabled: false })
   const plan = page.getByRole('checkbox', { name: '选择 Conveyor · 发布计划' })
+  await expect(plan).toBeDisabled()
+  await expect(plan.locator('..')).toHaveAttribute('title', '正在运行，不能归档')
+  const topic = page.getByRole('checkbox', { name: '选择 Conveyor · 主会话', disabled: false })
+  const notes = page.getByRole('checkbox', { name: '选择 Conveyor · 会议纪要' })
   const box = (await topic.boundingBox())!
   expect(box.width).toBeGreaterThanOrEqual(40)
   expect(box.height).toBeGreaterThanOrEqual(40)
   await topic.click()
-  await plan.click()
+  await notes.click()
+  await expect(topic).toBeChecked()
+  await expect(notes).toBeChecked()
   await expect(page.getByText('已选 2 个')).toBeVisible()
   await expect(page.locator('.agent-edit-btn')).toHaveCount(0)
   await page.getByRole('button', { name: '归档', exact: true }).click()
@@ -535,7 +544,8 @@ test('phone (375px): select mode archives two conversations and keeps the main s
   await dialog.getByRole('button', { name: '确认归档' }).click()
   await expect(page.locator('.conv-item')).toHaveCount(before - 2)
   await expect(page.locator('.conv-source').filter({ hasText: 'TG' })).toHaveCount(0)
-  await expect(page.locator('.conv-item').filter({ hasText: '发布计划' })).toHaveCount(0)
+  await expect(page.locator('.conv-item').filter({ hasText: '会议纪要' })).toHaveCount(0)
+  await expect(page.locator('.conv-item').filter({ hasText: '发布计划' })).toHaveCount(1)
   await expect(root).toBeDisabled()
 })
 

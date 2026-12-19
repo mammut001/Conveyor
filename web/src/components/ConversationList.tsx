@@ -95,7 +95,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
   const menuId = useId()
   const now = Date.now()
   const rows = remote ?? rowsFromAgents(agents)
-  const pickedRows = rows.filter(row => picked.includes(rowKey(row)) && !row.is_root)
+  const pickedRows = rows.filter(row => picked.includes(rowKey(row)) && canArchive(row))
 
   useEffect(() => {
     if (!undo) return
@@ -138,10 +138,10 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
   }
 
   const toggle = (row: ConversationRow, shift: boolean) => {
-    if (row.is_root) return
+    if (!canArchive(row)) return
     const key = rowKey(row)
     setPicked(current => {
-      const keys = rows.filter(item => !item.is_root).map(rowKey)
+      const keys = rows.filter(canArchive).map(rowKey)
       if (shift && anchor.current) {
         const start = keys.indexOf(anchor.current)
         const end = keys.indexOf(key)
@@ -305,11 +305,11 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
           return (
             <div key={key} className={`agent-row conv-row ${active ? 'is-active' : ''}`}>
               {selecting && (
-                <label className="conv-check" title={row.is_root ? '主会话不能归档' : undefined}>
+                <label className="conv-check" title={row.is_root ? '主会话不能归档' : canArchive(row) ? undefined : '正在运行，不能归档'}>
                   <input
                     type="checkbox"
-                    disabled={Boolean(row.is_root)}
-                    checked={!row.is_root && picked.includes(key)}
+                    disabled={!canArchive(row)}
+                    checked={canArchive(row) && picked.includes(key)}
                     aria-label={`选择 ${row.agent_name} · ${title}`}
                     onChange={() => {}}
                     onClick={event => {
