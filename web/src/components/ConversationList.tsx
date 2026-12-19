@@ -311,11 +311,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
                     disabled={!canArchive(row)}
                     checked={canArchive(row) && picked.includes(key)}
                     aria-label={`选择 ${row.agent_name} · ${title}`}
-                    onChange={() => {}}
-                    onClick={event => {
-                      event.preventDefault()
-                      toggle(row, event.shiftKey)
-                    }}
+                    onChange={event => toggle(row, Boolean((event.nativeEvent as MouseEvent).shiftKey))}
                   />
                 </label>
               )}
