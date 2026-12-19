@@ -441,7 +441,7 @@ class SupervisorDiscussionSnapshotTests(unittest.TestCase):
         self.store.append(sid, "user", "Critical specification that must not be lost")
 
         with patch.object(self.store, "recent_messages", side_effect=sqlite3.OperationalError("disk I/O error")):
-            with patch("conveyor.agents.supervisor_service.get_transcript_store", return_value=self.store):
+            with patch("conveyor.agents.supervisor.service.discussion.get_transcript_store", return_value=self.store):
                 with self.assertRaises(SupervisorServiceError) as cm:
                     create_scoped_task(self.settings, {
                         "repo_id": self.repo["id"],
