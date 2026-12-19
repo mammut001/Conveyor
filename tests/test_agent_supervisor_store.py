@@ -123,9 +123,8 @@ class SupervisorStoreTests(unittest.TestCase):
         self.repo, self.wt, self.head = make_repo(self.tmp)
         self.fake = FakeExecutor()
         real_get_executor = ags.get_executor
-        patcher = patch.object(
-            ags,
-            "get_executor",
+        from tests.supervisor_patch_helpers import patch_get_executor
+        patcher = patch_get_executor(
             lambda s, name: self.fake if (name or "").strip().lower() == "fake" else real_get_executor(s, name),
         )
         patcher.start()

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.runtime import child_env
 
 
 def _exe(directory: Path, name: str) -> None:
@@ -20,15 +21,15 @@ def _exe(directory: Path, name: str) -> None:
 
 class MissingSearchToolsTests(unittest.TestCase):
     def setUp(self) -> None:
-        ags._MISSING_TOOLS_CACHE = (0.0, [])
-        self.addCleanup(setattr, ags, "_MISSING_TOOLS_CACHE", (0.0, []))
+        child_env._MISSING_TOOLS_CACHE = (0.0, [])
+        self.addCleanup(setattr, child_env, "_MISSING_TOOLS_CACHE", (0.0, []))
         self.tmp = Path(tempfile.mkdtemp())
 
     def _check(self, *names: str) -> list[str]:
         for name in names:
             _exe(self.tmp, name)
-        ags._MISSING_TOOLS_CACHE = (0.0, [])
-        with patch.object(ags, "_child_env", return_value={"PATH": str(self.tmp)}):
+        child_env._MISSING_TOOLS_CACHE = (0.0, [])
+        with patch.object(child_env, "_child_env", return_value={"PATH": str(self.tmp)}):
             return ags.missing_search_tools(object())
 
     def test_both_present(self) -> None:
@@ -47,13 +48,13 @@ class MissingSearchToolsTests(unittest.TestCase):
         self.assertEqual(self._check(), ["rg", "fd"])
         _exe(self.tmp, "rg")
         _exe(self.tmp, "fd")
-        with patch.object(ags, "_child_env", return_value={"PATH": str(self.tmp)}):
+        with patch.object(child_env, "_child_env", return_value={"PATH": str(self.tmp)}):
             self.assertEqual(ags.missing_search_tools(object()), ["rg", "fd"])
 
     def test_child_env_failure_falls_back_to_process_path(self) -> None:
         _exe(self.tmp, "rg")
         _exe(self.tmp, "fdfind")
-        with patch.object(ags, "_child_env", side_effect=RuntimeError("boom")), \
+        with patch.object(child_env, "_child_env", side_effect=RuntimeError("boom")), \
                 patch.dict(os.environ, {"PATH": str(self.tmp)}):
             self.assertEqual(ags.missing_search_tools(object()), [])
 
