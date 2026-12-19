@@ -18,6 +18,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -91,7 +92,7 @@ class _TimeboxedGoalBase(unittest.TestCase):
         _init_repo(self.repo_dir)
 
         self.clock = _Clock(datetime(2026, 11, 15, 10, 0, 0, tzinfo=timezone.utc))
-        clock_patch = patch.object(goals, "_now", side_effect=self.clock.now)
+        clock_patch = patch_goal("_now", "store", side_effect=self.clock.now)
         clock_patch.start()
         self.addCleanup(clock_patch.stop)
 
@@ -1538,7 +1539,7 @@ class LateRoundStartTests(_TimeboxedGoalBase):
 
     def test_long_rounds_and_nine_minutes_left_stop(self) -> None:
         iterations = [self._round(60, 20), self._round(40, 24)]
-        with patch.object(goals, "_enrich_goal_dict", return_value={"rounds_total": 2, "rounds_passed": 2}):
+        with patch_goal("_enrich_goal_dict", "api", return_value={"rounds_total": 2, "rounds_passed": 2}):
             note = goals._late_round_note(self._deadline_goal(9), iterations)
         self.assertIsNotNone(note)
         self.assertIn("只剩约 9 分钟，不够再跑一轮（每轮大约 24 分钟）", note)

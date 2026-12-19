@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -185,7 +186,7 @@ class GoalFinishReportTests(unittest.TestCase):
 
         start_dt = datetime(2026, 11, 16, 0, 0, 0, tzinfo=timezone.utc)
         end_dt = start_dt + timedelta(hours=1, minutes=15)
-        with patch.object(goals_mod, "_now", return_value=start_dt):
+        with patch_goal("_now", "store", return_value=start_dt):
             g_deadline = goals_mod.create_goal(None, self.settings, {
                 "repo_id": repo["id"],
                 "worktree_id": wt["id"],
@@ -227,7 +228,7 @@ class GoalFinishReportTests(unittest.TestCase):
             provenance_verified=True,
         )
 
-        with patch.object(goals_mod, "_now", return_value=end_dt):
+        with patch_goal("_now", "store", return_value=end_dt):
             finished = goals_mod._finish_deadline(self.settings, g_deadline)
 
         report_deadline = goals_mod.build_finish_report_text(self.settings, finished)
@@ -257,7 +258,7 @@ class GoalFinishReportTests(unittest.TestCase):
 
         # 3) Without check-script and without commits (fresh repo/worktree)
         repo2, wt2 = self._create_project("clean-proj")
-        with patch.object(goals_mod, "_now", return_value=start_dt):
+        with patch_goal("_now", "store", return_value=start_dt):
             g_quota = goals_mod.create_goal(None, self.settings, {
                 "repo_id": repo2["id"],
                 "worktree_id": wt2["id"],
@@ -265,7 +266,7 @@ class GoalFinishReportTests(unittest.TestCase):
                 "duration_minutes": 60,
                 "mode": "continuous",
             })
-        with patch.object(goals_mod, "_now", return_value=start_dt + timedelta(minutes=25)):
+        with patch_goal("_now", "store", return_value=start_dt + timedelta(minutes=25)):
             g_quota = goals_mod._finish_goal(
                 self.settings,
                 g_quota,
@@ -695,8 +696,8 @@ class GoalFinishReportTests(unittest.TestCase):
         added_only = {"files": [
             {"path": "tests/test_new_money.py", "status": "A", "additions": 9, "deletions": 0},
         ]}
-        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", wt_dir, True)), \
-                patch.object(goals_mod, "get_goal_diff", return_value=modified):
+        with patch_goal("_scope_paths", "api", return_value=("/repo", wt_dir, True)), \
+                patch_goal("get_goal_diff", "api", return_value=modified):
             goals_mod._INTEGRITY_CACHE.clear()
             text = goals_mod.build_finish_report_text(self.settings, dict(goal))
         self.assertIn("⚠ 请复核：这个目标改动了验证相关文件，已达成的结论可能不可靠。", text)
@@ -704,15 +705,15 @@ class GoalFinishReportTests(unittest.TestCase):
         self.assertNotIn("src/money.py", text)
 
         goals_mod._INTEGRITY_CACHE.clear()
-        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", wt_dir, True)), \
-                patch.object(goals_mod, "get_goal_diff", return_value=added_only):
+        with patch_goal("_scope_paths", "api", return_value=("/repo", wt_dir, True)), \
+                patch_goal("get_goal_diff", "api", return_value=added_only):
             text_added = goals_mod.build_finish_report_text(self.settings, dict(goal, id="goal-integrity-2"))
         self.assertNotIn("⚠", text_added)
         self.assertNotIn("请复核", text_added)
 
         # Diff source failing must never break the report.
         goals_mod._INTEGRITY_CACHE.clear()
-        with patch.object(goals_mod, "_scope_paths", side_effect=RuntimeError("gone")):
+        with patch_goal("_scope_paths", "api", side_effect=RuntimeError("gone")):
             text_broken = goals_mod.build_finish_report_text(self.settings, dict(goal, id="goal-integrity-3"))
         self.assertIn("目标结束了：已达成。", text_broken)
         self.assertNotIn("请复核", text_broken)
@@ -730,8 +731,8 @@ class GoalFinishReportTests(unittest.TestCase):
             "max_iterations": 3,
         }
         modified = {"files": [{"path": "scripts/check.sh", "status": "M"}]}
-        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", str(self.root), True)), \
-                patch.object(goals_mod, "get_goal_diff", return_value=modified):
+        with patch_goal("_scope_paths", "api", return_value=("/repo", str(self.root), True)), \
+                patch_goal("get_goal_diff", "api", return_value=modified):
             goals_mod._INTEGRITY_CACHE.clear()
             prompt = goals_mod._build_eval_prompt(dict(goal, state="running"), [], self.settings)
             enriched = goals_mod._enrich_goal_dict(dict(goal), [], settings=self.settings)
@@ -744,8 +745,8 @@ class GoalFinishReportTests(unittest.TestCase):
         self.assertEqual(no_settings["integrity_warnings"], [])
 
         # Clean diff: no prompt section, empty list.
-        with patch.object(goals_mod, "_scope_paths", return_value=("/repo", str(self.root), True)), \
-                patch.object(goals_mod, "get_goal_diff", return_value={"files": []}):
+        with patch_goal("_scope_paths", "api", return_value=("/repo", str(self.root), True)), \
+                patch_goal("get_goal_diff", "api", return_value={"files": []}):
             clean_prompt = goals_mod._build_eval_prompt(dict(goal, state="running"), [], self.settings)
         self.assertNotIn("验证相关文件改动", clean_prompt)
 

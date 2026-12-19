@@ -17,6 +17,7 @@ import threading
 import time
 import types
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -698,7 +699,7 @@ class SupervisorGoalTests(unittest.TestCase):
             record(*args, **kwargs)
             raise RuntimeError("simulated crash after decision")
 
-        with patch.object(goals, "_record_decision", side_effect=record_then_crash):
+        with patch_goal("_record_decision", "store", side_effect=record_then_crash):
             self._advance()
         self.assertEqual(self._goal(goal["id"])["iterations"][0]["decision"], "achieved")
         (Path(self.wt_path) / "new_change.txt").write_text("unvalidated")
@@ -720,7 +721,7 @@ class SupervisorGoalTests(unittest.TestCase):
             if kwargs.get("decision") == "achieved":
                 (Path(self.wt_path) / "late_change.txt").write_text("not validated")
 
-        with patch.object(goals, "_record_decision", side_effect=record_then_change):
+        with patch_goal("_record_decision", "store", side_effect=record_then_change):
             self._advance()
         detail = self._goal(goal["id"])
         self.assertEqual(detail["state"], "running")
@@ -808,7 +809,7 @@ class SupervisorGoalTests(unittest.TestCase):
             record(*args, **kwargs)
             raise RuntimeError("simulated crash after recording recovery decision")
 
-        with patch.object(goals, "_record_decision", side_effect=record_then_crash):
+        with patch_goal("_record_decision", "store", side_effect=record_then_crash):
             self._advance()
         after_crash = self._goal(goal["id"])
         self.assertEqual(after_crash["iterations"][0]["decision"], "continue")
@@ -1123,7 +1124,7 @@ class SupervisorGoalTests(unittest.TestCase):
             orig_record(*args, **kwargs)
             raise RuntimeError("injected crash right after _record_decision")
 
-        with patch("conveyor.agents.supervisor_goals._record_decision", side_effect=_record_then_crash):
+        with patch_goal("_record_decision", "store", side_effect=_record_then_crash):
             self._advance()
 
         # After the crash: iteration has decision='achieved' committed, goal is still running.
@@ -1163,7 +1164,7 @@ class SupervisorGoalTests(unittest.TestCase):
             orig_record(*args, **kwargs)
             raise RuntimeError("injected crash right after _record_decision")
 
-        with patch("conveyor.agents.supervisor_goals._record_decision", side_effect=_record_then_crash):
+        with patch_goal("_record_decision", "store", side_effect=_record_then_crash):
             self._advance()
 
         mid = self._goal(goal["id"])
@@ -1209,7 +1210,7 @@ class SupervisorGoalTests(unittest.TestCase):
                     return True
                 return orig_is_running(settings, gid)
 
-            with patch("conveyor.agents.supervisor_goals._goal_is_running", side_effect=_is_running_first_true):
+            with patch_goal("_goal_is_running", "iterations", side_effect=_is_running_first_true):
                 ret = goals._start_iteration(
                     None, self.settings, goal, 1, goals._first_iteration_prompt(goal)
                 )
@@ -1358,7 +1359,7 @@ class SupervisorGoalTests(unittest.TestCase):
                 conn.close()
             return row
 
-        with patch("conveyor.agents.supervisor_goals._get_goal_row", side_effect=_stale_waiting_row):
+        with patch_goal("_get_goal_row", "store", side_effect=_stale_waiting_row):
             with self.assertRaises(svc.SupervisorServiceError) as ctx:
                 goals.reply_goal(None, self.settings, goal2["id"], {"message": "并发第二次回复"})
         self.assertEqual(ctx.exception.status, HTTPStatus.CONFLICT)

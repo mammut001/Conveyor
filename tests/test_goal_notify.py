@@ -417,8 +417,9 @@ class GoalNotifySupervisorTests(unittest.TestCase):
             goal_notify_enabled=True,
         )
         self.notified: list[tuple[object, dict, str]] = []
-        patcher = patch.object(goals, "notify_goal_change",
-                               lambda settings, goal, state: self.notified.append((settings, goal, state)))
+        from tests.supervisor_patch_helpers import patch_notify
+        patcher = patch_notify(
+            lambda settings, goal, state: self.notified.append((settings, goal, state)))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.goal_id = self._insert_goal(state=goals.GOAL_WAITING_USER)
