@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import hmac
 import json
 import logging
@@ -122,6 +123,35 @@ class ConsoleHttpHandler(BaseHTTPRequestHandler):
             headers = [*(headers or []), ("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
         self._headers(status, "application/json; charset=utf-8", len(data), extra_headers=headers)
         self.wfile.write(data)
+
+    def _if_none_match(self) -> str:
+        # Fake handlers in tests often have no headers object at all.
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return ""
+        getter = getattr(headers, "get", None)
+        if not callable(getter):
+            return ""
+        return str(getter("If-None-Match", "") or "").strip()
+
+    def _json_poll(self, status: int, value: Any, extra_headers: list[tuple[str, str]] | None = None) -> None:
+        """Polled list: weak ETag of the uncompressed body, or 304 when it matches.
+
+        Only a 200 is conditional. The body itself still goes through ``_json``.
+        """
+        if int(status) != 200:
+            self._json(status, value, extra_headers)
+            return
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(raw).hexdigest()[:32]}"'
+        if self._if_none_match() == etag:
+            # Same Vary the 200 would have carried; no body, so no Content-Encoding.
+            extra = [*(extra_headers or []), ("ETag", etag)]
+            if len(raw) >= 1024 and self._accepts_gzip():
+                extra.append(("Vary", "Accept-Encoding"))
+            self._headers(HTTPStatus.NOT_MODIFIED, "application/json; charset=utf-8", 0, extra_headers=extra)
+            return
+        self._json(status, value, [*(extra_headers or []), ("ETag", etag)])
 
     def _feature_off(self, code: str) -> None:
         """Answer 409 for a feature that is switched off in the configuration."""

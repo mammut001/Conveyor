@@ -8,7 +8,7 @@ from conveyor.agents.agents import AgentError
 
 
 def _get_agents(handler: Any) -> None:
-    handler._json(HTTPStatus.OK, handler.server.control.list_agents())
+    handler._json_poll(HTTPStatus.OK, handler.server.control.list_agents())
 
 
 def _get_agent_library(handler: Any, parts: list[str]) -> None:

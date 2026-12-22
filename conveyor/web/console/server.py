@@ -23,6 +23,8 @@ logger = logging.getLogger("conveyor.web")
 
 class WebConsoleServer(ThreadingHTTPServer):
     daemon_threads = True
+    # One poll opens up to nine connections; the default backlog of 5 drops some.
+    request_queue_size = 128
 
     def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], *,
                  control: WebControl, loop: asyncio.AbstractEventLoop, token: str) -> None:

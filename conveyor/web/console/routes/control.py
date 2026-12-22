@@ -23,7 +23,7 @@ def _get_system_status(handler: Any) -> None:
 
 
 def _get_sessions(handler: Any) -> None:
-    handler._json(HTTPStatus.OK, {"sessions": handler.server.control.list_sessions()})
+    handler._json_poll(HTTPStatus.OK, {"sessions": handler.server.control.list_sessions()})
 
 
 def _get_session(handler: Any, parts: list[str]) -> None:
@@ -34,7 +34,7 @@ def _get_session(handler: Any, parts: list[str]) -> None:
 
 def _get_jobs(handler: Any, query: dict[str, list[str]]) -> None:
     limit = int((query.get("limit") or ["100"])[0])
-    handler._json(HTTPStatus.OK, {"jobs": handler.server.control.list_jobs(limit)})
+    handler._json_poll(HTTPStatus.OK, {"jobs": handler.server.control.list_jobs(limit)})
 
 
 def _get_job(handler: Any, parts: list[str]) -> None:
