@@ -2360,6 +2360,8 @@ export function SupervisorWorkspace({
   const contextKey = selectedRepo && selectedWorktree ? `${selectedRepo.id}:${selectedWorktree.id}` : ''
   const activeContextKeyRef = useRef(contextKey)
   activeContextKeyRef.current = contextKey
+  const dataByContextRef = useRef(dataByContext)
+  dataByContextRef.current = dataByContext
 
   const apiCall = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
     const res = await fetch(path, {
@@ -2513,7 +2515,13 @@ export function SupervisorWorkspace({
         || scopedTasks[0]?.id
         || ''
 
-      let targetTaskId = defaultTaskId
+      const existingBefore = dataByContextRef.current[targetKey]
+      const keepSelectionBefore = Boolean(
+        existingBefore?.userSelected
+        && existingBefore.selectedTaskId
+        && scopedTasks.some(t => t.id === existingBefore.selectedTaskId),
+      )
+      const targetTaskId = keepSelectionBefore ? existingBefore!.selectedTaskId : defaultTaskId
       setDataByContext(prev => {
         const existing = prev[targetKey]
         const keepUserSelection = Boolean(
@@ -2522,7 +2530,6 @@ export function SupervisorWorkspace({
           && scopedTasks.some(t => t.id === existing.selectedTaskId),
         )
         const preferredTaskId = keepUserSelection ? existing!.selectedTaskId : defaultTaskId
-        targetTaskId = preferredTaskId
         return {
           ...prev,
           [targetKey]: {
@@ -2551,7 +2558,7 @@ export function SupervisorWorkspace({
 
       setDataByContext(prev => {
         const current = prev[targetKey]
-        if (!current) return prev
+        if (!current || current.selectedTaskId !== targetTaskId) return prev
         return {
           ...prev,
           [targetKey]: {
@@ -2579,6 +2586,7 @@ export function SupervisorWorkspace({
         [targetKey]: {
           tasks: prev[targetKey]?.tasks || [],
           selectedTaskId: prev[targetKey]?.selectedTaskId || '',
+          userSelected: prev[targetKey]?.userSelected,
           taskDetail: prev[targetKey]?.taskDetail || null,
           deployments: prev[targetKey]?.deployments || [],
           loaded: true,
@@ -3050,7 +3058,7 @@ export function SupervisorWorkspace({
       if (activeContextKeyRef.current !== targetKey) return
       setDataByContext(prev => {
         const cur = prev[targetKey]
-        if (!cur) return prev
+        if (!cur || cur.selectedTaskId !== taskId) return prev
         return {
           ...prev,
           [targetKey]: {
@@ -3749,6 +3757,12 @@ export function SupervisorWorkspace({
               className="sup-task-pane"
               style={narrowViewport && subTab === 'chat' ? { display: 'none' } : undefined}
             >
+              {currentSnapshot.error && (
+                <div className="sup-banner sup-banner--error" role="alert">
+                  读取这个工作目录的任务失败：{currentSnapshot.error}
+                </div>
+              )}
+
               {!isReadOnlyWorktree && isLockedWorktree && (
                 <div className="sup-banner sup-banner--locked" role="status">
                   <strong>当前工作目录已锁定（任务执行中）</strong>
