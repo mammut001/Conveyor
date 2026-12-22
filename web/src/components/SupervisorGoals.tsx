@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   RoleOverrideEntry,
   RoleOverrides,
@@ -8,10 +8,9 @@ import type {
   SupervisorWorktree,
   SupervisorWorkersData,
 } from '../supervisor/types'
-import SupervisorChecks, { type SupervisorChecksSummary } from './SupervisorChecks'
-import { SupervisorRoleBar } from '../supervisor/RoleBar'
 import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '../supervisor/WorktreeCards'
 import GoalChip from '../supervisor/goals/GoalChip'
+import GoalForm from '../supervisor/goals/GoalForm'
 import GoalHistory from '../supervisor/goals/GoalHistory'
 import GoalRoundProgress from '../supervisor/goals/GoalRoundProgress'
 import { GoalIterationRow } from '../supervisor/goals/GoalTimeline'
@@ -27,33 +26,15 @@ import {
 import type { Goal, GoalDetail } from '../supervisor/goals/types'
 import { useGoalCountdown } from '../supervisor/goals/useGoalCountdown'
 import { useGoalExtend } from '../supervisor/goals/useGoalExtend'
+import { DEFAULT_MAX_ROUNDS, useGoalFormFields, useGoalStart } from '../supervisor/goals/useGoalForm'
 import SupervisorMerge from './SupervisorMerge'
 import { SupervisorDiffView, useSupervisorDiff } from './SupervisorDiff'
-import { readGoalDraft, writeGoalDraft } from './supDrafts'
 
 // The project page mounts the probe, and the e2e specs read these payload types, from this path.
 export { SupervisorGoalsProbe } from '../supervisor/goals/SupervisorGoalsProbe'
 export type { Goal, GoalDetail, GoalMode, GoalRoundTask, GoalState, GoalUsage, Iteration } from '../supervisor/goals/types'
 
-const ROLE_KEYS: SupervisorRoleKey[] = ['analyst', 'implementer', 'reviewer']
-
-const DEFAULT_MAX_ROUNDS = 5
-const MIN_MAX_ROUNDS = 1
-const MAX_MAX_ROUNDS = 20
-const MIN_DURATION_MINUTES = 30
-const MAX_DURATION_MINUTES = 1440
-const DURATION_PRESETS: Array<{ label: string; minutes: 60 | 180 | 600 }> = [
-  { label: '1 小时', minutes: 60 },
-  { label: '3 小时', minutes: 180 },
-  { label: '10 小时', minutes: 600 },
-]
 const POLL_INTERVAL_MS = 3000
-
-function clampRounds(raw: string): number {
-  const parsed = Number.parseInt(raw, 10)
-  if (!Number.isFinite(parsed)) return DEFAULT_MAX_ROUNDS
-  return Math.min(MAX_MAX_ROUNDS, Math.max(MIN_MAX_ROUNDS, parsed))
-}
 
 export default function SupervisorGoals({
   apiCall,
@@ -115,39 +96,11 @@ export default function SupervisorGoals({
   /** 只读工作目录那张卡上的「去 <branch>」：跳到这个仓库已有的受托管工作目录。 */
   onSelectWorktree?: (repoId: string, worktreeId: string) => void
 }) {
-  // 自动检查状态（来自 SupervisorChecks 的汇报）：用来在「开始」上方提醒还没有检查命令。
-  const [checksSummary, setChecksSummary] = useState<SupervisorChecksSummary | null>(null)
-  useEffect(() => {
-    setChecksSummary(null)
-  }, [repo.id])
-  const handleChecksSummary = useCallback((summary: SupervisorChecksSummary) => {
-    setChecksSummary(summary)
-  }, [])
-  // 服务器已配置（env）时不算「未设置」；否则只要勾选数为 0 就提醒。详情还没读到时，先按仓库列表
-  // 自带的标记判断：标记说「没有」或没有标记时，先按没有检查提醒（绝不挡住「开始」）。
-  const checksMissing = checksSummary
-    ? checksSummary.source !== 'env' && checksSummary.selectedCount === 0
-    : repo.validation_source !== 'env' && repo.validation_source !== 'repo'
   const contextKey = `${repo.id}:${worktree.id}`
+  const fields = useGoalFormFields(repo, contextKey)
   const [goals, setGoals] = useState<Goal[]>([])
   const [detail, setDetail] = useState<GoalDetail | null>(null)
   const [loadError, setLoadError] = useState('')
-  const [outcome, setOutcome] = useState(() => readGoalDraft(contextKey))
-  // N25: the typed goal is a draft on this device until 开始; an empty draft is dropped, so a
-  // successful 开始 clears the stored copy together with the box.
-  useEffect(() => {
-    writeGoalDraft(contextKey, outcome)
-  }, [contextKey, outcome])
-  const [maxRounds, setMaxRounds] = useState(String(DEFAULT_MAX_ROUNDS))
-  const [budgetKind, setBudgetKind] = useState<'rounds' | 'duration'>('rounds')
-  const [durationPreset, setDurationPreset] = useState<60 | 180 | 600 | 'custom'>(600)
-  const [customMinutes, setCustomMinutes] = useState('120')
-  const [continuousMode, setContinuousMode] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState('')
-  // When the start is rejected because the executor failed its pre-flight check, remember the
-  // code so the error area can offer a shortcut to the 执行者 page.
-  const [createErrorCode, setCreateErrorCode] = useState('')
   const [replyMessage, setReplyMessage] = useState('')
   const [replying, setReplying] = useState(false)
   const [replyError, setReplyError] = useState('')
@@ -257,7 +210,7 @@ export default function SupervisorGoals({
     pinGoal('')
     formRequestedRef.current = true
     setFormRequested(true)
-    setOutcome(draftOutcome)
+    fields.setOutcome(draftOutcome)
     onDraftOutcomeUsed?.()
   }, [draftOutcome, onDraftOutcomeUsed, pinGoal])
 
@@ -311,79 +264,7 @@ export default function SupervisorGoals({
     onActiveGoalChange(hasActiveGoal)
   }, [hasActiveGoal, onActiveGoalChange, activeGoalKey])
 
-  const handleStart = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault()
-      const text = outcome.trim()
-      if (!text || creating || readOnly || locked || missing) return
-      const payload: Record<string, unknown> = {
-        outcome: text,
-        repo_id: repo.id,
-        worktree_id: worktree.id,
-      }
-      if (budgetKind === 'duration') {
-        const rawDuration = durationPreset === 'custom' ? Number.parseInt(customMinutes, 10) : durationPreset
-        if (!Number.isFinite(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
-          setCreateError(`持续时间请填 ${MIN_DURATION_MINUTES} 到 ${MAX_DURATION_MINUTES} 分钟之间的整数`)
-          return
-        }
-        payload.duration_minutes = rawDuration
-        payload.mode = continuousMode ? 'continuous' : 'outcome'
-      } else {
-        payload.max_iterations = clampRounds(maxRounds)
-        if (continuousMode) {
-          payload.mode = 'continuous'
-        }
-      }
-      const roleOverrides: Record<string, { executor: string; model?: string }> = {}
-      for (const key of ROLE_KEYS) {
-        const role = effectiveRoles[key]
-        if (!role.executor) continue
-        const entry: { executor: string; model?: string } = { executor: role.executor }
-        const model = role.model.trim()
-        if (model) entry.model = model
-        roleOverrides[key] = entry
-      }
-      if (Object.keys(roleOverrides).length > 0) {
-        payload.role_overrides = roleOverrides
-      }
-      setCreating(true)
-      setCreateError('')
-      setCreateErrorCode('')
-      try {
-        await apiCall<Goal>('/api/supervisor/goals', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        })
-        setOutcome('')
-        setFormRequested(false)
-        await refresh()
-      } catch (err) {
-        const code = (err as { code?: string } | null)?.code || ''
-        setCreateErrorCode(code === 'executor_check_failed' ? code : '')
-        setCreateError(goalChineseError(err))
-      } finally {
-        setCreating(false)
-      }
-    },
-    [
-      apiCall,
-      budgetKind,
-      continuousMode,
-      creating,
-      customMinutes,
-      durationPreset,
-      effectiveRoles,
-      locked,
-      maxRounds,
-      missing,
-      outcome,
-      readOnly,
-      refresh,
-      repo.id,
-      worktree.id,
-    ],
-  )
+  const start = useGoalStart({ apiCall, repo, worktree, readOnly, locked, missing, effectiveRoles, fields, setFormRequested, refresh })
 
   const handleStop = useCallback(async () => {
     if (!activeGoal || stopping) return
@@ -890,176 +771,21 @@ export default function SupervisorGoals({
         )}
 
         {showForm && (
-          <section className="sup-card sup-goal-form-card" aria-label="描述你想要的结果">
-            <div className="sup-card-head">
-              <h4>描述你想要的结果</h4>
-              <span className="sup-card-hint">会一轮一轮地改、验证，直到达成</span>
-            </div>
-            <form
-              className="sup-goal-form"
-              onSubmit={event => {
-                void handleStart(event)
-              }}
-            >
-              <label htmlFor="sup-goal-outcome" className="sr-only">描述你想要的结果</label>
-              <textarea
-                id="sup-goal-outcome"
-                aria-label="描述你想要的结果"
-                placeholder="例如：首页加载时间降到 1 秒以内，并且所有测试通过"
-                rows={4}
-                value={outcome}
-                disabled={readOnly || locked || creating}
-                onChange={e => setOutcome(e.target.value)}
-              />
-              {/* N25: while a draft exists the owner can see it is kept on this device. */}
-              {outcome.trim() && (
-                <p className="sup-draft-hint" role="status">草稿已自动保存，刷新页面也不会丢；点「开始」后清除。</p>
-              )}
-              <div className="sup-goal-form-row">
-                <div className="sup-goal-budget-row" role="group" aria-label="运行方式">
-                  <div className="sup-goal-budget-tabs" role="radiogroup" aria-label="按轮数或按时间">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={budgetKind === 'rounds'}
-                      className={`sup-goal-segment-btn ${budgetKind === 'rounds' ? 'is-active' : ''}`}
-                      disabled={readOnly || locked || creating}
-                      onClick={() => setBudgetKind('rounds')}
-                    >
-                      按轮数
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={budgetKind === 'duration'}
-                      className={`sup-goal-segment-btn ${budgetKind === 'duration' ? 'is-active' : ''}`}
-                      disabled={readOnly || locked || creating}
-                      onClick={() => setBudgetKind('duration')}
-                    >
-                      按时间
-                    </button>
-                  </div>
-
-                  {budgetKind === 'rounds' ? (
-                    <div className="sup-form-field sup-goal-rounds-field">
-                      <label htmlFor="sup-goal-max-rounds">最多尝试几轮</label>
-                      <input
-                        id="sup-goal-max-rounds"
-                        aria-label="最多尝试几轮"
-                        type="number"
-                        min={MIN_MAX_ROUNDS}
-                        max={MAX_MAX_ROUNDS}
-                        step={1}
-                        value={maxRounds}
-                        disabled={readOnly || locked || creating}
-                        onChange={e => setMaxRounds(e.target.value)}
-                      />
-                    </div>
-                  ) : (
-                    <div className="sup-goal-duration-picker">
-                      <div className="sup-goal-duration-presets" role="group" aria-label="运行时长">
-                        {DURATION_PRESETS.map(preset => (
-                          <button
-                            key={preset.minutes}
-                            type="button"
-                            aria-pressed={durationPreset === preset.minutes}
-                            className={`sup-goal-preset-btn ${durationPreset === preset.minutes ? 'is-active' : ''}`}
-                            disabled={readOnly || locked || creating}
-                            onClick={() => setDurationPreset(preset.minutes)}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          aria-pressed={durationPreset === 'custom'}
-                          className={`sup-goal-preset-btn ${durationPreset === 'custom' ? 'is-active' : ''}`}
-                          disabled={readOnly || locked || creating}
-                          onClick={() => setDurationPreset('custom')}
-                        >
-                          自定义（分钟）
-                        </button>
-                      </div>
-                      {durationPreset === 'custom' && (
-                        <div className="sup-form-field sup-goal-custom-minutes">
-                          <label htmlFor="sup-goal-duration-minutes">自定义时长（分钟）</label>
-                          <input
-                            id="sup-goal-duration-minutes"
-                            aria-label="自定义时长（分钟）"
-                            type="number"
-                            min={MIN_DURATION_MINUTES}
-                            max={MAX_DURATION_MINUTES}
-                            step={1}
-                            value={customMinutes}
-                            disabled={readOnly || locked || creating}
-                            onChange={e => setCustomMinutes(e.target.value)}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <label className="sup-goal-continuous-check">
-                <input
-                  type="checkbox"
-                  checked={continuousMode}
-                  disabled={readOnly || locked || creating}
-                  onChange={e => setContinuousMode(e.target.checked)}
-                />
-                <span>达成后继续找下一个改进（持续改进）</span>
-              </label>
-
-              <SupervisorRoleBar
-                capabilities={capabilities}
-                effectiveRoles={effectiveRoles}
-                onChangeRole={onChangeRole}
-                disabled={readOnly || locked || creating}
-                apiCall={apiCall}
-                workersData={workersData}
-              />
-
-              <SupervisorChecks
-                apiCall={apiCall}
-                repo={repo}
-                onSummaryChange={handleChecksSummary}
-                onSaved={onRefreshRepositories}
-              />
-
-              {checksMissing && (
-                <p className="sup-checks-warning" role="status">
-                  还没有设置自动检查，每一轮做完都会停下来请你检查。
-                </p>
-              )}
-
-              {createError && (
-                <div className="sup-banner sup-banner--error" role="alert">
-                  <strong>没有开始成功</strong>
-                  <span>{createError}</span>
-                  {createErrorCode === 'executor_check_failed' && onOpenWorkers && (
-                    <button type="button" className="sup-role-guidance-link" onClick={onOpenWorkers}>
-                      去执行者页面测试
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="sup-dispatch-footer">
-                <span className="sup-dispatch-context-tag">
-                  在这里改：<code>{repo.name}</code> / <code>{worktree.branch}</code>
-                </span>
-                <button
-                  type="submit"
-                  className="shell-button primary"
-                  disabled={!outcome.trim() || creating || readOnly || locked}
-                >
-                  {creating ? '正在开始…' : '开始'}
-                </button>
-              </div>
-              <p className="sup-goal-form-hint">会一轮一轮地改、验证，直到达成；需要你判断时会停下来问你。</p>
-            </form>
-          </section>
+          <GoalForm
+            apiCall={apiCall}
+            repo={repo}
+            worktree={worktree}
+            readOnly={readOnly}
+            locked={locked}
+            capabilities={capabilities}
+            effectiveRoles={effectiveRoles}
+            onChangeRole={onChangeRole}
+            workersData={workersData}
+            onRefreshRepositories={onRefreshRepositories}
+            onOpenWorkers={onOpenWorkers}
+            fields={fields}
+            start={start}
+          />
         )}
 
         <GoalHistory goals={finishedGoals} pinnedGoalId={pinnedGoalId} onSelect={handleSelectFinished} />
