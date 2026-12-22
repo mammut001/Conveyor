@@ -131,23 +131,8 @@ from conveyor.agents.supervisor.goals.constants import (
     TITLE_ELLIPSIS,
 )
 from conveyor.agents.supervisor.goals.decisions import (
-    _INFRA_ERROR_KINDS,
-    _INFRA_EXECUTION_SUBTYPES,
-    _NON_INFRA_ERROR_KINDS,
-    _NON_RUNTIME_SUPERVISOR_MARKERS,
-    _RUNTIME_ERROR_MARKERS,
-    _STALE_ACCEPTANCE_NEXT,
-    _STALE_ACCEPTANCE_REASON,
-    _advance_to_next_iteration_or_stop,
     _apply_evaluation_decision,
-    _continuous_failures_question,
     _evaluate_iteration,
-    _execution_is_infra_failure,
-    _is_infrastructure_failure,
-    _last_failure_reason,
-    _latest_round_has_failed_validation,
-    _reapply_decision,
-    _store_goal_lessons,
 )
 from conveyor.agents.supervisor.goals.evaluator import (
     _ask_evaluator,
@@ -159,6 +144,18 @@ from conveyor.agents.supervisor.goals.evaluator import (
     _stage_eval_fields,
     _strip_code_fences,
     _to_thread,
+)
+from conveyor.agents.supervisor.goals.failures import (
+    _INFRA_ERROR_KINDS,
+    _INFRA_EXECUTION_SUBTYPES,
+    _NON_INFRA_ERROR_KINDS,
+    _NON_RUNTIME_SUPERVISOR_MARKERS,
+    _RUNTIME_ERROR_MARKERS,
+    _continuous_failures_question,
+    _execution_is_infra_failure,
+    _is_infrastructure_failure,
+    _last_failure_reason,
+    _latest_round_has_failed_validation,
 )
 from conveyor.agents.supervisor.goals.inputs import (
     _clamp_duration_minutes,
@@ -175,6 +172,9 @@ from conveyor.agents.supervisor.goals.iterations import (
     _goal_is_running,
     _redispatch_iteration_task,
     _start_iteration,
+)
+from conveyor.agents.supervisor.goals.lessons import (
+    _store_goal_lessons,
 )
 from conveyor.agents.supervisor.goals.lifecycle import (
     GOAL_NOTIFY_STATES,
@@ -294,6 +294,12 @@ from conveyor.agents.supervisor.goals.store import (
     _update_goal,
     _utc_now,
     digests_enabled,
+)
+from conveyor.agents.supervisor.goals.transitions import (
+    _STALE_ACCEPTANCE_NEXT,
+    _STALE_ACCEPTANCE_REASON,
+    _advance_to_next_iteration_or_stop,
+    _reapply_decision,
 )
 from conveyor.agents.supervisor.goals.wake import (
     _WAKE_HOOKS,

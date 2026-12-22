@@ -1,33 +1,26 @@
 from __future__ import annotations
 
-import json
-import logging
-from typing import Any, Callable
+from typing import Any
 
 from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import supervisor_service as svc
-from conveyor.core.redaction import redact_text, truncate
+from conveyor.core.redaction import truncate
 
 from .constants import (
     CONTINUOUS_CONSECUTIVE_FAILURE_LIMIT,
-    CONTINUOUS_FAILURES_QUESTION,
     DECISION_ACHIEVED,
     DECISION_ASK_USER,
     DECISION_CONTINUE,
     DECISION_GIVE_UP,
     EVALUATOR_UNAVAILABLE_QUESTION,
     GOAL_ACHIEVED,
-    GOAL_EXHAUSTED,
     GOAL_FAILED,
     GOAL_MODE_CONTINUOUS,
     GOAL_MODE_OUTCOME,
     GOAL_RUNNING,
     GOAL_STOPPED,
     GOAL_WAITING_USER,
-    MAX_LESSON_CHARS,
-    MAX_LESSON_ITEMS,
     MAX_NEXT_PROMPT_CHARS,
-    MAX_SUMMARY_CHARS,
     NEEDS_VALIDATION_QUESTION,
     NO_NEXT_PROMPT_QUESTION,
 )
@@ -39,511 +32,44 @@ from .evaluator import (
     _stage_eval_fields,
     _to_thread,
 )
-from .iterations import (
-    _start_iteration,
+from .failures import (
+    _INFRA_ERROR_KINDS,
+    _INFRA_EXECUTION_SUBTYPES,
+    _NON_INFRA_ERROR_KINDS,
+    _NON_RUNTIME_SUPERVISOR_MARKERS,
+    _RUNTIME_ERROR_MARKERS,
+    _continuous_failures_question,
+    _execution_is_infra_failure,
+    _is_infrastructure_failure,
+    _last_failure_reason,
+    _latest_round_has_failed_validation,
+)
+from .lessons import (
+    _store_goal_lessons,
+    log,
 )
 from .lifecycle import (
     _fail_goal,
     _finish_deadline,
     _finish_goal,
-    _late_round_note,
-)
-from .prompts import (
-    _continuation_prompt,
-    _continuous_next_prompt,
 )
 from .quota import (
-    NON_PROVIDER_EXECUTORS,
-    _is_quota_failure,
     _maybe_handle_quota_failure,
-)
-from .reports import (
-    _clip_report_detail,
-    _maybe_post_progress_digest,
 )
 from .store import (
     _claim_iteration,
     _deadline_passed,
-    _decode_json_object,
     _update_goal,
     _utc_now,
 )
+from .transitions import (
+    _STALE_ACCEPTANCE_NEXT,
+    _STALE_ACCEPTANCE_REASON,
+    _advance_to_next_iteration_or_stop,
+    _reapply_decision,
+)
 from . import api
 from . import store
-
-log = logging.getLogger("conveyor.supervisor_goals")
-
-def _store_goal_lessons(settings: Any, goal: dict[str, Any], raw_lessons: Any) -> None:
-    """Persist up to 3 short repository lessons when a goal ends as achieved.
-
-    Model output derived from repository content is marked ``source="untrusted"``.
-    Duplicates, cap overflows, secret rejections, and storage errors are skipped
-    silently (logging a redacted warning) and never fail the goal.
-    """
-    if not isinstance(raw_lessons, list) or not raw_lessons:
-        return
-    repo_id = str(goal.get("repo_id") or "").strip()
-    if not repo_id:
-        return
-    try:
-        from conveyor.agents import agent_memory
-    except Exception:
-        return
-    if getattr(settings, "agent_notes_enabled", None) is False:
-        return
-    scope = f"{agent_memory.REPO_PREFIX}{repo_id}"
-    if len(raw_lessons) > MAX_LESSON_ITEMS:
-        log.warning(
-            "goal %s: evaluator returned %d lessons; capping to %d",
-            goal.get("id"),
-            len(raw_lessons),
-            MAX_LESSON_ITEMS,
-        )
-    seen: set[str] = set()
-    count = 0
-    for item in raw_lessons:
-        if count >= MAX_LESSON_ITEMS:
-            break
-        if not isinstance(item, str):
-            continue
-        count += 1
-        text = item.strip()
-        if not text:
-            continue
-        if len(text) > MAX_LESSON_CHARS:
-            log.warning(
-                "goal %s: skipping lesson over %d chars (%d chars): %s",
-                goal.get("id"),
-                MAX_LESSON_CHARS,
-                len(text),
-                truncate(redact_text(text), 120),
-            )
-            continue
-        norm = " ".join(text.split())
-        if norm in seen:
-            continue
-        seen.add(norm)
-        try:
-            agent_memory.add_note(settings, scope, text, source="untrusted")
-        except agent_memory.AgentMemoryError as exc:
-            log.warning(
-                "goal %s: skipping lesson (%s): %s",
-                goal.get("id"),
-                exc.code,
-                truncate(redact_text(text), 120),
-            )
-        except Exception as exc:
-            log.warning(
-                "goal %s: failed to store lesson (%s)",
-                goal.get("id"),
-                type(exc).__name__,
-            )
-
-
-_STALE_ACCEPTANCE_REASON = "本轮验收已失效或无法确认，当前代码需要重新验证。"
-_STALE_ACCEPTANCE_NEXT = "上一次验收后代码可能发生变化。检查当前工作目录和目标，保留有效改动，重新运行必要验证并完成独立审阅。"
-
-
-def _advance_to_next_iteration_or_stop(
-    server: Any,
-    settings: Any,
-    goal: dict[str, Any],
-    *,
-    next_n: int,
-    summary: str,
-    next_prompt: str,
-    iterations: list[dict[str, Any]],
-    round_passed: bool,
-) -> None:
-    goal_id = str(goal["id"])
-    fresh_goal = store._get_goal_row(settings, goal_id)
-    if fresh_goal["state"] != GOAL_RUNNING:
-        return
-    if _deadline_passed(fresh_goal):
-        _finish_deadline(settings, fresh_goal, iterations)
-        return
-
-    late_note = _late_round_note(fresh_goal, iterations)
-    if late_note:
-        _finish_deadline(settings, fresh_goal, iterations, note=late_note)
-        return
-
-    used = len(iterations)
-    max_iterations = int(fresh_goal["max_iterations"])
-    if used >= max_iterations:
-        if next_prompt and len(next_prompt) <= MAX_NEXT_PROMPT_CHARS:
-            _update_goal(settings, goal_id, last_next_prompt=next_prompt)
-        _finish_goal(
-            settings,
-            fresh_goal,
-            GOAL_EXHAUSTED,
-            summary=summary,
-            stop_reason=f"迭代预算已用完（{max_iterations} 轮），目标尚未达成",
-        )
-        return
-
-    is_continuous = str(fresh_goal.get("mode") or GOAL_MODE_OUTCOME) == GOAL_MODE_CONTINUOUS
-    if is_continuous and round_passed:
-        prompt = _continuous_next_prompt(
-            fresh_goal, next_n, iterations, next_suggestion=next_prompt, settings=settings
-        )
-    else:
-        prompt = _continuation_prompt(fresh_goal, next_n, next_prompt, settings=settings)
-
-    updates: dict[str, Any] = {
-        "summary": truncate(redact_text(summary), MAX_SUMMARY_CHARS),
-        "updated_at": _utc_now(),
-    }
-    if next_prompt and len(next_prompt) <= MAX_NEXT_PROMPT_CHARS:
-        updates["last_next_prompt"] = next_prompt
-    _update_goal(settings, goal_id, **updates)
-    _start_iteration(server, settings, fresh_goal, next_n, prompt)
-    _maybe_post_progress_digest(settings, store._get_goal_row(settings, goal_id), iterations)
-
-
-_INFRA_ERROR_KINDS = frozenset({
-    "pi_length",
-    "length",
-    "max_tokens",
-    "executor_timeout",
-    "timeout",
-    "quota",
-    "rate_limit",
-    "executor_unavailable",
-    "unavailable",
-    "runtime_error",
-    "lock_error",
-    "unexpected_error",
-    "worktree_unavailable",
-    "executor_error",
-    "runtime",
-    "review_format",
-})
-_NON_INFRA_ERROR_KINDS = frozenset({
-    "code_error",
-    "validation_failed",
-    "review_rejected",
-    "worktree_mutated",
-    "invalid_input",
-    "invalid_config",
-})
-_INFRA_EXECUTION_SUBTYPES = frozenset({
-    "timeout",
-    "aborted",
-    "missing_result",
-    "malformed_result",
-    "ambiguous_result",
-    "stream_error",
-    "parser_exception",
-})
-_RUNTIME_ERROR_MARKERS = (
-    "unavailable",
-    "timed out",
-    "timeout",
-    "failed to spawn",
-    "rate limit",
-    "quota",
-    "usage limit",
-    "output byte limit",
-    "analysis failed:",
-    "cannot resolve",
-    "lock",
-)
-_NON_RUNTIME_SUPERVISOR_MARKERS = (
-    "changed during",
-    "mutated worktree",
-    "discussion_snapshot",
-    "unsupported location",
-    "unsupported tool",
-    "invalid model",
-    "cannot be configured with write",
-)
-
-
-def _execution_is_infra_failure(execution: dict[str, Any]) -> bool:
-    if not isinstance(execution, dict):
-        return False
-    status = str(execution.get("status") or "").strip().lower()
-    if status == "timeout":
-        return True
-    meta = execution.get("meta")
-    if not isinstance(meta, dict):
-        meta = _decode_json_object(execution.get("metadata_json"))
-    err_kind = str(meta.get("error_kind") or "").strip().lower()
-    if err_kind in _INFRA_ERROR_KINDS:
-        return True
-    if err_kind in _NON_INFRA_ERROR_KINDS:
-        return False
-    if str(meta.get("stop_reason") or "").strip().lower() == "length":
-        return True
-    if str(meta.get("finished_reason") or "").strip().lower() in ("length", "max_tokens"):
-        return True
-    subtype = str(meta.get("subtype") or "").strip().lower()
-    if status == "failed" and subtype in _INFRA_EXECUTION_SUBTYPES:
-        return True
-    err = str(execution.get("error") or "").strip().lower()
-    if status == "failed" and err and any(tok in err for tok in _RUNTIME_ERROR_MARKERS):
-        return True
-    return False
-
-
-def _latest_round_has_failed_validation(settings: Any, task_id: str) -> bool:
-    if not task_id or settings is None or not getattr(settings, "codex_memory_root", ""):
-        return False
-    try:
-        acc = ags.latest_acceptance(settings, task_id)
-    except Exception:
-        return False
-    if not isinstance(acc, dict):
-        return False
-    checks = acc.get("executed_checks")
-    if checks is None and isinstance(acc.get("executed_checks_json"), str):
-        try:
-            decoded = json.loads(acc["executed_checks_json"])
-            checks = decoded if isinstance(decoded, list) else []
-        except Exception:
-            checks = []
-    if isinstance(checks, list) and any(isinstance(c, dict) and not c.get("passed") for c in checks):
-        return True
-    return False
-
-
-def _is_infrastructure_failure(
-    settings: Any,
-    task: dict[str, Any],
-    executions: list[dict[str, Any]] | None = None,
-) -> bool:
-    """Classify from structured task/execution fields whether a failed round was
-    caused by the executor/runtime (not the code). Never matches Chinese text."""
-    if not isinstance(task, dict):
-        return False
-    state = str(task.get("state") or "").strip().lower()
-    if state not in ("failed", "blocked"):
-        return False
-
-    meta = task.get("metadata")
-    if not isinstance(meta, dict):
-        meta = _decode_json_object(task.get("metadata_json"))
-    error_kind = str(meta.get("error_kind") or "").strip().lower()
-    if error_kind in _NON_INFRA_ERROR_KINDS:
-        return False
-    if error_kind in _INFRA_ERROR_KINDS:
-        return True
-
-    if _is_quota_failure(settings, task):
-        return True
-
-    stage = str(task.get("stage") or "").strip().lower()
-    if stage == "unexpected_error":
-        return True
-
-    task_id = str(task.get("id") or "").strip()
-    if executions is None:
-        if task_id and settings is not None and getattr(settings, "codex_memory_root", ""):
-            try:
-                executions = ags.list_executions(settings, task_id=task_id, limit=20)
-            except Exception:
-                executions = []
-        else:
-            executions = []
-
-    provider_execs = [
-        ex for ex in executions
-        if isinstance(ex, dict) and str(ex.get("executor") or "").strip().lower() not in NON_PROVIDER_EXECUTORS
-    ]
-    latest_provider_infra = bool(provider_execs) and _execution_is_infra_failure(provider_execs[0])
-
-    if stage == "repair_limit_exceeded":
-        if _latest_round_has_failed_validation(settings, task_id):
-            return False
-        return latest_provider_infra
-
-    if latest_provider_infra:
-        return True
-
-    task_error = str(task.get("error") or "").strip().lower()
-    if stage == "supervisor_error":
-        if any(tok in task_error for tok in _NON_RUNTIME_SUPERVISOR_MARKERS):
-            return False
-        return any(tok in task_error for tok in _RUNTIME_ERROR_MARKERS) or "worktree" in task_error
-
-    if stage in ("analysis", "implementation"):
-        return any(tok in task_error for tok in _RUNTIME_ERROR_MARKERS)
-
-    return False
-
-
-def _last_failure_reason(
-    settings: Any,
-    task: dict[str, Any],
-    decision: dict[str, Any],
-) -> str:
-    reason = str(decision.get("reason") or "").strip()
-    if reason:
-        return reason
-    summary = str(decision.get("summary") or "").strip()
-    if summary and not (summary.startswith("第 ") and "任务状态：" in summary):
-        return summary
-    task_id = str(task.get("id") or "").strip()
-    if task_id and settings is not None and getattr(settings, "codex_memory_root", ""):
-        try:
-            acc = ags.latest_acceptance(settings, task_id)
-        except Exception:
-            acc = None
-        if isinstance(acc, dict):
-            issues = acc.get("issues")
-            if isinstance(issues, list):
-                joined = "；".join(str(i).strip() for i in issues if str(i or "").strip())
-                if joined:
-                    return joined
-    err = str(task.get("error") or "").strip()
-    if err:
-        return err
-    return ""
-
-
-def _continuous_failures_question(
-    settings: Any,
-    task: dict[str, Any],
-    decision: dict[str, Any],
-) -> str:
-    detail = _clip_report_detail(_last_failure_reason(settings, task, decision), 200)
-    if detail:
-        return f"最近 {CONTINUOUS_CONSECUTIVE_FAILURE_LIMIT} 轮都没通过检查：{detail}"
-    return CONTINUOUS_FAILURES_QUESTION
-
-
-def _reapply_decision(
-    server: Any,
-    settings: Any,
-    goal: dict[str, Any],
-    iteration: dict[str, Any],
-    iterations: list[dict[str, Any]],
-) -> None:
-    """Idempotently finish applying a stored iteration decision when a goal is still
-    `running` (recovery after a failure between `_record_decision` and goal transition)."""
-    goal_id = str(goal["id"])
-    goal = store._get_goal_row(settings, goal_id)
-    if goal["state"] != GOAL_RUNNING:
-        return
-
-    n = int(iteration["n"])
-    is_continuous = str(goal.get("mode") or GOAL_MODE_OUTCOME) == GOAL_MODE_CONTINUOUS
-    stored_decision = str(iteration.get("decision") or "").strip().lower()
-    reason = str(iteration.get("decision_reason") or "")
-    state = str(iteration.get("task_final_state") or "")
-    if not state and iteration.get("task_id"):
-        task = ags.get_task(settings, str(iteration["task_id"])) or {}
-        state = str(task.get("state") or "")
-    summary = str(goal.get("summary") or "") or f"第 {n} 轮已结束，任务状态：{state}。"
-
-    if state == "cancelled" and not stored_decision:
-        _finish_goal(
-            settings,
-            goal,
-            GOAL_STOPPED,
-            summary=summary,
-            stop_reason="本轮任务被取消，目标已停止",
-        )
-        return
-
-    if stored_decision == DECISION_ACHIEVED:
-        task_id = str(iteration.get("task_id") or "")
-        task = ags.get_task(settings, task_id) if task_id else None
-        if task is None:
-            if _deadline_passed(goal):
-                _finish_deadline(settings, goal, iterations)
-                return
-            _fail_goal(settings, goal, f"第 {n} 轮的任务记录缺失，无法确认目标结果")
-            return
-        if not _completion_is_current(settings, task_id):
-            _stage_eval_fields(settings, goal_id, summary=_STALE_ACCEPTANCE_REASON,
-                               last_next_prompt=_STALE_ACCEPTANCE_NEXT)
-            store._record_decision(settings, goal_id, n, decision=DECISION_CONTINUE,
-                             reason=_STALE_ACCEPTANCE_REASON, task_state=state)
-            updated = dict(iteration, decision=DECISION_CONTINUE, decision_reason=_STALE_ACCEPTANCE_REASON)
-            _reapply_decision(server, settings, store._get_goal_row(settings, goal_id), updated, iterations)
-            return
-    if stored_decision == DECISION_ACHIEVED and not is_continuous:
-        _finish_goal(
-            settings,
-            goal,
-            GOAL_ACHIEVED,
-            summary=summary,
-            stop_reason=reason or "评估器判断目标已达成",
-        )
-        return
-
-    if _deadline_passed(goal):
-        _finish_deadline(settings, goal, iterations)
-        return
-
-    if stored_decision == DECISION_GIVE_UP:
-        _finish_goal(
-            settings,
-            goal,
-            GOAL_FAILED,
-            summary=summary,
-            stop_reason=reason or "评估器判断目标无法达成",
-        )
-        return
-
-    if stored_decision == DECISION_ASK_USER:
-        question = str(goal.get("question") or "") or reason or EVALUATOR_UNAVAILABLE_QUESTION
-        _finish_goal(settings, goal, GOAL_WAITING_USER, summary=summary, question=question)
-        return
-
-    if stored_decision == DECISION_CONTINUE or (stored_decision == DECISION_ACHIEVED and is_continuous):
-        if _deadline_passed(goal):
-            _finish_deadline(settings, goal, iterations)
-            return
-
-        used = len(iterations)
-        max_iterations = int(goal["max_iterations"])
-        if used >= max_iterations:
-            _finish_goal(
-                settings,
-                goal,
-                GOAL_EXHAUSTED,
-                summary=summary,
-                stop_reason=f"迭代预算已用完（{max_iterations} 轮），目标尚未达成",
-            )
-            return
-
-        round_passed = bool(iteration.get("passed")) or (state == "completed" and is_continuous)
-        next_prompt = str(goal.get("last_next_prompt") or "").strip()
-        if not (is_continuous and round_passed) and (not next_prompt or len(next_prompt) > MAX_NEXT_PROMPT_CHARS):
-            _stage_eval_fields(settings, goal_id, summary=summary, question=NO_NEXT_PROMPT_QUESTION)
-            store._record_decision(
-                settings,
-                goal_id,
-                n,
-                decision=DECISION_ASK_USER,
-                reason="continue 缺少可用的 next_prompt",
-                task_state=state,
-                passed=round_passed,
-                round_title=str(iteration.get("round_title") or ""),
-            )
-            _finish_goal(
-                settings,
-                goal,
-                GOAL_WAITING_USER,
-                summary=summary,
-                question=NO_NEXT_PROMPT_QUESTION,
-            )
-            return
-
-        _advance_to_next_iteration_or_stop(
-            server,
-            settings,
-            goal,
-            next_n=n + 1,
-            summary=summary,
-            next_prompt=next_prompt,
-            iterations=iterations,
-            round_passed=round_passed,
-        )
-
 
 def _apply_evaluation_decision(
     server: Any,
