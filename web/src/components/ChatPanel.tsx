@@ -1,169 +1,27 @@
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FormattedText } from './FormattedText';
-import { ChangeCardView, DelegationCardView, type ChangeCard, type DelegationCard } from './ChatCards';
+import { ChangeCardView, DelegationCardView } from './ChatCards';
 import { VoiceRecorder } from './VoiceRecorder';
 import { CopyButton } from './CopyButton';
 import { buildGoalDraft } from './chatGoalDraft';
 import { prepareButtonLabel, type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
-  CHANNEL_LABELS, ChatRequestError, STREAM_INTERRUPTED, describeApproval, describeChatError, formatChatTime, formatFullTime,
-  looksLikeFailureText, looksLikeRawError, splitFailureText, stripDeepHint,
+  ChatRequestError, STREAM_INTERRUPTED, describeApproval, describeChatError, formatChatTime, formatFullTime,
+  looksLikeRawError, splitFailureText, stripDeepHint,
 } from './chatFormat';
+import type {
+  SubagentProgress, ChatMessage, ActionCardButton, ActionCard,
+  HistoryMessage, ChatError, FailedSend, ChatPanelProps,
+} from '../chat/types';
+import {
+  VOICE_PLACEHOLDER, MAX_LENGTH, COUNTER_FROM, INTERRUPTED_NOTICE,
+  NAVIGATION_ONLY_ACTIONS, formatActionCardDeadline, sourceLabel, approvalLabel,
+} from '../chat/labels';
+import { cardSignature, cardSignatureOf, mapHistoryMessages } from '../chat/history';
 
-export type SubagentProgress = {
-  call_id: string;
-  index: number;
-  title: string;
-  status: 'queued' | 'running' | 'ok' | 'timeout' | 'error';
-  elapsed: number;
-  tools: string[];
-};
-
+export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
-
-export type ChatMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  created_at: string;
-  /** A short system-style notice (理解指令 is down), never a model answer. */
-  notice?: boolean;
-  subagents?: SubagentProgress[];
-  interrupted?: boolean;
-  /** A stored reply that was really a backend error: shown as a short notice, raw text under 详情. */
-  failedReply?: string;
-  /** The chat provider failed this turn: `text` is the Chinese sentence, `detail` the raw error (under 详情). */
-  failure?: { text: string; detail?: string };
-  taskSuggestion?: TaskSuggestion;
-  actionCard?: ActionCard;
-  originChannel?: 'web' | 'telegram' | 'feishu';
-  pendingApproval?: {
-    id: string;
-    tool_name: string;
-    arg: string;
-    summary: string;
-    text: string;
-    expires_in_seconds?: number;
-  };
-  // A decided/expired approval prompt restored from history: rendered as a
-  // compact resolved record instead of a live-looking confirmation prompt.
-  resolvedApproval?: {
-    tool_name: string;
-    arg: string;
-    status: 'approved' | 'denied' | 'expired' | string;
-  };
-  changeCard?: ChangeCard;
-  delegationCard?: DelegationCard;
-};
-
-export type ActionCardButton = {
-  id: string;
-  label: string;
-  action: string;
-  style?: string;
-  payload?: Record<string, unknown>;
-};
-
-export type ActionCard = {
-  id: string;
-  title: string;
-  text: string;
-  buttons: ActionCardButton[];
-  used?: boolean;
-  outcome?: string;
-  deadline_at?: string | null;
-};
-
-type HistoryApproval = { id: string; tool_name: string; arg: string; status: string; expires_in_seconds?: number };
-type HistoryMessage = {
-  origin_channel?: 'web' | 'telegram' | 'feishu'; role: 'user' | 'assistant'; text: string; created_at?: string; kind?: string;
-  approval?: HistoryApproval; task_suggestion?: TaskSuggestion; action_card?: ActionCard;
-  change_card?: ChangeCard; delegation_card?: DelegationCard;
-};
-
-/** One short Chinese sentence; the technical text stays behind 详情. */
-type ChatError = { message: string; detail?: string; action?: 'send' | 'history' };
-type FailedSend = { text: string; audio?: Blob; messageId: string };
-
-export type ChatPanelProps = {
-  token: string;
-  active?: boolean;
-  onApprovalDecided?: () => void;
-  onPrepareTask?: (suggestion: TaskSuggestion) => void;
-  onSessionChange?: (sessionId: string) => void;
-  initialInput?: string;
-  onInitialInputConsumed?: () => void;
-  /** When set, this panel is one agent's conversation: the session is fixed
-   *  and never read from or written to this browser's "last chat" slot. */
-  agentSessionId?: string;
-  agentName?: string;
-  /** The Agent's colour, used for its avatar beside replies. */
-  agentColor?: string;
-  onBusyChange?: (busy: boolean) => void;
-  setupChecklist?: ReactNode;
-  /** A conversation another surface (the 会话 sidebar in 对话) asks this panel to open. */
-  openSessionRequest?: { id: string; nonce: number } | null;
-  /** Called when the owner sends a message from this panel (used by the first-run checklist). */
-  onMessageSent?: () => void;
-  /** Opens the 模型设置 dialog (used by a failed turn whose explanation points at 模型设置). */
-  onOpenModelSettings?: () => void;
-  /** Opens the 模型设置 dialog scrolled to the 理解指令 section (used by an intent-decider notice). */
-  onOpenIntentSettings?: () => void;
-  /** When true, this conversation is a worktree-scoped planning/discussion surface
-   *  that prepares task goals rather than directly running commands or nightly jobs. */
-  discussionOnly?: boolean;
-  /** Second welcome sentence. Wide layout may name the left goal field; narrow layout names the tabs. */
-  discussionHandoffHint?: string;
-  /** 「项目」讨论专用：每条回复下面出现「设为目标」，把草稿（老板最后的要求 + 这条回复）交出去。
-   *  主「对话」页不传，就不会出现这个按钮。 */
-  onMakeGoal?: (draft: string) => void;
-  /** 有值时「设为目标」不能点，这句话作为悬停提示。 */
-  makeGoalDisabledReason?: string;
-  onOpenSupervisorProject?: (req: {
-    repoId: string;
-    worktreeId?: string;
-    tab?: 'goals' | 'workspace';
-    goalOutcome?: string;
-    goalId?: string;
-    showChanges?: boolean;
-  }) => void;
-  onOpenWorkers?: () => void;
-  /** 最近一次使用或创建过的项目名（来自已加载的目标/仓库列表，不额外轮询）。 */
-  recentProjectName?: string;
-  /** 是否有正在运行中的目标（来自已加载的目标列表）。 */
-  hasRunningGoal?: boolean;
-  /** 对话中触发了项目/目标动作卡片时通知外层刷新项目与目标状态。 */
-  onSupervisorActivity?: () => void;
-  /** Assistants the composer can address with @名字. */
-  mentionAgents?: { id: string; name: string }[];
-  /** Switch to that assistant and keep the rest of the draft. */
-  onAddressAgent?: (agentId: string, remainder: string) => void;
-};
-
-const VOICE_PLACEHOLDER = '🎤 正在识别语音…';
-const MAX_LENGTH = 8000;
-const COUNTER_FROM = Math.ceil(MAX_LENGTH * 0.9);
-const INTERRUPTED_NOTICE = '上次的回复被打断了，消息已放回输入框，可以重新发送';
-const NAVIGATION_ONLY_ACTIONS = new Set([
-  'open_project',
-  'open_goal_progress',
-  'open_workers',
-  'open_code',
-]);
-
-function formatActionCardDeadline(deadlineAt?: string | null): string {
-  const raw = (deadlineAt || '').trim();
-  if (!raw) return '';
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return '';
-  const hhmm = parsed.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return `预计 ${hhmm} 结束`;
-}
 
 function SubagentCardGroup({ tasks, live }: { tasks: SubagentProgress[]; live?: boolean }) {
   if (!tasks || tasks.length === 0) return null;
@@ -238,37 +96,10 @@ function SubagentCardGroup({ tasks, live }: { tasks: SubagentProgress[]; live?: 
   );
 }
 
-function sourceLabel(message: ChatMessage): string {
-  // This page is the web console, so only messages that came in elsewhere (Telegram, 飞书)
-  // carry a tag. Older history without a recorded entry point says nothing either.
-  if (!message.originChannel || message.originChannel === 'web') return '';
-  return CHANNEL_LABELS[message.originChannel] || '';
-}
-
 function MessageTime({ value }: { value: string }) {
   const label = formatChatTime(value);
   if (!label) return null;
   return <time dateTime={value} title={formatFullTime(value)}>{label}</time>;
-}
-
-function approvalLabel(status: string): string {
-  return status === 'approved' ? '已批准'
-    : status === 'denied' ? '已拒绝'
-    : status === 'expired' ? '已过期'
-    : '已处理';
-}
-
-/** What a history refresh can change on a card without adding a row. */
-function cardSignature(rows: HistoryMessage[]): string {
-  return rows.map(row => row.change_card
-    ? `c:${row.change_card.job_id}:${row.change_card.decision || ''}:${row.change_card.outcome || ''}:${row.change_card.files}`
-    : row.delegation_card ? `d:${row.delegation_card.id || ''}:${row.delegation_card.status}:${row.delegation_card.result ? 1 : 0}` : '').join('|');
-}
-
-function cardSignatureOf(rows: ChatMessage[]): string {
-  return rows.map(row => row.changeCard
-    ? `c:${row.changeCard.job_id}:${row.changeCard.decision || ''}:${row.changeCard.outcome || ''}:${row.changeCard.files}`
-    : row.delegationCard ? `d:${row.delegationCard.id || ''}:${row.delegationCard.status}:${row.delegationCard.result ? 1 : 0}` : '').join('|');
 }
 
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
@@ -411,45 +242,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const onSessionChangeRef = useRef(onSessionChange);
   onSessionChangeRef.current = onSessionChange;
 
-  const mapHistoryMessages = useCallback((raw: HistoryMessage[]): ChatMessage[] => (
-    raw.map((m, idx) => {
-      const plainAssistant = m.role === 'assistant' && !m.approval && !m.action_card && m.kind !== 'notice';
-      // The run's own state decides: the backend stores a failed run as kind `error`.
-      const failed = plainAssistant && (m.kind === 'error' || looksLikeFailureText(m.text));
-      // Cards are placed by time among the transcript rows, so key them by what they show,
-      // not by position: a new card above must not remount (and reset) the ones below.
-      const cardKey = m.change_card?.job_id ? `card-change-${m.change_card.job_id}`
-        : m.delegation_card?.id ? `card-delegation-${m.delegation_card.id}` : '';
-      const base: ChatMessage = {
-        id: cardKey || `hist-${idx}-${m.created_at || Date.now()}`,
-        role: m.role,
-        text: m.text,
-        failure: failed ? { text: m.text } : undefined,
-        failedReply: plainAssistant && !failed && looksLikeRawError(m.text) ? m.text : undefined,
-        notice: m.role === 'assistant' && m.kind === 'notice',
-        taskSuggestion: m.task_suggestion,
-        actionCard: m.action_card,
-        changeCard: m.change_card,
-        delegationCard: m.delegation_card,
-        originChannel: m.origin_channel,
-        // No recorded time: show none rather than pretend it is "now".
-        created_at: m.created_at || '',
-      };
-      const appr = m.approval;
-      if (!appr) return base;
-      if (appr.status === 'pending' && appr.id) {
-        return {
-          ...base,
-          pendingApproval: {
-            id: appr.id, tool_name: appr.tool_name, arg: appr.arg, summary: '',
-            text: m.text, expires_in_seconds: appr.expires_in_seconds,
-          },
-        };
-      }
-      return { ...base, resolvedApproval: { tool_name: appr.tool_name, arg: appr.arg, status: appr.status } };
-    })
-  ), []);
-
   const loadHistory = useCallback(async (sid: string): Promise<HistoryMessage[] | null> => {
     if (!sid) {
       setMessages([]);
@@ -486,7 +278,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       if (version === historyVersionRef.current) setHistoryLoading(false);
     }
     return null;
-  }, [token, mapHistoryMessages]);
+  }, [token]);
 
   // Load history once for the session restored from localStorage. Sessions
   // assigned mid-request (SSE `session` event) must not trigger a reload:
@@ -505,7 +297,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } else {
       restoreInterrupted(pending, null);
     }
-  }, [loadHistory, takeInflight, restoreInterrupted, mapHistoryMessages]);
+  }, [loadHistory, takeInflight, restoreInterrupted]);
 
   const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
     const lastMessage = [...msgs].reverse().find(m => !m.notice);
@@ -568,7 +360,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       alive = false;
       window.clearInterval(interval);
     };
-  }, [resumeWaiting, sessionId, token, mapHistoryMessages, loadHistory]);
+  }, [resumeWaiting, sessionId, token, loadHistory]);
 
   // Open a conversation another surface asked for (a 会话 sidebar row in 对话):
   // the panel becomes that session and reads its messages.
@@ -644,7 +436,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       alive = false;
       window.clearInterval(timer);
     };
-  }, [active, sessionId, busy, token, mapHistoryMessages]);
+  }, [active, sessionId, busy, token]);
 
   const scheduleClearAdjusting = useCallback(() => {
     if (adjustingRafRef.current !== null) {
