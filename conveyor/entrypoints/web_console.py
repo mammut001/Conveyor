@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import gzip
 import json
 import logging
-import mimetypes
 import os
 import re
 import sqlite3
@@ -54,6 +52,19 @@ from conveyor.web.console.startup import (
     validate_codex_bin,
     validate_web_config,
 )
+from conveyor.web.console.static_files import (
+    _COMPRESSIBLE_CONTENT_TYPES,
+    _STATIC_GZIP_CACHE,
+    _STATIC_GZIP_CACHE_MAX,
+    _STATIC_GZIP_LOCK,
+    _is_compressible_content_type,
+    serve_manifest,
+    serve_static,
+)
+from conveyor.web.console.streams import (
+    stream_chat,
+    stream_events,
+)
 
 logger = logging.getLogger("conveyor.web")
 
@@ -61,20 +72,6 @@ logger = logging.getLogger("conveyor.web")
 # Newest messages returned by GET /api/sessions/<id> (polled by the page).
 SESSION_DETAIL_MESSAGE_LIMIT = 200
 STATIC_ROOT = Path(__file__).resolve().parents[2] / "web" / "dist"
-_COMPRESSIBLE_CONTENT_TYPES = frozenset({
-    "application/javascript",
-    "application/json",
-    "image/svg+xml",
-    "application/manifest+json",
-})
-_STATIC_GZIP_CACHE_MAX = 64
-_STATIC_GZIP_CACHE: dict[tuple[str, int], bytes] = {}
-_STATIC_GZIP_LOCK = threading.Lock()
-
-
-def _is_compressible_content_type(content_type: str) -> bool:
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    return media_type.startswith("text/") or media_type in _COMPRESSIBLE_CONTENT_TYPES
 
 
 class WebConsoleHandler(ConsoleHttpHandler):
@@ -1992,38 +1989,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal error"})
 
     def _stream_events(self, query: dict[str, list[str]]) -> None:
-        job_id = str((query.get("job_id") or [""])[0])
-        if not job_id or self.server.control.get_job(job_id) is None:
-            self._json(HTTPStatus.NOT_FOUND, {"error": "job not found"})
-            return
-        try:
-            sequence = max(0, int((query.get("after") or ["0"])[0]))
-        except ValueError:
-            sequence = 0
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-        last_heartbeat = 0.0
-        deadline = time.monotonic() + 900
-        try:
-            while time.monotonic() < deadline:
-                events = self.server.control.events(job_id, sequence, 200)
-                for event in events:
-                    sequence = max(sequence, int(event["sequence"]))
-                    data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                    self.wfile.write(f"id: {event['event_id']}\nevent: agent\ndata: {data}\n\n".encode("utf-8"))
-                now = time.monotonic()
-                if events or now - last_heartbeat >= 15:
-                    if not events:
-                        self.wfile.write(b": heartbeat\n\n")
-                    self.wfile.flush()
-                    last_heartbeat = now
-                time.sleep(0.75)
-        except (BrokenPipeError, ConnectionResetError):
-            return
+        stream_events(self, query)
 
     def _handle_chat_stream(
         self,
@@ -2034,137 +2000,13 @@ class WebConsoleHandler(ConsoleHttpHandler):
         *,
         heard: str | None = None,
     ) -> None:
-        import queue
-        from conveyor.web.web_chat import WebChatPort, run_web_chat
-
-        event_queue: queue.Queue = queue.Queue()
-        port = WebChatPort(event_queue, settings, durable_session_id, prompt=prompt)
-
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-        self.close_connection = True
-
-        # Emit session event first
-        session_data = json.dumps({"session_id": durable_session_id}, ensure_ascii=False)
-        self.wfile.write(f"event: session\ndata: {session_data}\n\n".encode("utf-8"))
-        self.wfile.flush()
-        if heard is not None:
-            # ``transcript`` is the recognized text alone, for clients that
-            # show it without the prefix.
-            heard_data = json.dumps({"text": f"🎤 听到：{heard}", "transcript": heard}, ensure_ascii=False)
-            self.wfile.write(f"event: heard\ndata: {heard_data}\n\n".encode("utf-8"))
-            self.wfile.flush()
-
-        runner = getattr(self.server.control, "runner", None)
-        future = asyncio.run_coroutine_threadsafe(
-            run_web_chat(msg, port, settings, runner, prompt),
-            self.server.loop,
-        )
-
-        from handlers.intent import computer_chat_budget_seconds
-        budget = computer_chat_budget_seconds(settings, prompt)
-        deadline = time.monotonic() + (budget if budget is not None else 180.0)
-        done = False
-        try:
-            while not done:
-                now = time.monotonic()
-                if now > deadline:
-                    future.cancel()
-                    if getattr(port, "job_id", ""):
-                        # The agent job keeps running and its answer is saved
-                        # to this conversation when it ends. A retryable error
-                        # here made the owner resend and start a duplicate job.
-                        note = json.dumps({"text": (
-                            "任务还在后台执行，完成后结果会出现在这段对话里（刷新即可看到），不用重发。"
-                        )}, ensure_ascii=False)
-                        done_data = json.dumps({"outcome": "background"}, ensure_ascii=False)
-                        self.wfile.write(f"event: message\ndata: {note}\n\nevent: done\ndata: {done_data}\n\n".encode("utf-8"))
-                        self.wfile.flush()
-                        break
-                    err_data = json.dumps({"error": "Request timed out"}, ensure_ascii=False)
-                    done_data = json.dumps({"outcome": "timeout"}, ensure_ascii=False)
-                    self.wfile.write(f"event: error\ndata: {err_data}\n\nevent: done\ndata: {done_data}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                    break
-
-                try:
-                    event_name, data = event_queue.get(timeout=0.25)
-                except queue.Empty:
-                    if future.done():
-                        exc = future.exception()
-                        if exc is not None:
-                            logger.error("Chat coroutine failed", exc_info=exc)
-                            err_data = json.dumps({"error": "Internal error"}, ensure_ascii=False)
-                            done_data = json.dumps({"outcome": "error"}, ensure_ascii=False)
-                            self.wfile.write(f"event: error\ndata: {err_data}\n\nevent: done\ndata: {done_data}\n\n".encode("utf-8"))
-                            self.wfile.flush()
-                        break
-                    continue
-
-                payload = json.dumps(data, ensure_ascii=False)
-                self.wfile.write(f"event: {event_name}\ndata: {payload}\n\n".encode("utf-8"))
-                self.wfile.flush()
-                if event_name == "done":
-                    done = True
-                    self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError):
-            future.cancel()
-            logger.debug("Chat client disconnected: %s", self.client_address[0])
+        stream_chat(self, msg, settings, durable_session_id, prompt, heard=heard)
 
     def _manifest(self) -> None:
-        candidate = (STATIC_ROOT / "manifest.webmanifest").resolve()
-        if not candidate.is_file():
-            candidate = (Path(__file__).resolve().parents[2] / "web" / "public" / "manifest.webmanifest").resolve()
-        if not candidate.is_file():
-            self._json(HTTPStatus.NOT_FOUND, {"error": "manifest not found"})
-            return
-        data = candidate.read_bytes()
-        self._headers(HTTPStatus.OK, "application/manifest+json", len(data))
-        self.wfile.write(data)
+        serve_manifest(self, STATIC_ROOT)
 
     def _static(self, path: str) -> None:
-        relative = path.lstrip("/") or "index.html"
-        candidate = (STATIC_ROOT / relative).resolve()
-        if STATIC_ROOT.resolve() not in candidate.parents and candidate != STATIC_ROOT.resolve():
-            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            return
-        if not candidate.is_file() and relative == "sw.js":
-            candidate = (Path(__file__).resolve().parents[2] / "web" / "public" / "sw.js").resolve()
-            if not candidate.is_file():
-                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                return
-        if not candidate.is_file():
-            candidate = STATIC_ROOT / "index.html"
-        if not candidate.is_file():
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "frontend not built"})
-            return
-        content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
-        header_type = f"{content_type}; charset=utf-8" if content_type.startswith("text/") else content_type
-        extra_headers: list[tuple[str, str]] | None = [("Cache-Control", "no-store")] if relative == "sw.js" else None
-        if self._accepts_gzip() and _is_compressible_content_type(content_type):
-            stat = candidate.stat()
-            if stat.st_size >= 1024:
-                cache_key = (str(candidate), stat.st_mtime_ns)
-                with _STATIC_GZIP_LOCK:
-                    compressed = _STATIC_GZIP_CACHE.get(cache_key)
-                if compressed is None:
-                    compressed = gzip.compress(candidate.read_bytes(), compresslevel=5, mtime=0)
-                    with _STATIC_GZIP_LOCK:
-                        if cache_key not in _STATIC_GZIP_CACHE and len(_STATIC_GZIP_CACHE) >= _STATIC_GZIP_CACHE_MAX:
-                            _STATIC_GZIP_CACHE.clear()
-                        _STATIC_GZIP_CACHE[cache_key] = compressed
-                data = compressed
-                extra_headers = [*(extra_headers or []), ("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")]
-            else:
-                data = candidate.read_bytes()
-        else:
-            data = candidate.read_bytes()
-        self._headers(HTTPStatus.OK, header_type, len(data), extra_headers=extra_headers)
-        self.wfile.write(data)
+        serve_static(self, path, STATIC_ROOT)
 
     def _screen(self, agent_id: str) -> LiveScreen | None:
         """Resolve the screen for a request; answers 404 itself when unknown."""
