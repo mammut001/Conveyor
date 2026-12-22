@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
@@ -9,11 +9,13 @@ import type {
   HistoryMessage, ChatError, FailedSend, ChatPanelProps,
 } from '../chat/types';
 import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
-import { cardSignature, cardSignatureOf, mapHistoryMessages } from '../chat/history';
+import { mapHistoryMessages } from '../chat/history';
 import { DiscoverControls } from '../chat/DiscoverControls';
 import { ChatMessageRow } from '../chat/ChatMessageRow';
 import { ChatStatusRows } from '../chat/ChatStatusRows';
 import { ChatComposer } from '../chat/ChatComposer';
+import { useChatScroll } from '../chat/useChatScroll';
+import { useBackgroundSync } from '../chat/useBackgroundSync';
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
@@ -54,18 +56,10 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const streamRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const lastScrollTopRef = useRef(0);
-  const lastClientHeightRef = useRef(0);
-  const followStreamRef = useRef(true);
-  const adjustingLayoutRef = useRef(false);
-  const adjustingRafRef = useRef<number | null>(null);
-  const lastUserScrollAtRef = useRef(0);
   const sendingRef = useRef(false);
   const requestRef = useRef<AbortController | null>(null);
   const historyVersionRef = useRef(0);
   const failedSendRef = useRef<FailedSend | null>(null);
-  const [showLatest, setShowLatest] = useState(false);
-  const [unseen, setUnseen] = useState(false);
   const [examplesOpen, setExamplesOpen] = useState(false);
   const examplesWrapRef = useRef<HTMLDivElement>(null);
   const examplesLinkRef = useRef<HTMLButtonElement>(null);
@@ -271,15 +265,25 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     };
   }, [resumeWaiting, sessionId, token, loadHistory]);
 
+  const { showLatest, unseen, jumpToLatest, resetFollow, streamHandlers } = useChatScroll({
+    streamRef,
+    contentRef,
+    textareaRef,
+    active,
+    input,
+    messages,
+    streamingDelta,
+    statusText,
+    subagents,
+    error,
+  });
+
   // Open a conversation another surface asked for (a 会话 sidebar row in 对话):
   // the panel becomes that session and reads its messages.
   const openConversation = useCallback((sid: string) => {
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     setNotice('');
     setError(null);
     setInput('');
@@ -302,145 +306,20 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     openConversation(request.id);
   }, [openSessionRequest, agentSessionId, busy, openConversation]);
 
-  // Quietly pick up background messages (e.g. goal finish reports) when returning
-  // to 对话 or while idle, without ever wiping in-memory messages on empty mocks.
-  const wasActiveRef = useRef(active);
-  useEffect(() => {
-    const becameActive = active && !wasActiveRef.current;
-    wasActiveRef.current = active;
-    if (!active || !sessionId || busy) return;
-    let alive = true;
-    const syncNewMessages = async () => {
-      if (!alive || sendingRef.current) return;
-      const versionAtStart = historyVersionRef.current;
-      try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!alive || !res.ok || versionAtStart !== historyVersionRef.current || sendingRef.current) return;
-        const data = await res.json();
-        if (!alive || !Array.isArray(data.messages) || versionAtStart !== historyVersionRef.current) return;
-        const incoming = data.messages as HistoryMessage[];
-        setMessages(prev => {
-          if (incoming.length > prev.length) return mapHistoryMessages(incoming);
-          // Same rows, but a card moved on (approved in 待处理, a delegation finished): refresh it.
-          if (incoming.length === prev.length && cardSignature(incoming) !== cardSignatureOf(prev)) {
-            return mapHistoryMessages(incoming);
-          }
-          return prev;
-        });
-      } catch {
-        // background refresh never surfaces transient errors
-      }
-    };
-    if (becameActive) {
-      void syncNewMessages();
-    }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void syncNewMessages();
-      }
-    }, 15_000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [active, sessionId, busy, token]);
-
-  const scheduleClearAdjusting = useCallback(() => {
-    if (adjustingRafRef.current !== null) {
-      cancelAnimationFrame(adjustingRafRef.current);
-    }
-    adjustingRafRef.current = requestAnimationFrame(() => {
-      adjustingRafRef.current = null;
-      adjustingLayoutRef.current = false;
-    });
-  }, []);
-
-  useEffect(() => () => {
-    if (adjustingRafRef.current !== null) {
-      cancelAnimationFrame(adjustingRafRef.current);
-      adjustingRafRef.current = null;
-    }
-  }, []);
-
-  const scrollToLatest = useCallback(() => {
-    const node = streamRef.current;
-    if (node) {
-      adjustingLayoutRef.current = true;
-      node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
-      lastScrollTopRef.current = node.scrollTop;
-      lastClientHeightRef.current = node.clientHeight;
-      scheduleClearAdjusting();
-    }
-  }, [scheduleClearAdjusting]);
-
-  useLayoutEffect(() => {
-    if (active && followStreamRef.current) scrollToLatest();
-  }, [active, messages, streamingDelta, statusText, subagents, error, scrollToLatest]);
-
-  // New content while the reader is up in the history: offer a jump instead of moving them.
-  useEffect(() => {
-    if (!followStreamRef.current) setUnseen(true);
-  }, [messages, streamingDelta]);
-
-  // Markdown can finish loading after the message render; viewport changes can
-  // also reflow a long answer. Follow those size changes only for readers at end.
-  useEffect(() => {
-    if (!active || !streamRef.current || !contentRef.current) return;
-    const observer = new ResizeObserver(() => {
-      if (followStreamRef.current) scrollToLatest();
-    });
-    observer.observe(streamRef.current);
-    observer.observe(contentRef.current);
-    return () => observer.disconnect();
-  }, [active, scrollToLatest]);
-
-  // The box grows with its text (1 to about 8 lines), then scrolls.
-  const resizeComposer = useCallback(() => {
-    const node = textareaRef.current;
-    if (!node || node.offsetParent === null) return;
-    // Measuring briefly collapses the box, which lets the browser clamp the
-    // message list's scroll position; put the reader back where they were.
-    const stream = streamRef.current;
-    const previousTop = stream?.scrollTop ?? 0;
-    lastUserScrollAtRef.current = 0;
-    adjustingLayoutRef.current = true;
-    node.style.height = 'auto';
-    const max = parseFloat(getComputedStyle(node).maxHeight) || 200;
-    node.style.height = `${Math.min(node.scrollHeight, max)}px`;
-    node.style.overflowY = node.scrollHeight > max ? 'auto' : 'hidden';
-    if (stream) {
-      stream.scrollTo({ top: followStreamRef.current ? stream.scrollHeight : previousTop, behavior: 'instant' });
-      lastScrollTopRef.current = stream.scrollTop;
-      lastClientHeightRef.current = stream.clientHeight;
-    }
-    scheduleClearAdjusting();
-  }, [scheduleClearAdjusting]);
-  useLayoutEffect(() => { resizeComposer(); }, [input, active, resizeComposer]);
-  useEffect(() => {
-    window.addEventListener('resize', resizeComposer);
-    return () => window.removeEventListener('resize', resizeComposer);
-  }, [resizeComposer]);
-  useEffect(() => {
-    if (streamRef.current) lastClientHeightRef.current = streamRef.current.clientHeight;
-  }, []);
-
-  const jumpToLatest = () => {
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
-    setShowLatest(false);
-    setUnseen(false);
-    scrollToLatest();
-  };
+  useBackgroundSync({
+    active,
+    sessionId,
+    busy,
+    token,
+    sendingRef,
+    historyVersionRef,
+    setMessages,
+  });
 
   const handleNewChat = () => {
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     setNotice('');
     setSessionId('');
     setInput('');
@@ -535,11 +414,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!text || sendingRef.current) return;
     sendingRef.current = true;
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     const controller = new AbortController();
     requestRef.current = controller;
     let partialText = '';
@@ -889,49 +765,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   return (
     <div className="chat-panel-container" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="chat-stream-wrap" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <div className="event-stream" ref={streamRef} style={{ flex: 1, overflowY: 'auto' }}
-        onWheel={e => {
-          if (e.deltaY < 0) lastUserScrollAtRef.current = performance.now();
-        }}
-        onTouchMove={() => {
-          lastUserScrollAtRef.current = performance.now();
-        }}
-        onKeyDown={e => {
-          if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey)) {
-            lastUserScrollAtRef.current = performance.now();
-          }
-        }}
-        onPointerDown={e => {
-          if (e.target === e.currentTarget) lastUserScrollAtRef.current = performance.now();
-        }}
-        onScroll={e => {
-          const node = e.currentTarget;
-          const isSyntheticScroll = !e.nativeEvent.isTrusted;
-          const recentUserInput = performance.now() - lastUserScrollAtRef.current < 250;
-          const resized = node.clientHeight !== lastClientHeightRef.current;
-          const scrollDecreased = node.scrollTop < lastScrollTopRef.current;
-
-          // Ignore layout/resize-induced scroll clamping unless a real user scroll or explicit synthetic scroll occurred.
-          if (adjustingLayoutRef.current && !recentUserInput && !isSyntheticScroll) {
-            lastScrollTopRef.current = node.scrollTop;
-            lastClientHeightRef.current = node.clientHeight;
-            return;
-          }
-
-          lastClientHeightRef.current = node.clientHeight;
-          const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-          if (nearBottom) {
-            followStreamRef.current = true;
-          } else if (
-            scrollDecreased
-            && (recentUserInput || isSyntheticScroll || (!adjustingLayoutRef.current && !resized))
-          ) {
-            followStreamRef.current = false;
-          }
-          lastScrollTopRef.current = node.scrollTop;
-          setShowLatest(!followStreamRef.current);
-          if (followStreamRef.current) setUnseen(false);
-        }}>
+      <div className="event-stream" ref={streamRef} style={{ flex: 1, overflowY: 'auto' }} {...streamHandlers}>
         <div ref={contentRef} className="chat-stream-content">
         {setupChecklist}
         {showWelcome && (
