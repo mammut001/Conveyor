@@ -1,106 +1,22 @@
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FormattedText } from './FormattedText';
-import { ChangeCardView, DelegationCardView } from './ChatCards';
-import { VoiceRecorder } from './VoiceRecorder';
-import { CopyButton } from './CopyButton';
-import { buildGoalDraft } from './chatGoalDraft';
-import { prepareButtonLabel, type TaskSuggestion } from './taskDraftHandoff';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
-  ChatRequestError, STREAM_INTERRUPTED, describeApproval, describeChatError, formatChatTime, formatFullTime,
-  looksLikeRawError, splitFailureText, stripDeepHint,
+  ChatRequestError, STREAM_INTERRUPTED, describeChatError, looksLikeRawError,
 } from './chatFormat';
 import type {
   SubagentProgress, ChatMessage, ActionCardButton, ActionCard,
   HistoryMessage, ChatError, FailedSend, ChatPanelProps,
 } from '../chat/types';
-import {
-  VOICE_PLACEHOLDER, MAX_LENGTH, COUNTER_FROM, INTERRUPTED_NOTICE,
-  NAVIGATION_ONLY_ACTIONS, formatActionCardDeadline, sourceLabel, approvalLabel,
-} from '../chat/labels';
+import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
 import { cardSignature, cardSignatureOf, mapHistoryMessages } from '../chat/history';
+import { DiscoverControls } from '../chat/DiscoverControls';
+import { ChatMessageRow } from '../chat/ChatMessageRow';
+import { ChatStatusRows } from '../chat/ChatStatusRows';
+import { ChatComposer } from '../chat/ChatComposer';
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
-
-function SubagentCardGroup({ tasks, live }: { tasks: SubagentProgress[]; live?: boolean }) {
-  if (!tasks || tasks.length === 0) return null;
-
-  const okCount = tasks.filter(t => t.status === 'ok').length;
-  const timeoutCount = tasks.filter(t => t.status === 'timeout').length;
-  const errorCount = tasks.filter(t => t.status === 'error').length;
-  const runningCount = tasks.filter(t => t.status === 'running' || t.status === 'queued').length;
-
-  const summaryParts: string[] = [];
-  summaryParts.push(`${tasks.length} 个子任务`);
-  if (okCount > 0) summaryParts.push(`${okCount} 个已完成`);
-  if (timeoutCount > 0) summaryParts.push(`${timeoutCount} 个超时`);
-  if (errorCount > 0) summaryParts.push(`${errorCount} 个出错`);
-  if (runningCount > 0) summaryParts.push(`${runningCount} 个运行中`);
-  const summaryText = summaryParts.join(' · ');
-
-  const content = (
-    <div className="subagent-card-group">
-      {live && (
-        <div className="subagent-group-header">
-          <span className="subagent-spinner" aria-hidden="true">🧩</span>
-          <span>子任务进行中（{tasks.length - runningCount}/{tasks.length}）</span>
-        </div>
-      )}
-      {tasks.map(task => {
-        let chip = null;
-        if (task.status === 'queued') {
-          chip = <span className="subagent-chip chip-running">排队中</span>;
-        } else if (task.status === 'running') {
-          chip = <span className="subagent-chip chip-running"><span className="subagent-spinner" aria-hidden="true">⟳</span> 运行中</span>;
-        } else if (task.status === 'ok') {
-          chip = <span className="subagent-chip chip-ok">已完成</span>;
-        } else if (task.status === 'timeout') {
-          chip = <span className="subagent-chip chip-timeout">超时</span>;
-        } else {
-          chip = <span className="subagent-chip chip-error">出错</span>;
-        }
-
-        return (
-          <div key={`${task.call_id}-${task.index}`} className="subagent-row">
-            <div className="subagent-row-main">
-              {chip}
-              <span className="subagent-title" title={task.title}>{task.title}</span>
-            </div>
-            <div className="subagent-row-meta">
-              <span>{task.elapsed.toFixed(1)} 秒</span>
-              {task.tools && task.tools.length > 0 && (
-                <span className="subagent-tools" title={task.tools.join(', ')}>
-                  <code>{task.tools.join(', ')}</code>
-                </span>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-
-  if (live) {
-    return content;
-  }
-
-  return (
-    <details className="subagent-summary-details">
-      <summary className="subagent-summary-summary">
-        <span aria-hidden="true">🧩</span>
-        <span>{summaryText}</span>
-      </summary>
-      {content}
-    </details>
-  );
-}
-
-function MessageTime({ value }: { value: string }) {
-  const label = formatChatTime(value);
-  if (!label) return null;
-  return <time dateTime={value} title={formatFullTime(value)}>{label}</time>;
-}
 
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
@@ -192,13 +108,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [examplesOpen]);
-  // Replies wear a robot avatar, not a Latin letter: the owner reads Chinese only (QA N29).
-  const avatar = (
-    <div className="transcript-avatar chat-avatar" aria-hidden="true" style={agentColor ? { background: agentColor } : undefined}>
-      <span aria-hidden="true">🤖</span>
-    </div>
-  );
-
   useEffect(() => {
     // A reload or tab close cancels the request too; mark it as ours so the pending message is kept for next time.
     const leaving = () => { requestRef.current?.abort(); };
@@ -976,96 +885,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const placeholder = `给 ${displayName} 发消息…`;
   const showWelcome = messages.length === 0 && !historyLoading && !streamingDelta && !busy && error?.action !== 'history';
   const showDiscover = !discussionOnly && !historyLoading && messages.length < 3 && error?.action !== 'history';
-  const trimmedProject = recentProjectName.trim();
-  const exampleProject = trimmedProject || 'todo-app';
-  const suggestionChips = [
-    {
-      label: '帮我建个新项目',
-      fill: '帮我建个项目叫 ',
-    },
-    {
-      label: '让它连续改几个小时',
-      fill: trimmedProject ? `迭代 3 个小时，把 ${trimmedProject} 做好` : '迭代 3 个小时，把 ',
-    },
-    {
-      label: '看看进度',
-      fill: trimmedProject ? `${trimmedProject} 进度怎么样了` : '进度怎么样了',
-    },
-    ...(hasRunningGoal ? [{
-      label: '先停下来',
-      fill: '先停一下',
-    }] : []),
-  ];
-  const exampleSentences = [
-    '帮我建个项目叫 todo-app',
-    `迭代 3 个小时，把 ${exampleProject} 做好`,
-    `在 ${exampleProject} 上持续改进 2 小时：把首页做好`,
-    `${exampleProject} 进度怎么样了`,
-    '先停一下',
-    `把 ${exampleProject} 接着做`,
-  ];
-  const discoverControls = (
-    <>
-      <div className="chat-suggestion-chips" role="group" aria-label="快捷说法">
-        {suggestionChips.map(chip => (
-          <button
-            key={chip.label}
-            type="button"
-            className="chat-suggestion-chip"
-            onClick={() => fillComposer(chip.fill)}
-          >
-            {chip.label}
-          </button>
-        ))}
-      </div>
-      <div className="chat-examples-wrap" ref={examplesWrapRef}>
-        <button
-          ref={examplesLinkRef}
-          type="button"
-          className="chat-examples-link"
-          aria-expanded={examplesOpen}
-          aria-haspopup="dialog"
-          onClick={() => setExamplesOpen(open => !open)}
-        >
-          你可以这样说
-        </button>
-        {examplesOpen && (
-          <div className="chat-examples-popover" role="dialog" aria-label="你可以这样说">
-            <div className="chat-examples-popover-head">
-              <span>直接这样发消息就行</span>
-              <button
-                type="button"
-                className="chat-examples-close"
-                aria-label="关闭"
-                onClick={() => {
-                  setExamplesOpen(false);
-                  examplesLinkRef.current?.focus();
-                }}
-              >
-                ×
-              </button>
-            </div>
-            <ul className="chat-examples-list">
-              {exampleSentences.map(sentence => (
-                <li key={sentence}>
-                  <button
-                    type="button"
-                    className="chat-example-item"
-                    onClick={() => {
-                      fillComposer(sentence);
-                      setExamplesOpen(false);
-                    }}
-                  >
-                    {sentence}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-    </>
-  );
 
   return (
     <div className="chat-panel-container" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -1132,7 +951,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
                 <p>可以帮你查资料、跑命令、改代码，删除等危险操作会先问你。</p>
                 {showDiscover && (
                   <div className="chat-discover-area is-welcome">
-                    {discoverControls}
+                    <DiscoverControls
+                      recentProjectName={recentProjectName}
+                      hasRunningGoal={hasRunningGoal}
+                      examplesOpen={examplesOpen}
+                      setExamplesOpen={setExamplesOpen}
+                      examplesWrapRef={examplesWrapRef}
+                      examplesLinkRef={examplesLinkRef}
+                      fillComposer={fillComposer}
+                    />
                   </div>
                 )}
                 <details className="welcome-nightly-commands">
@@ -1151,363 +978,54 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           </div>
         )}
 
-        {messages.map((message, messageIndex) => {
-          const source = sourceLabel(message);
-          if (message.role === 'user') {
-            return (
-              <article key={message.id} className="transcript-message role-user chat-turn">
-                <div className="chat-bubble">
-                  <div className="transcript-content">
-                    <FormattedText content={message.text} />
-                  </div>
-                </div>
-                <footer className="transcript-footer chat-meta">
-                  {source && (
-                    <span className="chat-source-pill is-user">
-                      <span className="transcript-source">{source}</span>
-                    </span>
-                  )}
-                  <MessageTime value={message.created_at} />
-                  <span className="chat-sent-check" aria-hidden="true">✓</span>
-                </footer>
-              </article>
-            );
-          }
+        {messages.map((message, messageIndex) => (
+          <ChatMessageRow
+            key={message.id}
+            message={message}
+            token={token}
+            displayName={displayName}
+            agentColor={agentColor}
+            busy={busy}
+            approvalsInProgress={approvalsInProgress}
+            actionsInProgress={actionsInProgress}
+            onApprovalDecided={onApprovalDecided}
+            onPrepareTask={onPrepareTask}
+            onOpenModelSettings={onOpenModelSettings}
+            onOpenIntentSettings={onOpenIntentSettings}
+            onMakeGoal={onMakeGoal}
+            makeGoalDisabledReason={makeGoalDisabledReason}
+            onContinueChangeCard={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
+            handleApprovalDecision={handleApprovalDecision}
+            handleCardAction={handleCardAction}
+            findGoalRequest={() => {
+              let request = '';
+              for (let i = messageIndex - 1; i >= 0; i -= 1) {
+                const prev = messages[i];
+                if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
+                  request = prev.text;
+                  break;
+                }
+              }
+              return request;
+            }}
+          />
+        ))}
 
-          if (message.notice) {
-            const wantsIntentSettings = message.text.includes('设置 › 理解指令');
-            // With the button right there, the "go to 设置 › 理解指令" sentence is dropped.
-            const noticeText = wantsIntentSettings && onOpenIntentSettings
-              ? message.text.replace(/\s*可以到\s*设置\s*›\s*理解指令\s*看看。?\s*$/, '')
-              : message.text;
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn chat-system-notice">
-                <div className="transcript-content" role="status">
-                  <p className="formatted-paragraph">{noticeText}</p>
-                  {wantsIntentSettings && onOpenIntentSettings && (
-                    <button type="button" className="chat-open-settings-button" onClick={onOpenIntentSettings}>
-                      打开理解指令设置
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          }
-
-          if (message.changeCard || message.delegationCard) {
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  {message.changeCard && (
-                    <ChangeCardView
-                      card={message.changeCard}
-                      token={token}
-                      onDecided={onApprovalDecided}
-                      onContinue={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
-                    />
-                  )}
-                  {message.delegationCard && <DelegationCardView card={message.delegationCard} token={token} />}
-                </div>
-              </article>
-            );
-          }
-
-          if (message.pendingApproval) {
-            const appr = message.pendingApproval;
-            const inProgress = Boolean(approvalsInProgress[appr.id]);
-            const described = describeApproval(appr.tool_name, `${appr.summary} ${appr.text}`);
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <section className="approval-card chat-approval-card" aria-label="需要你确认">
-                    <p className="chat-approval-kicker">需要你确认</p>
-                    <h3>要执行这个操作吗？</h3>
-                    <p className="chat-approval-summary">
-                      操作：{described.action}{described.risk ? ` · 风险：${described.risk}` : ''}
-                    </p>
-                    {(appr.summary || appr.text || described.raw) && (
-                      <details className="chat-approval-detail">
-                        <summary>详情</summary>
-                        {described.raw && <code>{described.raw}</code>}
-                        <p>{appr.summary || appr.text}</p>
-                      </details>
-                    )}
-                    {appr.arg && (
-                      <p className="chat-approval-target">
-                        对象：<code>{appr.arg}</code>
-                      </p>
-                    )}
-                    <div className="action-row">
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={inProgress}
-                        onClick={() => void handleApprovalDecision(appr.id, false)}
-                      >
-                        拒绝
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={inProgress}
-                        onClick={() => void handleApprovalDecision(appr.id, true)}
-                      >
-                        {inProgress ? '正在执行…' : '批准'}
-                      </button>
-                    </div>
-                  </section>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.resolvedApproval) {
-            const r = message.resolvedApproval;
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content">
-                    <p className="formatted-paragraph chat-approval-record">
-                      <strong>{approvalLabel(r.status)}</strong>
-                      {r.tool_name ? <> · {describeApproval(r.tool_name).action}</> : ' · 操作确认'}
-                      {r.arg ? <> · <code>{r.arg}</code></> : null}
-                    </p>
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.failure) {
-            // The stored text is `<Chinese explanation>` + newline + `原始信息：<raw>`. Show only the
-            // explanation here; the raw provider text stays behind a collapsed 技术细节.
-            const { explanation, raw } = splitFailureText(message.failure.text);
-            const techRaw = raw || message.failure.detail || '';
-            const wantsModelSettings = explanation.includes('模型设置');
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content chat-failed-reply" role="alert">
-                    <p className="formatted-paragraph">{explanation}</p>
-                    {techRaw && (
-                      <details>
-                        <summary>技术细节</summary>
-                        <code>{techRaw}</code>
-                      </details>
-                    )}
-                    {wantsModelSettings && onOpenModelSettings && (
-                      <button type="button" className="chat-open-settings-button" onClick={onOpenModelSettings}>
-                        打开模型设置
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.failedReply) {
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content chat-failed-reply">
-                    <p className="formatted-paragraph">这条消息没有得到回复</p>
-                    <details>
-                      <summary>详情</summary>
-                      <code>{message.failedReply}</code>
-                    </details>
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          const shownText = stripDeepHint(message.text);
-          const actionCardDeadline = message.actionCard
-            ? formatActionCardDeadline(message.actionCard.deadline_at)
-            : '';
-          return (
-            <article key={message.id} className="transcript-message role-assistant chat-turn">
-              {avatar}
-              <div className="transcript-body">
-                <div className="chat-bubble-head">
-                  <span className="chat-bubble-avatar" aria-hidden="true" style={agentColor ? { background: agentColor } : undefined}>
-                    <span aria-hidden="true">🤖</span>
-                  </span>
-                  <span className="chat-bubble-author" aria-hidden="true">{displayName}</span>
-                  {source && (
-                    <span className="chat-source-pill">
-                      <span className="transcript-source">{source}</span>
-                      <i className="chat-source-arrow" aria-hidden="true">›</i>
-                    </span>
-                  )}
-                </div>
-                {message.subagents && message.subagents.length > 0 && (
-                  <SubagentCardGroup tasks={message.subagents} />
-                )}
-                <div className="transcript-content">
-                  <FormattedText content={shownText} />
-                </div>
-                {message.taskSuggestion && onPrepareTask && (
-                  <div className="action-row" style={{ marginTop: 10 }}>
-                    <button type="button" className="primary" disabled={busy}
-                      onClick={() => onPrepareTask(message.taskSuggestion!)}>
-                      {prepareButtonLabel(message.taskSuggestion)}
-                    </button>
-                  </div>
-                )}
-                {message.actionCard && (
-                  <section className="chat-action-card" aria-label={message.actionCard.title || '可执行操作'}>
-                    {message.actionCard.title && (
-                      <div className="chat-action-card-title">{message.actionCard.title}</div>
-                    )}
-                    {message.actionCard.text && message.actionCard.text !== shownText && (
-                      <p className="chat-action-card-text">{message.actionCard.text}</p>
-                    )}
-                    {actionCardDeadline && (
-                      <p className="chat-action-card-deadline">{actionCardDeadline}</p>
-                    )}
-                    {message.actionCard.buttons.length > 0 && (
-                      <div className="action-row">
-                        {message.actionCard.buttons.map(btn => {
-                          const isNav = NAVIGATION_ONLY_ACTIONS.has(btn.action);
-                          const disabled = !isNav && Boolean(
-                            message.actionCard!.used || actionsInProgress[message.actionCard!.id],
-                          );
-                          return (
-                            <button
-                              key={btn.id}
-                              type="button"
-                              className={btn.style === 'primary' ? 'primary' : 'secondary'}
-                              disabled={disabled}
-                              onClick={() => void handleCardAction(message.actionCard!, btn)}
-                            >
-                              {btn.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {message.actionCard.used && message.actionCard.outcome && (
-                      <div className="chat-action-card-outcome" role="status">
-                        {message.actionCard.outcome}
-                      </div>
-                    )}
-                  </section>
-                )}
-                <footer className="transcript-footer chat-meta">
-                  {message.interrupted && <span>回答中断 · 已保留收到的内容</span>}
-                  <MessageTime value={message.created_at} />
-                  <CopyButton text={shownText} className="chat-copy-button" title="复制这条回复" />
-                  {onMakeGoal && (
-                    <button
-                      type="button"
-                      className="chat-goal-button"
-                      disabled={Boolean(makeGoalDisabledReason)}
-                      title={makeGoalDisabledReason || '把这段讨论填进「目标」，你检查修改后再点「开始」'}
-                      onClick={() => {
-                        if (makeGoalDisabledReason) return;
-                        // 老板在这条回复之前最后一次说的话。
-                        let request = '';
-                        for (let i = messageIndex - 1; i >= 0; i -= 1) {
-                          const prev = messages[i];
-                          if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
-                            request = prev.text;
-                            break;
-                          }
-                        }
-                        onMakeGoal(buildGoalDraft(request, shownText));
-                      }}
-                    >
-                      设为目标
-                    </button>
-                  )}
-                </footer>
-              </div>
-            </article>
-          );
-        })}
-
-        {subagents.length > 0 && (
-          <article className="transcript-message role-assistant live-streaming chat-turn">
-            {avatar}
-            <div className="transcript-body">
-              <SubagentCardGroup tasks={subagents} live />
-            </div>
-          </article>
-        )}
-
-        {streamingDelta && (
-          <article className="transcript-message role-assistant live-streaming chat-turn">
-            {avatar}
-            <div className="transcript-body">
-              <div className="transcript-content">
-                <FormattedText content={streamingDelta} />
-                <span className="typing-cursor" aria-hidden="true">▌</span>
-              </div>
-              <footer className="transcript-footer chat-meta">
-                <span className="chat-live-label">{statusText || '正在回复…'}</span>
-              </footer>
-            </div>
-          </article>
-        )}
-
-        {busy && !streamingDelta && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span className="chat-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-            <span>{statusText || '正在思考…'}</span>
-          </div>
-        )}
-
-        {resumeWaiting && !busy && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span>还在回复，好了会自动显示…</span>
-          </div>
-        )}
-
-        {historyLoading && !messages.length && !busy && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span>正在读取记录…</span>
-          </div>
-        )}
-
-        {notice && (
-          <div className="chat-inline-error chat-inline-notice" role="status">
-            <div className="chat-inline-error-body"><p>{notice}</p></div>
-            <div className="chat-inline-error-actions">
-              <button type="button" onClick={() => setNotice('')}>关闭</button>
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="chat-inline-error" role="alert">
-            <svg className="chat-inline-error-icon" aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-              <circle cx="10" cy="10" r="7.5" /><path d="M10 6v4.5M10 13.6v.2" />
-            </svg>
-            <div className="chat-inline-error-body">
-              <p>{error.message}</p>
-              {error.detail && (
-                <details>
-                  <summary>详情</summary>
-                  <code>{error.detail}</code>
-                </details>
-              )}
-            </div>
-            <div className="chat-inline-error-actions">
-              {error.action && <button type="button" className="chat-retry-button" onClick={retryError} disabled={busy}>重试</button>}
-              <button type="button" onClick={() => setError(null)}>关闭</button>
-            </div>
-          </div>
-        )}
+        <ChatStatusRows
+          subagents={subagents}
+          streamingDelta={streamingDelta}
+          busy={busy}
+          statusText={statusText}
+          resumeWaiting={resumeWaiting}
+          historyLoading={historyLoading}
+          hasMessages={messages.length > 0}
+          notice={notice}
+          setNotice={setNotice}
+          error={error}
+          setError={setError}
+          retryError={retryError}
+          agentColor={agentColor}
+        />
         </div>
       </div>
 
@@ -1520,66 +1038,33 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
       {showDiscover && !showWelcome && (
         <div className="chat-discover-area is-composer">
-          {discoverControls}
+          <DiscoverControls
+            recentProjectName={recentProjectName}
+            hasRunningGoal={hasRunningGoal}
+            examplesOpen={examplesOpen}
+            setExamplesOpen={setExamplesOpen}
+            examplesWrapRef={examplesWrapRef}
+            examplesLinkRef={examplesLinkRef}
+            fillComposer={fillComposer}
+          />
         </div>
       )}
 
-      <form className="composer chat-composer" onSubmit={handleSend}>
-        <div className="chat-composer-box">
-          {mentionAgents && /^@\S*$/.test(input) && (
-            <div className="chat-mention-list" role="listbox" aria-label="选择助手">
-              {mentionAgents.filter(agent => {
-                const query = input.slice(1).toLowerCase();
-                return !query || agent.name.toLowerCase().includes(query);
-              }).slice(0, 6).map(agent => (
-                <button key={agent.id} type="button" role="option" onClick={() => { onAddressAgent?.(agent.id, ''); setInput(''); }}>
-                  @{agent.name}
-                </button>
-              ))}
-            </div>
-          )}
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            placeholder={placeholder}
-            rows={1}
-            aria-label={`给 ${displayName} 发消息`}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-              if (touchKeyboard) return;
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          {input.length >= COUNTER_FROM && (
-            <div className={`chat-composer-count ${input.length >= MAX_LENGTH ? 'is-limit' : ''}`} role="status">
-              {input.length.toLocaleString('en-US')} / {MAX_LENGTH.toLocaleString('en-US')}
-              {input.length > MAX_LENGTH && ` · 超出 ${(input.length - MAX_LENGTH).toLocaleString('en-US')} 字，请删减后再发送`}
-            </div>
-          )}
-          <div className="chat-composer-bar">
-            {!agentSessionId && (
-              <button type="button" className="chat-new-button" title="开始一段新的对话" onClick={handleNewChat} disabled={busy}>
-                <span aria-hidden="true">＋</span>新会话
-              </button>
-            )}
-            <span className="chat-composer-hint">
-              {!touchKeyboard && <>Enter 发送<span className="chat-hint-newline"> · Shift + Enter 换行</span></>}
-            </span>
-            <VoiceRecorder disabled={busy} onAudio={audio => { void handleSend(undefined, audio); }} onError={message => setError({ message })} />
-            <button className="chat-send-button" type="submit" disabled={!input.trim() || busy || input.length > MAX_LENGTH}
-              // Tapping 发送 must not pull focus off the message box: on a phone that closes the
-              // keyboard, the layout shifts and the tap misses the button.
-              onPointerDown={e => e.preventDefault()}
-              onMouseDown={e => e.preventDefault()}>
-              发送
-            </button>
-          </div>
-        </div>
-      </form>
+      <ChatComposer
+        mentionAgents={mentionAgents}
+        onAddressAgent={onAddressAgent}
+        textareaRef={textareaRef}
+        input={input}
+        setInput={setInput}
+        placeholder={placeholder}
+        displayName={displayName}
+        touchKeyboard={touchKeyboard}
+        agentSessionId={agentSessionId}
+        handleNewChat={handleNewChat}
+        handleSend={handleSend}
+        busy={busy}
+        setError={setError}
+      />
     </div>
   );
 }
