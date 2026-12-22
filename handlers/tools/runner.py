@@ -433,6 +433,11 @@ async def execute_confirmed(
                                      action.tool_name, operator_id=action.operator_id):
         pop_pending(token)
         _audit_rejected(settings, action, msg, reason="agent_allowlist_denied")
+        try:
+            from conveyor.channels import approval_relay
+            approval_relay.mark_local(settings, token, "cancelled")
+        except Exception:
+            pass
         await port.reply(msg, "agent tool denied")
         return True
     if action.tool_name.startswith("browser."):

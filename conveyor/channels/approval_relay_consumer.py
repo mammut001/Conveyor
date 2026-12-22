@@ -87,49 +87,57 @@ class RelayConsumer:
         if not claimed:
             return 0
 
+        # One bad row must not strand the rest. Do not retry it: the action
+        # may already have run.
         for row in claimed:
-            token = row["token"]
-            action = local_map.get(token) or get_pending(token)
-            if action is None:
-                relay.mark_local(self.settings, token, "expired")
-                continue
-
-            approve = (row["status"] == "approved")
-            decided_via = row.get("decided_via") or "unknown"
-            via_label = {
-                "web": "Web",
-                "telegram": "Telegram",
-                "feishu": "飞书",
-            }.get(decided_via, decided_via)
-            prefix = f"✅ 已在 {via_label} 批准" if approve else f"❌ 已在 {via_label} 拒绝"
-
-            if self.channel == "web":
-                from conveyor.web.web_chat import decide_tool_approval
-                res = await decide_tool_approval(action, approve, self.settings)
-                # execute_confirmed / cancel_pending already marked the row
-                # done/failed/cancelled; only handle the raced-expiry case.
-                if res.get("status") == "expired":
+            try:
+                token = row["token"]
+                action = local_map.get(token) or get_pending(token)
+                if action is None:
                     relay.mark_local(self.settings, token, "expired")
-            else:
-                from handlers.tools.runner import cancel_pending, execute_confirmed
-                msg = InboundMessage(
-                    channel=action.channel,
-                    operator_id=action.operator_id,
-                    chat_id=action.chat_id,
-                    message_id=None,
-                    text="确认" if approve else "取消",
-                    chat_type="p2p",
+                    continue
+
+                approve = (row["status"] == "approved")
+                decided_via = row.get("decided_via") or "unknown"
+                via_label = {
+                    "web": "Web",
+                    "telegram": "Telegram",
+                    "feishu": "飞书",
+                }.get(decided_via, decided_via)
+                prefix = f"✅ 已在 {via_label} 批准" if approve else f"❌ 已在 {via_label} 拒绝"
+
+                if self.channel == "web":
+                    from conveyor.web.web_chat import decide_tool_approval
+                    res = await decide_tool_approval(action, approve, self.settings)
+                    # execute_confirmed / cancel_pending already marked the row
+                    # done/failed/cancelled; only handle the raced-expiry case.
+                    if res.get("status") == "expired":
+                        relay.mark_local(self.settings, token, "expired")
+                else:
+                    from handlers.tools.runner import cancel_pending, execute_confirmed
+                    msg = InboundMessage(
+                        channel=action.channel,
+                        operator_id=action.operator_id,
+                        chat_id=action.chat_id,
+                        message_id=None,
+                        text="确认" if approve else "取消",
+                        chat_type="p2p",
+                    )
+                    if self.port_factory:
+                        raw_port = self.port_factory(action.chat_id)
+                    else:
+                        from conveyor.web.web_chat import CollectingPort
+                        raw_port = CollectingPort()
+                    prefixed_port = PrefixedOutboundPort(raw_port, prefix)
+                    if approve:
+                        await execute_confirmed(msg, prefixed_port, self.settings, token)
+                    else:
+                        await cancel_pending(msg, prefixed_port, self.settings, token)
+            except Exception:
+                logger.exception(
+                    "relay row %s failed after claim; not retrying",
+                    row.get("token") if isinstance(row, dict) else "?",
                 )
-                if self.port_factory:
-                    raw_port = self.port_factory(action.chat_id)
-                else:
-                    from conveyor.web.web_chat import CollectingPort
-                    raw_port = CollectingPort()
-                prefixed_port = PrefixedOutboundPort(raw_port, prefix)
-                if approve:
-                    await execute_confirmed(msg, prefixed_port, self.settings, token)
-                else:
-                    await cancel_pending(msg, prefixed_port, self.settings, token)
 
         return len(claimed)
 

@@ -280,20 +280,49 @@ async def exec_computer_action(settings: Settings, arg: str) -> str:
         return _format_loop_result(settings, created)
     task_id = created["task_id"]
     step = create_computer_step(settings, task_id, action)
+    if not step.get("ok"):
+        # The task row already exists. A refused step must not stay the active task.
+        reason = str(step.get("error") or "step_create_failed")
+        set_task_status(
+            settings,
+            task_id,
+            "stopped" if reason == "human_takeover_active" else "error",
+            blocked_reason=reason,
+        )
+        if reason == "human_takeover_active":
+            return "⚠️ 人工接管期间，有人正在控制桌面。"
+        return f"动作执行失败: {reason}"
     step_id = step["step_id"]
     try:
         result = await backend.execute_step(settings, task_id, step_id, normalize_action(action))
-        append_trajectory(settings, task_id, {
+        result_dict = result if isinstance(result, dict) else {}
+        result_ok = bool(result_dict.get("result_ok", True))
+        error_text = str(result_dict.get("error") or "")
+        entry = {
             "action_type": action.get("action"),
             "action_redacted": redact_computer_action(action),
-            "result_ok": True,
-            "screenshot_id": (result or {}).get("screenshot_id"),
-        })
+            "result_ok": result_ok,
+            "screenshot_id": result_dict.get("screenshot_id"),
+        }
+        if not result_ok:
+            entry["error"] = error_text or "step_failed"
+        append_trajectory(settings, task_id, entry)
+        if not result_ok:
+            set_task_status(
+                settings, task_id, "error",
+                blocked_reason=error_text or "step_failed",
+            )
+            return _safe_truncate(
+                f"❌ 动作执行失败: {action.get('action')}\n错误: {error_text or 'step_failed'}"
+            )
         set_task_status(settings, task_id, "done", summary="single action executed")
         res_str = json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else str(result)
         return _safe_truncate(f"✅ 动作已执行: {action.get('action')}\n结果: {res_str}")
     except Exception as exc:
-        set_task_status(settings, task_id, "error", blocked_reason=str(exc))
+        reason = str(exc)
+        set_task_status(settings, task_id, "error", blocked_reason=reason)
+        if reason == "human_takeover_active":
+            return "⚠️ 人工接管期间，有人正在控制桌面。"
         return f"动作执行失败: {type(exc).__name__}"
 
 

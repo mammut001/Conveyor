@@ -213,6 +213,7 @@ async def exec_desktop_observe_request(
                 port=port,
                 msg=msg,
                 only_chat_id=msg.chat_id,
+                only_upload_id=upl_id,
                 limit=1,
             )
             if delivered:

@@ -178,6 +178,12 @@ async def exec_desktop_upload_status(
         store = load_upload_requests(settings)
         for upload_id, record in store.items():
             if record.get("status") == "completed" and not record.get("delivered") and not record.get("delivery_error"):
+                # Another channel's upload is listed below, not sent through this port.
+                if (
+                    record.get("created_by_channel") != getattr(msg, "channel", None)
+                    or record.get("created_by_chat_id") != getattr(msg, "chat_id", None)
+                ):
+                    continue
                 result = record.get("result")
                 if not isinstance(result, dict) or not result.get("thumbnail_path"):
                     continue
@@ -453,6 +459,7 @@ async def deliver_completed_uploads(
     port: Any,
     msg: Any,
     only_chat_id: str | None = None,
+    only_upload_id: str | None = None,
     limit: int = 3,
 ) -> list[dict]:
     """Deliver undelivered completed thumbnail uploads to their original chat.
@@ -485,6 +492,8 @@ async def deliver_completed_uploads(
         if record.get("delivered") or record.get("delivery_failed"):
             continue
         if only_chat_id and record.get("created_by_chat_id") != only_chat_id:
+            continue
+        if only_upload_id and upload_id != only_upload_id:
             continue
         result = record.get("result")
         if not isinstance(result, dict) or not result.get("thumbnail_path"):
