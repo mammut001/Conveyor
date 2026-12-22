@@ -12,6 +12,8 @@ import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '.
 import GoalChip from '../supervisor/goals/GoalChip'
 import GoalForm from '../supervisor/goals/GoalForm'
 import GoalHistory from '../supervisor/goals/GoalHistory'
+import GoalReplyForm from '../supervisor/goals/GoalReplyForm'
+import GoalResult from '../supervisor/goals/GoalResult'
 import GoalRoundProgress from '../supervisor/goals/GoalRoundProgress'
 import { GoalIterationRow } from '../supervisor/goals/GoalTimeline'
 import {
@@ -27,8 +29,7 @@ import type { Goal, GoalDetail } from '../supervisor/goals/types'
 import { useGoalCountdown } from '../supervisor/goals/useGoalCountdown'
 import { useGoalExtend } from '../supervisor/goals/useGoalExtend'
 import { DEFAULT_MAX_ROUNDS, useGoalFormFields, useGoalStart } from '../supervisor/goals/useGoalForm'
-import SupervisorMerge from './SupervisorMerge'
-import { SupervisorDiffView, useSupervisorDiff } from './SupervisorDiff'
+import { useSupervisorDiff } from './SupervisorDiff'
 
 // The project page mounts the probe, and the e2e specs read these payload types, from this path.
 export { SupervisorGoalsProbe } from '../supervisor/goals/SupervisorGoalsProbe'
@@ -395,10 +396,6 @@ export default function SupervisorGoals({
     && !shownGoal?.deadline_at
     && !readOnly
   const extend = useGoalExtend({ apiCall, shownGoal, contextKey, readOnly, setDetail, pinGoal, setFormRequested, refresh })
-  const {
-    extendOpen, setExtendOpen, extendRounds, setExtendRounds, extendMessage, setExtendMessage,
-    extending, extendError, setExtendError, handleExtend,
-  } = extend
 
   return (
     <div className="sup-goals-scroll">
@@ -517,128 +514,25 @@ export default function SupervisorGoals({
 
             {resultCopy ? (
               // 跑完了：结果卡说清楚这一步是怎么结束的、改动在哪，并给出去看改动 / 开始新目标的出口。
-              <div className="sup-goal-result">
-                <strong>{resultCopy.headline}</strong>
-                <p>{resultCopy.main}</p>
-                {resultCopy.extra && <p className="sup-goal-result-note">{resultCopy.extra}</p>}
-                {lastTaskId && (
-                  <p className="sup-goal-result-where">
-                    改动在工作目录 <code>{worktree.branch}</code> 里{worktree.is_main ? '。' : '（还没有合并到主分支）。'}
-                    {missing && ' 这个工作目录的文件夹丢了，先在 项目 里点「恢复工作目录」再合并。'}
-                  </p>
-                )}
-                {integrityWarnings.length > 0 && (
-                  <div className="sup-goal-integrity-note" role="note">
-                    <strong>请复核：这个目标改动了验证相关文件</strong>
-                    <p>检查结果可能不可靠。合并前先点「查看改动」看一下这些文件改了什么。</p>
-                    <ul>
-                      {integrityWarnings.map((line, index) => (
-                        <li key={`${index}-${line}`}>{line}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                <div className="sup-goal-result-actions">
-                  {lastTaskId && (
-                    <button
-                      type="button"
-                      className="shell-button"
-                      aria-expanded={changesOpen}
-                      onClick={() => setChangesOpen(prev => !prev)}
-                    >
-                      查看改动
-                    </button>
-                  )}
-                  {canOfferExtend && (
-                    <button
-                      type="button"
-                      className="shell-button sup-goal-extend-button"
-                      aria-expanded={extendOpen}
-                      onClick={() => {
-                        setExtendOpen(prev => !prev)
-                        setExtendError('')
-                      }}
-                    >
-                      再试几轮
-                    </button>
-                  )}
-                  {!readOnly && (
-                    <button type="button" className="shell-button primary sup-goal-new-button" onClick={handleStartNew}>
-                      开始新目标
-                    </button>
-                  )}
-                </div>
-                {extendOpen && canOfferExtend && (
-                  <form
-                    className="sup-goal-extend"
-                    aria-label="再试几轮"
-                    onSubmit={event => {
-                      void handleExtend(event)
-                    }}
-                  >
-                    <div className="sup-goal-form-row">
-                      <div className="sup-form-field sup-goal-rounds-field">
-                        <label htmlFor="sup-goal-extend-rounds">再试几轮</label>
-                        <input
-                          id="sup-goal-extend-rounds"
-                          aria-label="再试几轮"
-                          type="number"
-                          min={1}
-                          max={10}
-                          step={1}
-                          value={extendRounds}
-                          disabled={extending || readOnly}
-                          onChange={e => setExtendRounds(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div className="sup-form-field">
-                      <label htmlFor="sup-goal-extend-message">补充说明</label>
-                      <textarea
-                        id="sup-goal-extend-message"
-                        aria-label="补充说明"
-                        placeholder="补充说明（可选），例如：换个思路或重点检查哪里"
-                        rows={3}
-                        maxLength={2000}
-                        value={extendMessage}
-                        disabled={extending || readOnly}
-                        onChange={e => setExtendMessage(e.target.value)}
-                      />
-                    </div>
-                    {extendError && (
-                      <div className="sup-banner sup-banner--error" role="alert">
-                        <strong>没有继续成功</strong>
-                        <span>{extendError}</span>
-                      </div>
-                    )}
-                    <div className="sup-goal-extend-actions">
-                      <button
-                        type="submit"
-                        className="shell-button primary"
-                        disabled={extending || readOnly}
-                      >
-                        {extending ? '正在继续…' : '继续'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-                {changesOpen && (
-                  <div ref={changesPanelRef} className="sup-goal-changes-panel">
-                    <SupervisorDiffView diffState={goalDiff} />
-                  </div>
-                )}
-                {canOfferMerge && (
-                  <button
-                    type="button"
-                    className="shell-button sup-goal-merge-button"
-                    aria-expanded={mergeOpen}
-                    onClick={() => setMergeOpen(prev => !prev)}
-                  >
-                    合并到主分支…
-                  </button>
-                )}
-                {mergeOpen && canOfferMerge && <SupervisorMerge apiCall={apiCall} worktree={worktree} />}
-              </div>
+              <GoalResult
+                resultCopy={resultCopy}
+                lastTaskId={lastTaskId}
+                worktree={worktree}
+                missing={missing}
+                integrityWarnings={integrityWarnings}
+                changesOpen={changesOpen}
+                setChangesOpen={setChangesOpen}
+                canOfferExtend={canOfferExtend}
+                extend={extend}
+                readOnly={readOnly}
+                onStartNew={handleStartNew}
+                changesPanelRef={changesPanelRef}
+                goalDiff={goalDiff}
+                canOfferMerge={canOfferMerge}
+                mergeOpen={mergeOpen}
+                setMergeOpen={setMergeOpen}
+                apiCall={apiCall}
+              />
             ) : (
               shownDetail?.summary.trim() && <p className="sup-goal-summary">{shownDetail.summary.trim()}</p>
             )}
@@ -687,46 +581,13 @@ export default function SupervisorGoals({
             )}
 
             {shownDetail?.state === 'waiting_user' && (
-              <form
-                className="sup-goal-reply"
-                onSubmit={event => {
-                  event.preventDefault()
-                  void handleReply(false)
-                }}
-              >
-                <label htmlFor="sup-goal-reply-input" className="sr-only">补充说明或回答</label>
-                <textarea
-                  id="sup-goal-reply-input"
-                  aria-label="补充说明或回答"
-                  placeholder="补充说明或回答"
-                  rows={3}
-                  value={replyMessage}
-                  disabled={replying}
-                  onChange={e => setReplyMessage(e.target.value)}
-                />
-                {replyError && (
-                  <div className="sup-banner sup-banner--error" role="alert">
-                    <span>{replyError}</span>
-                  </div>
-                )}
-                <div className="sup-goal-reply-actions">
-                  <button
-                    type="submit"
-                    className="shell-button primary"
-                    disabled={replying || !replyMessage.trim()}
-                  >
-                    {replying ? '正在提交…' : '继续'}
-                  </button>
-                  <button
-                    type="button"
-                    className="shell-button"
-                    disabled={replying}
-                    onClick={() => void handleReply(true)}
-                  >
-                    已经达成了
-                  </button>
-                </div>
-              </form>
+              <GoalReplyForm
+                replyMessage={replyMessage}
+                setReplyMessage={setReplyMessage}
+                replyError={replyError}
+                replying={replying}
+                onReply={handleReply}
+              />
             )}
 
             <div className="sup-goal-timeline-head">
