@@ -13,7 +13,6 @@ from conveyor.desktop.desktop_observe_requests import (
 from handlers.tools.executors import (
     _format_latest_screenshot_block,
     _safe_truncate,
-    _truncate_display_path,
 )
 
 _OBSERVE_ERROR_HINTS_ZH: dict[str, tuple[str, list[str]]] = {
@@ -203,35 +202,6 @@ def format_observe_request_created(record: dict, settings: Settings) -> str:
             "",
             "Mac agent 会在本地截一张图，只回传元数据，不上传图片。",
         ]
-    return _safe_truncate("\n".join(lines))
-
-
-def format_observe_completed(record: dict) -> str:
-    result = record.get("result") if isinstance(record.get("result"), dict) else {}
-    lines = [
-        "✅ Desktop observe completed",
-        "",
-        f"Request: {record.get('request_id', '?')}",
-        f"Screenshot: {result.get('screenshot_id', '?')}",
-    ]
-    if result.get("created_at"):
-        lines.append(f"Created: {result['created_at']}")
-    width = result.get("width")
-    height = result.get("height")
-    if width is not None and height is not None:
-        lines.append(f"Size: {width}x{height}")
-    if result.get("bytes") is not None:
-        lines.append(f"Bytes: {result['bytes']}")
-    sha = result.get("sha256")
-    if isinstance(sha, str) and sha:
-        lines.append(f"SHA256: {sha[:12]}...")
-    if result.get("path"):
-        lines.append(f"Path: {_truncate_display_path(str(result['path']))}")
-    lines.extend([
-        "",
-        "No image was uploaded.",
-        "Computer Use control is not implemented.",
-    ])
     return _safe_truncate("\n".join(lines))
 
 

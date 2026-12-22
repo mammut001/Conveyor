@@ -11,7 +11,7 @@ import os
 import socket
 
 from conveyor.core.config import Settings
-from handlers.ops import _load_snapshot, _ps_snapshot, _htop_snapshot, _run, _safe_truncate
+from handlers.ops import _load_snapshot, _htop_snapshot, _run, _safe_truncate
 from handlers.tools.registry import DangerLevel, ToolSpec, register_tool
 
 logger = logging.getLogger(__name__)

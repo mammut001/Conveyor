@@ -13,7 +13,6 @@ import math
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -24,7 +23,7 @@ from typing import Any
 
 from conveyor.core.config import Settings
 from personal_tools.base import ToolResult
-from conveyor.core.redaction import redact_text, truncate
+from conveyor.core.redaction import truncate
 
 logger = logging.getLogger("conveyor.sentry")
 

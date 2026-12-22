@@ -15,7 +15,7 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
-from typing import Any, Callable, Coroutine, Protocol
+from typing import Any, Callable, Protocol
 import urllib.parse
 import urllib.request
 import uuid
