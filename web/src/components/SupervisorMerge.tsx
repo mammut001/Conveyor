@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { isMissingWorktree, type SupervisorWorktree } from './SupervisorWorkspace'
+import { isMissingWorktree } from '../supervisor/format'
+import type { SupervisorWorktree } from '../supervisor/types'
 import { ChangedFileList, type FileStat } from './TaskParts'
 
 // ---------------------------------------------------------------------------

@@ -8,9 +8,11 @@ import type {
   SupervisorTaskDetail,
   SupervisorWorktree,
   SupervisorWorkersData,
-} from './SupervisorWorkspace'
+} from '../supervisor/types'
 import SupervisorChecks, { type SupervisorChecksSummary } from './SupervisorChecks'
-import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard, SupervisorRoleBar, supExecutorLabel, supStageLabel, supStateLabel } from './SupervisorWorkspace'
+import { supExecutorLabel, supStageLabel, supStateLabel } from '../supervisor/labels'
+import { SupervisorRoleBar } from '../supervisor/RoleBar'
+import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '../supervisor/WorktreeCards'
 import SupervisorMerge from './SupervisorMerge'
 import { SupervisorDiffView, useSupervisorDiff } from './SupervisorDiff'
 import { readGoalDraft, writeGoalDraft } from './supDrafts'
