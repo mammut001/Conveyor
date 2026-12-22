@@ -603,7 +603,7 @@ async def _spawn_cli(
                     os.close(gate_r)
                 gate_r = None
             _LIVE.pop(execution_id, None)
-            _update_execution(
+            _update_execution_with_retry(
                 settings,
                 execution_id,
                 status="timeout",
@@ -642,7 +642,7 @@ async def _spawn_cli(
                     os.close(gate_r)
                 gate_r = None
             _LIVE.pop(execution_id, None)
-            _update_execution(
+            _update_execution_with_retry(
                 settings,
                 execution_id,
                 status="timeout",
@@ -662,7 +662,7 @@ async def _spawn_cli(
                     os.close(gate_r)
                 gate_r = None
             _LIVE.pop(execution_id, None)
-            _update_execution(
+            _update_execution_with_retry(
                 settings,
                 execution_id,
                 status="failed",
@@ -843,7 +843,7 @@ async def _spawn_cli(
             kill_process_group(pgid)
         if registered_in_db:
             with contextlib.suppress(Exception):
-                _update_execution(
+                _update_execution_with_retry(
                     settings,
                     execution_id,
                     status="cancelled",
@@ -904,7 +904,7 @@ async def _spawn_cli(
 
         if registered_in_db and not db_finalized and registration_error is not None:
             with contextlib.suppress(Exception):
-                _update_execution(
+                _update_execution_with_retry(
                     settings,
                     execution_id,
                     status="failed",
