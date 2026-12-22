@@ -344,14 +344,17 @@ try {
   await page.reload();
   // The view lives in the URL (#chat after the steps above); live task progress is on 任务.
   await openTasksView();
-  await waitForFixture(() => replayReply && liveTaskStream);
-  liveTaskStream.write(frame('event',taskEvent(2,'Live operation')));
-  await page.locator('.live-tools-list .tool-call-title strong').getByText('Live operation',{exact:true}).waitFor();
+  // The stream opens only after the history GET settles, so release that reply
+  // before expecting the live connection. Order and the reconnect cursor stay checked below.
+  await waitForFixture(() => replayReply);
   const replayReceived = page.waitForResponse(res => res.url().includes('/race-job/events'));
   holdRaceReplay = false;
   replayReply();
   await replayReceived;
+  await waitForFixture(() => liveTaskStream);
   await page.locator('.live-tools-list .tool-call-title strong').getByText('Historical operation',{exact:true}).waitFor();
+  liveTaskStream.write(frame('event',taskEvent(2,'Live operation')));
+  await page.locator('.live-tools-list .tool-call-title strong').getByText('Live operation',{exact:true}).waitFor();
   assert.deepEqual(await page.locator('.live-tools-list .tool-call-title strong').allTextContents(), ['Historical operation','Live operation']);
   liveTaskStream.end();
   await page.getByText('正在重新连接任务进度',{exact:true}).waitFor();

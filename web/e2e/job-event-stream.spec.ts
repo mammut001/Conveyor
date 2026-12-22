@@ -158,10 +158,13 @@ async function installApi(page: Page, options: FixtureOptions = {}) {
       const index = streamUrls.length - 1
       const entry = options.streamResponses?.[index]
       entry?.after?.(url)
+      // No scripted body: leave the socket open. Fulfilling an empty body ends
+      // the stream, and the client reconnects 1.5s later.
+      if (!entry) return
       return route.fulfill({
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
-        body: entry?.body ?? '',
+        body: entry.body,
       })
     }
     return json({})
