@@ -82,12 +82,13 @@ class QueueViewsMixin:
                     "SELECT * FROM queued_jobs WHERE state = 'queued' "
                     "ORDER BY position ASC, created_at ASC"
                 ).fetchall()
+                paused = self._read_paused(conn)
             finally:
                 conn.close()
 
             lines = [
                 "📋 任务队列状态",
-                f"运行状态: {'已暂停' if self._paused else '运行中'}",
+                f"运行状态: {'已暂停' if paused else '运行中'}",
                 f"排队中 (queued): {counts['queued']}/{self._max_length}",
                 f"正在运行 (running): {counts['running']}",
                 f"已中断 (interrupted): {counts['interrupted']}",

@@ -71,9 +71,32 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
             self._lock_obj = asyncio.Lock()
         return self._lock_obj
 
+    def _read_paused(self, conn: sqlite3.Connection | None = None) -> bool:
+        """Refresh the pause flag from queue_metadata.
+
+        One indexed read, on the caller's connection when one is already open.
+        A failed read keeps the last known value.
+        """
+        opened: sqlite3.Connection | None = None
+        try:
+            if conn is None:
+                opened = self._get_conn()
+                conn = opened
+            row = conn.execute(
+                "SELECT value FROM queue_metadata WHERE key = 'paused'"
+            ).fetchone()
+            self._paused = bool(row and row[0] == "true")
+        except Exception:
+            # A failed read must not resume a paused queue or pause a live one.
+            logger.debug("queue pause flag unreadable; keeping last known value", exc_info=True)
+        finally:
+            if opened is not None:
+                opened.close()
+        return self._paused
+
     @property
     def is_paused(self) -> bool:
-        return self._paused
+        return self._read_paused()
 
     @property
     def queue_length(self) -> int:
@@ -111,6 +134,8 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
         """Whether this queued job is the one that would start right now."""
         conn = self._get_conn()
         try:
+            if self._read_paused(conn):
+                return False
             if conn.execute(
                 "SELECT 1 FROM queue_metadata WHERE key = 'deploy_fence' LIMIT 1"
             ).fetchone():
@@ -297,7 +322,8 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
                     paused = conn.execute(
                         "SELECT value FROM queue_metadata WHERE key = 'paused'"
                     ).fetchone()
-                    if (paused and paused[0] == "true") or conn.execute(
+                    self._paused = bool(paused and paused[0] == "true")
+                    if self._paused or conn.execute(
                         "SELECT 1 FROM queue_metadata WHERE key = 'deploy_fence' LIMIT 1"
                     ).fetchone():
                         conn.rollback()
@@ -395,6 +421,7 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
                 conn.close()
             for job_id in queued_ids:
                 self._memory_references.pop(job_id, None)
+                self._emit("task.cancelled", job_id, {})
             logger.info("Queue cleared (%d jobs removed)", len(queued_ids))
             return len(queued_ids)
 
@@ -454,7 +481,7 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
             conn.close()
         if running_id:
             self._emit("task.failed", running_id, {"error": redacted_err})
-        await self._start_next_if_owned(now_str)
+        await self._start_next_if_owned()
 
     async def on_job_completed(
         self,
@@ -486,6 +513,8 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
                 state = QueueJobState.FAILED
 
         running_id: str | None = None
+        if isinstance(error_msg, str):
+            error_msg = redact_text(error_msg)
         try:
             with conn:
                 # Only the job that actually finished may be closed. Without an
@@ -519,14 +548,14 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
                 running_id,
                 {"error": redact_text(error_msg or "")} if error_msg else {},
             )
-        await self._start_next_if_owned(now_str)
+        await self._start_next_if_owned()
 
     async def start_next(self) -> None:
         """Start queued work if a lane is free (e.g. after /queue resume)."""
-        await self._start_next_if_owned(datetime.now(timezone.utc).isoformat())
+        await self._start_next_if_owned()
 
-    async def _start_next_if_owned(self, now_str: str) -> None:
-        if self._paused:
+    async def _start_next_if_owned(self) -> None:
+        if self._read_paused():
             logger.debug("Queue paused, not starting next job")
             return
         if self._start_callback is None:
@@ -543,13 +572,14 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
             except Exception as exc:
                 logger.exception("Failed to start queued job %s", next_job.id)
                 self._memory_references.pop(next_job.id, None)
+                failed_at = datetime.now(timezone.utc).isoformat()
                 conn = self._get_conn()
                 try:
                     with conn:
                         conn.execute(
                             "UPDATE queued_jobs SET state = 'failed', finished_at = ?, updated_at = ?, error = ? "
                             "WHERE id = ?",
-                            (now_str, now_str, redact_text(str(exc)), next_job.id),
+                            (failed_at, failed_at, redact_text(str(exc)), next_job.id),
                         )
                 finally:
                     conn.close()
