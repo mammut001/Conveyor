@@ -545,6 +545,7 @@ test.describe('resume long-running jobs', () => {
             { role: 'user', text: userText, origin_channel: 'web', created_at: iso(1) },
         ]
 
+        await page.clock.install()
         await fixture(page, {
             jobs: route => route.fulfill({ status: 200, contentType: 'application/json',
                 body: JSON.stringify({ jobs: [] })
@@ -555,11 +556,14 @@ test.describe('resume long-running jobs', () => {
         })
         await page.goto('/')
         await expect(page.getByText(userText)).toBeVisible()
-        await page.waitForTimeout(3500)
+        const pollResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/jobs')
+        await page.clock.runFor(3500)
+        await pollResponse
         await expect(page.getByText('还在回复，好了会自动显示…')).toHaveCount(0)
     })
 
     test('no row if last message is assistant', async ({ page }) => {
+        await page.clock.install()
         await fixture(page, {
             jobs: route => route.fulfill({ status: 200, contentType: 'application/json',
                 body: JSON.stringify({ jobs: [{ id: 'j1', channel: 'web', state: 'running' }] })
@@ -567,7 +571,9 @@ test.describe('resume long-running jobs', () => {
         })
         await page.goto('/')
         await expect(page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })).toBeVisible()
-        await page.waitForTimeout(3500)
+        const pollResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/jobs')
+        await page.clock.runFor(3500)
+        await pollResponse
         await expect(page.getByText('还在回复，好了会自动显示…')).toHaveCount(0)
     })
 })
