@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 import os
 from typing import Any
 import uuid
@@ -21,7 +22,6 @@ from conveyor.automation.routines_approvals import (
     DECISION_LABELS,
     approval_ttl_seconds,
     expire_routine_approvals,
-    logger,
     persist_routine_approval,
     record_approval_decision,
     restore_routine_approvals,
@@ -73,6 +73,8 @@ from conveyor.automation.routines_store import (
     request_run_now,
     resume_routine,
 )
+
+logger = logging.getLogger("conveyor.routines")
 
 PER_RUN_TIMEOUT_SECONDS = 120.0
 WORKER_INTERVAL_SECONDS = 30
