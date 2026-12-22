@@ -6,7 +6,9 @@ import inspect
 import json
 import logging
 import os
+import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol
 
@@ -70,6 +72,54 @@ log = logging.getLogger("agent_supervisor")
 
 OUTPUT_BYTE_LIMIT = 4 * 1024 * 1024
 PI_RAW_STDOUT_LIMIT = 512 * 1024 * 1024
+_TASK_STATE_READ_GRACE_SECONDS = 60.0
+_EXECUTION_WRITE_RETRY_DELAYS = (0.05, 0.15)
+
+
+class _CancelProbe:
+    """Calls task_cancelled, tolerating transient sqlite3.Error until grace expires."""
+
+    def __init__(self, settings: Any, task_id: str) -> None:
+        self._settings = settings
+        self._task_id = task_id
+        self._fail_since: float | None = None
+        self.error: sqlite3.Error | None = None
+
+    def __call__(self) -> bool:
+        if not self._task_id:
+            return False
+        try:
+            cancelled = bool(task_cancelled(self._settings, self._task_id))
+        except sqlite3.Error as exc:
+            now = time.monotonic()
+            if self._fail_since is None:
+                self._fail_since = now
+                log.warning(
+                    "supervisor: transient sqlite3 error reading task state for %s: %s",
+                    self._task_id,
+                    exc,
+                )
+            elif now - self._fail_since > _TASK_STATE_READ_GRACE_SECONDS:
+                self.error = exc
+            return False
+        self._fail_since = None
+        return cancelled
+
+
+def _update_execution_with_retry(settings: Any, execution_id: str, **kwargs: Any) -> None:
+    """Retry terminal execution updates on transient sqlite3.Error."""
+    for delay in _EXECUTION_WRITE_RETRY_DELAYS:
+        try:
+            _update_execution(settings, execution_id, **kwargs)
+            return
+        except sqlite3.Error as exc:
+            log.warning(
+                "supervisor: sqlite3 error updating execution %s, retrying: %s",
+                execution_id,
+                exc,
+            )
+            time.sleep(delay)
+    _update_execution(settings, execution_id, **kwargs)
 
 
 def _build_argv_for_spawn(argv_builder: Any, role: RoleConfig, cwd: str | None) -> list[str]:
@@ -377,7 +427,9 @@ async def _spawn_cli(
     else:
         return _fail(f"unknown role location: {location}")
 
-    if effective_task_id and task_cancelled(settings, effective_task_id):
+    cancel_probe = _CancelProbe(settings, effective_task_id)
+
+    if effective_task_id and cancel_probe():
         return _fail("task cancelled before subprocess spawn", cancelled_flag=True)
 
     # Pre-validate and create per-task evidence bucket BEFORE child tools can run.
@@ -419,7 +471,7 @@ async def _spawn_cli(
     owner_pid = os.getpid()
     owner_proc_ident = _process_identity(owner_pid) or ""
 
-    if effective_task_id and task_cancelled(settings, effective_task_id):
+    if effective_task_id and cancel_probe():
         _LIVE.pop(execution_id, None)
         return _fail("task cancelled before subprocess spawn", cancelled_flag=True)
 
@@ -536,6 +588,7 @@ async def _spawn_cli(
     timed_out = False
     reap_failed = False
     lingering_descendant = False
+    state_read_error: sqlite3.Error | None = None
     registration_error: Exception | None = None
     limit_event = asyncio.Event()
     limit_info: dict[str, Any] = {"exceeded": False, "stream": "", "bytes": 0}
@@ -655,7 +708,7 @@ async def _spawn_cli(
             kill_process_group(pgid)
             return _fail(f"execution registration failed: {registration_error}")
 
-        if handle.cancel_requested or (effective_task_id and task_cancelled(settings, effective_task_id)):
+        if handle.cancel_requested or (effective_task_id and cancel_probe()):
             cancelled = True
             _abort_launcher_gate(gate_w)
             gate_w = None
@@ -694,7 +747,7 @@ async def _spawn_cli(
         limit_wait_task = asyncio.create_task(limit_event.wait())
         try:
             while not cancelled:
-                if handle.cancel_requested or (effective_task_id and task_cancelled(settings, effective_task_id)):
+                if handle.cancel_requested or (effective_task_id and cancel_probe()):
                     cancelled = True
                     kill_process_group(pgid)
                     break
@@ -706,6 +759,10 @@ async def _spawn_cli(
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     timed_out = True
+                    kill_process_group(pgid)
+                    break
+                if cancel_probe.error is not None:
+                    state_read_error = cancel_probe.error
                     kill_process_group(pgid)
                     break
                 done, _ = await asyncio.wait(
@@ -721,14 +778,14 @@ async def _spawn_cli(
                     await limit_wait_task
 
         if stdin_task is not None and not stdin_task.done():
-            if cancelled or timed_out or limit_info["exceeded"] or wait_task.done():
+            if cancelled or timed_out or limit_info["exceeded"] or state_read_error is not None or wait_task.done():
                 stdin_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await asyncio.wait_for(stdin_task, timeout=0.3)
 
         # If leader exited normally (not cancelled/timed_out/limit_exceeded), verify
         # that stdio closes promptly and no background descendant survived in pgid.
-        if not cancelled and not timed_out and not limit_info["exceeded"] and wait_task.done():
+        if not cancelled and not timed_out and not limit_info["exceeded"] and state_read_error is None and wait_task.done():
             pending_io = {t for t in (stdout_task, stderr_task) if t is not None and not t.done()}
             if pending_io:
                 io_grace = min(0.2, max(0.02, deadline - loop.time()))
@@ -854,7 +911,7 @@ async def _spawn_cli(
                     error=f"registration error: {registration_error}",
                 )
 
-    if handle.cancel_requested or (effective_task_id and task_cancelled(settings, effective_task_id)):
+    if handle.cancel_requested or (effective_task_id and cancel_probe()):
         cancelled = True
 
     if reap_failed or (pgid is not None and _pgid_alive(pgid) is not False):
@@ -883,7 +940,7 @@ async def _spawn_cli(
         else:
             err_reap = cleanup_diag
         reap_meta = {"error_kind": "executor_timeout"} if timed_out else {}
-        _update_execution(settings, execution_id, status=status_reap, error=err_reap, metadata=reap_meta or None)
+        _update_execution_with_retry(settings, execution_id, status=status_reap, error=err_reap, metadata=reap_meta or None)
         db_finalized = True
         reap_evidence: dict[str, Any] = {"kill_sweep": "process-group SIGKILL issued", "writer_dead": False}
         if reap_meta:
@@ -914,7 +971,7 @@ async def _spawn_cli(
 
     parse_failed = False
     parse_error_msg = ""
-    if cancelled or timed_out or limit_info["exceeded"] or lingering_descendant:
+    if cancelled or timed_out or limit_info["exceeded"] or lingering_descendant or state_read_error is not None:
         result_text, meta = "", {"is_error": True, "subtype": "aborted"}
     else:
         try:
@@ -943,6 +1000,13 @@ async def _spawn_cli(
     elif limit_info["exceeded"]:
         status = "failed"
         error_text = reason_or(_format_output_limit_error(limit_info, byte_cap))
+        meta["error_kind"] = "runtime_error"
+    elif state_read_error is not None:
+        status = "failed"
+        error_text = reason_or(
+            f"could not read the task state for over {_TASK_STATE_READ_GRACE_SECONDS:g}s; "
+            f"process group killed: {state_read_error}"
+        )
         meta["error_kind"] = "runtime_error"
     elif lingering_descendant:
         status = "failed"
@@ -1023,7 +1087,7 @@ async def _spawn_cli(
             status = "failed"
             error_text = reason_or(f"evidence persistence failed: {exc}")
         with contextlib.suppress(Exception):
-            _update_execution(
+            _update_execution_with_retry(
                 settings,
                 execution_id,
                 status=status,
@@ -1046,7 +1110,7 @@ async def _spawn_cli(
             cancelled=cancelled,
         )
 
-    _update_execution(
+    _update_execution_with_retry(
         settings,
         execution_id,
         status=status,
@@ -1060,7 +1124,15 @@ async def _spawn_cli(
     db_finalized = True
 
     # Re-check sticky cancellation in case cancel_task arrived right during evidence write.
-    ex_after = _execution_row(settings, execution_id)
+    ex_after: dict[str, Any] | None = None
+    try:
+        ex_after = _execution_row(settings, execution_id)
+    except sqlite3.Error as exc:
+        log.warning(
+            "supervisor: failed to re-read execution %s for sticky cancel check: %s",
+            execution_id,
+            exc,
+        )
     if ex_after is not None and ex_after.get("status") == "cancelled":
         cancelled = True
         success = False
