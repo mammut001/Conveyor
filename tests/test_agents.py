@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import json
 import tempfile
@@ -139,6 +140,74 @@ class PromptTests(Case):
         self.assertTrue(block.endswith("</agent-profile>\n\n"))
         # No instructions, no block: the default agent changes nothing.
         self.assertEqual(agents.profile_block(*agents.instructions_for_chat(self.settings, "telegram", "1")), "")
+
+    def test_list_agents_uses_lookup_cache_and_later_session_wins_a_tie(self) -> None:
+        import sqlite3
+
+        from conveyor.web.web_control import WebControl
+
+        conn = sqlite3.connect(str(self.root / "state" / "job_queue.sqlite3"))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queued_jobs (id TEXT, channel TEXT, operator_id TEXT, chat_id TEXT)"
+        )
+        conn.commit()
+        conn.close()
+        queue = mock.MagicMock()
+        queue.list_jobs.return_value = []
+        queue._db_path.return_value = self.root / "state" / "job_queue.sqlite3"
+        control = WebControl(self.settings, runner=mock.MagicMock(), queue=queue)
+        # Instance replacement must stay the call the list makes.
+        control.list_approvals = mock.Mock(return_value=[])  # type: ignore[method-assign]
+
+        entered: list[bool] = []
+        real_cache = agents.lookup_cache
+
+        @contextlib.contextmanager
+        def spy():
+            entered.append(agents._GET_CACHE.get() is None)
+            with real_cache():
+                yield
+
+        with mock.patch.object(agents, "lookup_cache", spy):
+            listed = control.list_agents()
+        self.assertEqual(entered, [True])
+        self.assertIsNone(agents._GET_CACHE.get())
+        self.assertTrue(listed["enabled"])
+        control.list_approvals.assert_called_once()
+
+        tie = "2020-01-01T00:00:00Z"
+        messages = {
+            "main": {"role": "user", "content": "older-id", "created_at": tie, "kind": None},
+            "topic": {"role": "assistant", "content": "later-id", "created_at": tie, "kind": "chat"},
+        }
+        seen: list[list[str]] = []
+
+        def last_messages(ids):
+            seen.append(list(ids))
+            return {session_id: messages.get(session_id) for session_id in ids}
+
+        store = mock.Mock()
+        store.last_messages.side_effect = last_messages
+        agent = {"id": "default", "session_id": "main"}
+        with mock.patch("conveyor.agents.agent_conversations.enabled", return_value=True), \
+             mock.patch(
+                 "conveyor.agents.agent_conversations.list_for_entry",
+                 return_value=[{"transport_chat_id": "topic"}],
+             ), \
+             mock.patch(
+                 "conveyor.agents.agent_conversations.transcript_id",
+                 side_effect=lambda row: row["transport_chat_id"],
+             ), \
+             mock.patch("conveyor.web.web_control.get_transcript_store", return_value=store):
+            last = control._agent_last_message(agent)
+            self.assertEqual(store.last_message.call_count, 0)
+            messages["main"] = {"role": "user", "content": "newer", "created_at": "2021-01-01T00:00:00Z", "kind": None}
+            newer = control._agent_last_message(agent)
+        self.assertEqual(seen, [["main", "topic"], ["main", "topic"]])
+        self.assertEqual(last["content"], "later-id")
+        self.assertEqual(last["session_id"], "topic")
+        self.assertEqual(newer["content"], "newer")
+        self.assertEqual(newer["session_id"], "main")
 
 
 class HttpTests(Case):

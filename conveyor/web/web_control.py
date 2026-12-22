@@ -212,7 +212,8 @@ class WebControl:
 
     def list_sessions(self, limit: int = 50, *, with_refinements: bool = True) -> list[dict[str, Any]]:
         transcript_sessions = get_transcript_store(self.settings).list_sessions(limit)
-        jobs = self.queue.list_jobs(500)
+        # Callers that skip refinements read state, counts, and activity only.
+        jobs = self.queue.list_jobs(500, brief=not with_refinements)
         if transcript_sessions:
             latest_by_session: dict[tuple[str, str, str], dict[str, Any]] = {}
             for job in jobs:
@@ -891,8 +892,12 @@ class WebControl:
                 pass
         best: dict[str, Any] | None = None
         best_at = ""
-        for session_id in dict.fromkeys(session_ids):
-            last = store.last_message(session_id)
+        # dict.fromkeys keeps the first-seen order. An equal timestamp keeps the
+        # later id, so the comparison stays >=.
+        ordered_ids = list(dict.fromkeys(session_ids))
+        found = store.last_messages(ordered_ids)
+        for session_id in ordered_ids:
+            last = found.get(session_id)
             if not last:
                 continue
             at = str(last.get("created_at") or "")
@@ -952,15 +957,19 @@ class WebControl:
     def list_agents(self) -> dict[str, Any]:
         from conveyor.agents import agents
 
-        if not agents.enabled(self.settings):
-            return {"enabled": False, "agents": []}
-        # Agent rows read latest_job, message_count and last_activity only.
-        sessions = {str(item.get("id")): item for item in self.list_sessions(200, with_refinements=False)}
-        waiting = {str(item.get("session_id") or "") for item in self.list_approvals()}
-        return {
-            "enabled": True,
-            "agents": [self._agent_view(agent, sessions, waiting) for agent in agents.AgentStore(self.settings).list()],
-        }
+        with agents.lookup_cache():
+            if not agents.enabled(self.settings):
+                return {"enabled": False, "agents": []}
+            # Agent rows read latest_job, message_count and last_activity only.
+            sessions = {str(item.get("id")): item for item in self.list_sessions(200, with_refinements=False)}
+            waiting = {str(item.get("session_id") or "") for item in self.list_approvals()}
+            return {
+                "enabled": True,
+                "agents": [
+                    self._agent_view(agent, sessions, waiting)
+                    for agent in agents.AgentStore(self.settings).list()
+                ],
+            }
 
     def save_agent(self, agent_id: str | None, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Create (agent_id None) or update an agent; None when it does not exist."""

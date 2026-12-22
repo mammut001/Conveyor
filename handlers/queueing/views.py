@@ -15,15 +15,22 @@ class QueueViewsMixin:
     def list_jobs(
         self, limit: int = 100, *, session_id: str | None = None,
         channel: str | None = None, operator_id: str | None = None,
+        brief: bool = False,
     ) -> list[dict[str, Any]]:
         """List runs within the requested identity before applying LIMIT.
 
         session_id is the legacy source chat ID. Scope filters ensure another
         channel with the same upstream ID cannot crowd out this session.
+        brief returns only the columns the agent list reads, without parsing
+        metadata or building a prompt preview.
         """
         conn = self._get_conn()
         try:
-            sql = "SELECT * FROM queued_jobs"
+            columns = (
+                "id, state, channel, operator_id, chat_id, created_at, updated_at"
+                if brief else "*"
+            )
+            sql = f"SELECT {columns} FROM queued_jobs"
             where: list[str] = []
             params: list[Any] = []
             for column, value in (
@@ -37,6 +44,8 @@ class QueueViewsMixin:
             sql += " ORDER BY created_at DESC LIMIT ?"
             params.append(min(max(1, int(limit)), 500))
             rows = conn.execute(sql, params).fetchall()
+            if brief:
+                return [{key: row[key] for key in row.keys()} for row in rows]
             return [self._job_view(row) for row in rows]
         finally:
             conn.close()

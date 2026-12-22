@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from handlers.job_queue import JobQueue
 from conveyor.core.transcript_store import get_transcript_store, session_identity
@@ -59,6 +60,80 @@ class WebSessionTests(unittest.TestCase):
                 control.resolve_session_identity(durable_id),
                 ("telegram", "operator", "same"),
             )
+
+    def test_brief_list_skips_preview_and_session_list_uses_it_without_refinements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            now = datetime.now(timezone.utc).isoformat()
+            connection = queue._get_conn()
+            try:
+                with connection:
+                    connection.execute(
+                        """INSERT INTO queued_jobs
+                           (id, operator_id, channel, chat_id, mode, prompt, state,
+                            created_at, updated_at, position, metadata_json)
+                           VALUES ('q1', 'operator', 'telegram', 'same', 'run', 'hello',
+                                   'completed', ?, ?, 0, '{"turn": 1}')""",
+                        (now, now),
+                    )
+                    connection.execute(
+                        """INSERT INTO queued_jobs
+                           (id, operator_id, channel, chat_id, mode, prompt, state,
+                            created_at, updated_at, position, metadata_json)
+                           VALUES ('q2', 'operator', 'telegram', 'other', 'run', 'secret prompt',
+                                   'running', ?, ?, 0, '{"turn": 2}')""",
+                        (now, now),
+                    )
+            finally:
+                connection.close()
+
+            columns = {"id", "state", "channel", "operator_id", "chat_id", "created_at", "updated_at"}
+            with patch("handlers.queueing.views._prompt_preview") as preview, \
+                 patch("handlers.queueing.views.json.loads") as loads:
+                brief = {item["id"]: item for item in queue.list_jobs(10, brief=True)}
+            self.assertFalse(preview.called)
+            self.assertFalse(loads.called)
+            self.assertEqual(set(brief), {"q1", "q2"})
+            scoped = queue.list_jobs(10, session_id="other", brief=True)
+            self.assertEqual([item["id"] for item in scoped], ["q2"])
+            full = {item["id"]: item for item in queue.list_jobs(10)}
+            for job_id, row in brief.items():
+                self.assertEqual(set(row), columns)
+                for key in columns:
+                    self.assertEqual(row[key], full[job_id][key])
+                self.assertIn("prompt_preview", full[job_id])
+                self.assertIn("metadata", full[job_id])
+
+            durable_id = session_identity("telegram", "same", "operator")
+            get_transcript_store(settings).append_turn(
+                durable_id, "hello", "world", channel="telegram",
+                operator_id="operator", source_chat_id="same",
+            )
+            control = WebControl(settings, runner, queue)
+            slim = {item["id"]: item for item in control.list_sessions(with_refinements=False)}
+            main = slim[durable_id]
+            self.assertEqual(main["latest_job"]["state"], "completed")
+            self.assertNotIn("prompt_preview", main["latest_job"])
+            self.assertNotIn("metadata", main["latest_job"])
+            self.assertEqual(main["message_count"], 2)
+            self.assertTrue(main["last_activity"])
+            job_only_id = session_identity("telegram", "other", "operator")
+            self.assertEqual(slim[job_only_id]["title"], "Session")
+            self.assertEqual(slim[job_only_id]["latest_job"]["state"], "running")
+
+            wide = {item["id"]: item for item in control.list_sessions()}
+            self.assertEqual(wide[durable_id]["latest_job"]["prompt_preview"], "hello")
+            self.assertEqual(wide[durable_id]["latest_job"]["metadata"], {"turn": 1})
+            self.assertEqual(wide[job_only_id]["title"], "secret prompt")
 
 
 if __name__ == "__main__":

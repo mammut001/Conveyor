@@ -475,6 +475,30 @@ class TranscriptStore:
         finally:
             conn.close()
 
+    def last_messages(self, session_ids: list[str]) -> dict[str, dict[str, Any] | None]:
+        """Newest message of each session, using last_message's query on one connection.
+
+        A session with no row is present and mapped to None. Order follows the
+        first time each id appears.
+        """
+        ordered = list(dict.fromkeys(session_ids))
+        found: dict[str, dict[str, Any] | None] = {session_id: None for session_id in ordered}
+        if not ordered:
+            return found
+        conn = self._connect()
+        try:
+            for session_id in ordered:
+                row = conn.execute(
+                    """SELECT role, content, created_at, kind FROM session_messages
+                       WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                    (session_id,),
+                ).fetchone()
+                if row:
+                    found[session_id] = dict(row)
+            return found
+        finally:
+            conn.close()
+
     def get_session(self, session_id: str, *, message_limit: int | None = None) -> dict[str, Any] | None:
         """The session with its messages, oldest first.
 
