@@ -359,12 +359,13 @@ class ApprovalFreshnessTests(unittest.TestCase):
     def test_ui_applies_decision_without_waiting_for_poll(self) -> None:
         root = Path(__file__).resolve().parents[1]
         app = (root / "web/src/App.tsx").read_text()
+        job_events = (root / "web/src/ux/useJobEvents.ts").read_text()
         inbox = (root / "web/src/components/InboxPanel.tsx").read_text()
         fresh = (root / "web/src/approvalFreshness.ts").read_text()
         self.assertIn("refreshGen", app)
         self.assertIn("isStale(gen, refreshGen.current)", app)
         self.assertIn("dropApproval", app)
-        self.assertIn("shouldRefreshForEvent(event.kind)", app)
+        self.assertIn("shouldRefreshForEvent(event.kind)", job_events)
         self.assertIn("fetchGen", inbox)
         self.assertIn("applyInboxDecision", inbox)
         self.assertIn("isStale(gen, fetchGen.current)", inbox)

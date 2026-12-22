@@ -227,19 +227,20 @@ class TestMobileUiRegressions(unittest.TestCase):
 
     def test_drawers_close_via_window_capture_listeners(self) -> None:
         app = self._read("web/src/App.tsx")
+        overlays = self._read("web/src/ux/useMobileOverlays.ts")
         # Round 3: listeners live on window in the capture phase and cover every tap path
         # (pointerdown for mouse/touch/DevTools touch emulation, touchend, click) plus Esc keydown.
-        self.assertIn("window.addEventListener('keydown', onKeyDown, true)", app)
-        self.assertIn("const tapEvents = ['pointerdown', 'touchend', 'click'] as const", app)
-        self.assertIn("window.addEventListener(type, onTap, { capture: true, passive: false })", app)
-        self.assertIn("drawer.contains(target)", app)
+        self.assertIn("window.addEventListener('keydown', onKeyDown, true)", overlays)
+        self.assertIn("const tapEvents = ['pointerdown', 'touchend', 'click'] as const", overlays)
+        self.assertIn("window.addEventListener(type, onTap, { capture: true, passive: false })", overlays)
+        self.assertIn("drawer.contains(target)", overlays)
         # They must not be (re)registered only while an overlay state is set: registered once
         # for the mobile UI and reading the current state through a ref.
-        self.assertIn("}, [mobileUiOn])", app)
+        self.assertIn("}, [mobileUiOn])", overlays)
         self.assertIn("overlayStateRef.current = { more: moreSheetOpen, sessions: sessionsDrawerOpen, context: contextDrawerOpen }", app)
-        self.assertNotIn("document.addEventListener('click', onOutside, true)", app)
+        self.assertNotIn("document.addEventListener('click', onOutside, true)", overlays)
         # The click that follows a pointerdown-close is swallowed (no click-through).
-        self.assertIn("swallowClicksUntil", app)
+        self.assertIn("swallowClicksUntil", overlays)
         # The backdrop must be a real, labelled click target (not aria-hidden).
         self.assertNotIn('className="mobile-backdrop" onClick={() => setSessionsDrawerOpen(false)} aria-hidden="true"', app)
         # The labelled backdrops render in the shell; the listeners that close them stay in App.
@@ -251,14 +252,14 @@ class TestMobileUiRegressions(unittest.TestCase):
         self.assertIn("useMediaQuery('(max-width: 820px)')", app)
 
     def test_escape_detection_accepts_all_key_forms(self) -> None:
-        app = self._read("web/src/App.tsx")
-        self.assertIn("e.key === 'Escape' || e.key === 'Esc' || e.code === 'Escape' || e.keyCode === 27", app)
+        overlays = self._read("web/src/ux/useMobileOverlays.ts")
+        self.assertIn("e.key === 'Escape' || e.key === 'Esc' || e.code === 'Escape' || e.keyCode === 27", overlays)
 
     def test_page_zoom_pinned_while_overlay_open(self) -> None:
-        app = self._read("web/src/App.tsx")
-        self.assertIn("meta[name=\"viewport\"]", app)
-        self.assertIn("'width=device-width, initial-scale=1.0, maximum-scale=1.0'", app)
-        self.assertIn("return () => meta.setAttribute('content', previous)", app)
+        overlays = self._read("web/src/ux/useMobileOverlays.ts")
+        self.assertIn("meta[name=\"viewport\"]", overlays)
+        self.assertIn("'width=device-width, initial-scale=1.0, maximum-scale=1.0'", overlays)
+        self.assertIn("return () => meta.setAttribute('content', previous)", overlays)
         # The static page itself keeps user zoom available.
         index = self._read("web/index.html")
         self.assertIn('content="width=device-width, initial-scale=1.0"', index)

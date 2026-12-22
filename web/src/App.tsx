@@ -2,10 +2,9 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { leavePwa } from './pwa'
 import type { Agent } from './components/AgentList'
 import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from './runtime'
-import { dropApproval, isStale, shouldRefreshForEvent } from './approvalFreshness'
-import { mergeJobEvents, streamedText, type JobEvent as EventItem } from './jobEvents'
-import { rowsFromBrowser } from './pending/rows'
-import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
+import { dropApproval, isStale } from './approvalFreshness'
+import { streamedText, type JobEvent as EventItem } from './jobEvents'
+import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, shellErrorText, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
 import { changesDiffFrom, changesOutcome, emptyChangesDiff, groupToolCalls, type ChangesDiff, type ChangesOutcome, type DiffResponse } from './taskText'
 import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
 import { describeFailure } from './ux/failureText'
@@ -14,10 +13,12 @@ import { ConsoleShell } from './ux/Shell'
 import { recentProjectName as deriveRecentProjectName, type SupervisorGoalHint, type SupervisorRepoHint } from './ux/supervisorHints'
 import { autoExpandKey, isStaleTerminalRun, newestFirstRuns, newestRun, outcomeFromEvents, runReplyText as deriveRunReplyText, runTurnFallback as deriveRunTurnFallback } from './ux/sessionView'
 import { useOnboarding } from './ux/useOnboarding'
-
-function isEscapeKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): boolean {
-  return e.key === 'Escape' || e.key === 'Esc' || e.code === 'Escape' || e.keyCode === 27
-}
+import { useBadgePolls } from './ux/useBadgePolls'
+import { useDeciderHealth } from './ux/useDeciderHealth'
+import { useJobEvents } from './ux/useJobEvents'
+import { useMobileOverlays } from './ux/useMobileOverlays'
+import { useShellHistory } from './ux/useShellHistory'
+import { useShellKeyboard } from './ux/useShellKeyboard'
 
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('conveyor-token') || storedToken())
@@ -244,135 +245,14 @@ export default function App() {
     if (target) setView(target)
   }
 
-  // Close drawers / the More sheet on Escape and on any tap or click outside the
-  // open drawer. The listeners are registered once (whenever the mobile UI is on),
-  // on `window` in the CAPTURE phase, so they run before any element handler,
-  // regardless of focus (a focused textarea cannot swallow Esc) and regardless of
-  // which input path produced the tap: pointerdown (mouse, pen, touch and DevTools
-  // touch emulation), touchend (touch without pointer events) and click (keyboard /
-  // synthetic). After closing on pointerdown, the click that follows it is swallowed
-  // so the tap does not also activate whatever was underneath the drawer.
-  useEffect(() => {
-    if (!mobileUiOn) return
-    let swallowClicksUntil = 0
-    const anyOpen = () => { const s = overlayStateRef.current; return s.more || s.sessions || s.context }
-    const openDrawer = () => {
-      const s = overlayStateRef.current
-      return s.sessions ? sessionsDrawerRef.current : s.context ? contextDrawerRef.current : null
-    }
-    const closeAll = () => {
-      setMoreSheetOpen(false)
-      setSessionsDrawerOpen(false)
-      setContextDrawerOpen(false)
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!anyOpen() || !isEscapeKey(e)) return
-      e.preventDefault()
-      e.stopPropagation()
-      closeAll()
-    }
-    const onTap = (e: Event) => {
-      if (e.type === 'click' && Date.now() < swallowClicksUntil) {
-        swallowClicksUntil = 0
-        e.preventDefault()
-        e.stopPropagation()
-        return
-      }
-      const drawer = openDrawer()
-      if (!drawer) return // the More sheet handles its own overlay click
-      const target = e.target as Node | null
-      if (!target || drawer.contains(target)) return
-      if (e.cancelable) e.preventDefault()
-      e.stopPropagation()
-      if (e.type !== 'click') swallowClicksUntil = Date.now() + 800
-      closeAll()
-    }
-    const tapEvents = ['pointerdown', 'touchend', 'click'] as const
-    window.addEventListener('keydown', onKeyDown, true)
-    tapEvents.forEach(type => window.addEventListener(type, onTap, { capture: true, passive: false }))
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true)
-      tapEvents.forEach(type => window.removeEventListener(type, onTap, { capture: true }))
-    }
-  }, [mobileUiOn])
+  useMobileOverlays({
+    mobileUiOn, anyMobileOverlayOpen, overlayStateRef,
+    sessionsDrawerRef, contextDrawerRef, moreSheetRef, drawerOpenerRef, moreButtonRef,
+    moreSheetOpen, sessionsDrawerOpen, contextDrawerOpen,
+    setMoreSheetOpen, setSessionsDrawerOpen, setContextDrawerOpen,
+  })
 
-  // While a drawer or the sheet is open, pin the page zoom to 1: fixed overlays are
-  // laid out against the layout viewport, so a pinch-zoomed / panned visual viewport
-  // (e.g. DevTools device mode after a Shift-drag or trackpad pinch) can hide the
-  // backdrop strip and part of the drawer off-screen. Clamping maximum-scale resets the
-  // zoom; the original viewport (user zoom allowed) is restored on close.
-  useEffect(() => {
-    if (!mobileUiOn || !anyMobileOverlayOpen) return
-    const meta = document.querySelector('meta[name="viewport"]')
-    if (!meta) return
-    const previous = meta.getAttribute('content') || 'width=device-width, initial-scale=1.0'
-    meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0')
-    return () => meta.setAttribute('content', previous)
-  }, [mobileUiOn, anyMobileOverlayOpen])
-
-  // Move focus into an opened drawer so keyboard users (and Esc) target the page;
-  // when it closes, hand focus back to the button that opened it (or the More button)
-  // instead of the hidden drawer (which may already have dropped focus to <body>).
-  const drawerWasOpenRef = useRef(false)
-  useEffect(() => {
-    const drawer = sessionsDrawerOpen ? sessionsDrawerRef.current : contextDrawerOpen ? contextDrawerRef.current : null
-    if (drawer) {
-      drawerWasOpenRef.current = true
-      drawer.focus({ preventScroll: true })
-      return
-    }
-    if (!drawerWasOpenRef.current) return
-    drawerWasOpenRef.current = false
-    const active = document.activeElement
-    if (!active || active === document.body || sessionsDrawerRef.current?.contains(active) || contextDrawerRef.current?.contains(active)) {
-      const opener = drawerOpenerRef.current
-      ;(opener?.isConnected ? opener : moreButtonRef.current)?.focus({ preventScroll: true })
-    }
-  }, [sessionsDrawerOpen, contextDrawerOpen])
-
-  // The More sheet takes focus when it opens and gives it back to the More button.
-  const moreSheetWasOpenRef = useRef(false)
-  useEffect(() => {
-    if (moreSheetOpen) {
-      moreSheetWasOpenRef.current = true
-      moreSheetRef.current?.focus({ preventScroll: true })
-      return
-    }
-    if (!moreSheetWasOpenRef.current) return
-    moreSheetWasOpenRef.current = false
-    if (!document.activeElement || document.activeElement === document.body) moreButtonRef.current?.focus({ preventScroll: true })
-  }, [moreSheetOpen])
-
-  // URL ⇄ view: a view change writes #view (a new history entry; redirects replace it),
-  // back/forward and edited hashes switch the view. The query string (?agent=, ?approval=) is kept.
-  useEffect(() => {
-    if (!authenticated) return
-    const target = urlForView(view)
-    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== target) {
-      if (historyModeRef.current === 'push') window.history.pushState(window.history.state, '', target)
-      else window.history.replaceState(window.history.state, '', target)
-    }
-    historyModeRef.current = 'push'
-  }, [authenticated, view])
-  // Tab title: the page name, prefixed with 「(N) 」 while N goals wait for the owner's reply.
-  useEffect(() => {
-    if (!authenticated) { document.title = 'Conveyor 控制台'; return }
-    document.title = `${goalsWaiting > 0 ? `(${goalsWaiting}) ` : ''}${VIEW_LABELS[view]} · Conveyor 控制台`
-  }, [authenticated, view, goalsWaiting])
-  useEffect(() => {
-    const followLocation = () => {
-      const next = viewFromLocation()
-      if (!next || next === viewRef.current) return
-      historyModeRef.current = 'replace'
-      setView(next)
-    }
-    window.addEventListener('popstate', followLocation)
-    window.addEventListener('hashchange', followLocation)
-    return () => {
-      window.removeEventListener('popstate', followLocation)
-      window.removeEventListener('hashchange', followLocation)
-    }
-  }, [])
+  useShellHistory({ authenticated, view, setView, viewRef, historyModeRef, goalsWaiting })
   // A new view starts with menus, sheets and drawers closed.
   useEffect(() => {
     setNavMenuOpen(false)
@@ -389,55 +269,11 @@ export default function App() {
     setContextDrawerOpen(false)
   }, [narrowViewport])
 
-  // Keyboard: Alt+1…9 switch views, "/" focuses the message box of the view on screen.
-  useEffect(() => {
-    if (!authenticated) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      const modalOpen = Boolean(document.querySelector('[aria-modal="true"]'))
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
-        const target = shortcutViewsRef.current[Number(event.code.slice(5)) - 1]
-        if (!target || modalOpen) return
-        event.preventDefault()
-        setView(target)
-        return
-      }
-      if (event.key === '/' && !event.altKey && !event.ctrlKey && !event.metaKey) {
-        if (modalOpen || isTypingTarget(event.target)) return
-        const box = findVisibleComposer()
-        if (!box) return
-        event.preventDefault()
-        box.focus()
-        box.setSelectionRange(box.value.length, box.value.length)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [authenticated])
+  useShellKeyboard({
+    authenticated, shortcutViewsRef, setView, navMenuOpen, setNavMenuOpen, navMoreRef,
+  })
 
-  // The desktop "更多" menu closes on Esc and on any click outside it.
-  useEffect(() => {
-    if (!navMenuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (!navMoreRef.current?.contains(event.target as Node)) setNavMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isEscapeKey(event)) return
-      event.preventDefault()
-      setNavMenuOpen(false)
-      navMoreRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [navMenuOpen])
-
-  // 理解指令 health for the top status: a rejected key is shown once there (amber, with a fix
-  // button) instead of as a line under every chat reply.
-  const [deciderIssue, setDeciderIssue] = useState('')
+  const deciderIssue = useDeciderHealth({ authenticated, token, settingsOpen })
   // Pages that link to 模型设置 (e.g. the built-in Pi card) ask for it with this event,
   // because the top-bar 设置 button now opens a menu rather than the dialog.
   const openSettingsRef = useRef(openSettings)
@@ -447,127 +283,12 @@ export default function App() {
     window.addEventListener('conveyor:open-model-settings', onOpen)
     return () => window.removeEventListener('conveyor:open-model-settings', onOpen)
   }, [])
-  useEffect(() => {
-    if (!authenticated || settingsOpen) return
-    let active = true
-    const load = () => {
-      void fetch('/api/config/intent-decider', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
-        .then(res => res.ok ? res.json().catch(() => null) : null)
-        .then((data: { provider?: string; health?: { unhealthy?: boolean; last_error_kind?: string | null; consecutive_failures?: number } } | null) => {
-          if (!active) return
-          const health = data?.health
-          const off = !data || data.provider === 'off'
-          const broken = !off && Boolean(health && (health.unhealthy || health.last_error_kind === 'auth' || Number(health.consecutive_failures || 0) >= 3))
-          setDeciderIssue(broken ? '理解指令用不了' : '')
-        })
-        .catch(() => { /* the status stays as it was */ })
-    }
-    load()
-    const timer = window.setInterval(load, 120_000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [authenticated, token, settingsOpen])
 
-  // The 待处理 badge stays current without opening the page (the open page reports its own count).
-  const pendingPage = view === 'pending'
-  useEffect(() => {
-    if (!authenticated || !system?.features?.routines || pendingPage) return
-    let stopped = false
-    const load = () => {
-      if (document.visibilityState !== 'visible' || !token || isLockedRef.current) return
-      void fetch('/api/inbox?limit=1', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => { if (!stopped && data && Number.isFinite(Number(data.unread))) setInboxUnread(Number(data.unread)) })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 30_000)
-    inboxTimerRef.current = timer
-    return () => { stopped = true; window.clearInterval(timer); inboxTimerRef.current = null }
-  }, [authenticated, system?.features?.routines, pendingPage, token])
-
-  // Website-approval requests (status pending) add to the same badge. Granted sites do not.
-  useEffect(() => {
-    if (!authenticated || !token || pendingPage) {
-      if (!authenticated) setBrowserPending(0)
-      return
-    }
-    let stopped = false
-    const load = () => {
-      if (document.visibilityState !== 'visible' || isLockedRef.current) return
-      void fetch('/api/browser/approvals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => {
-          if (stopped || !data || !Array.isArray(data.approvals)) return
-          setBrowserPending(rowsFromBrowser(data.approvals).filter(row => row.open).length)
-        })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 30_000)
-    return () => { stopped = true; window.clearInterval(timer) }
-  }, [authenticated, pendingPage, token])
-
-  // The 项目 badge: goals waiting for the owner's reply, read every 15 s while the console is
-  // unlocked and the 项目 page exists (features.agent_supervisor). A hidden tab stops the poll;
-  // showing it again reads at once and restarts it. Leaving 项目 also reads at once.
-  const supervisorOn = Boolean(system?.features?.agent_supervisor)
-  const codeOpen = view === 'code'
-  useEffect(() => {
-    if (!authenticated || !supervisorOn || !token) {
-      setGoalsWaiting(0)
-      setSupervisorGoals([])
-      return
-    }
-    let stopped = false
-    let generation = 0
-    let timer: number | null = null
-    const load = () => {
-      if (stopped || document.visibilityState !== 'visible' || isLockedRef.current) return
-      const gen = ++generation
-      void fetch('/api/supervisor/goals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => {
-          if (stopped || gen !== generation || !data || !Array.isArray(data.goals)) return
-          setSupervisorGoals(data.goals)
-          setGoalsWaiting(data.goals.filter((goal: { state?: string }) => goal?.state === 'waiting_user').length)
-        })
-        .catch(() => {})
-    }
-    const stop = () => {
-      if (timer !== null) window.clearInterval(timer)
-      timer = null
-      goalsTimerRef.current = null
-    }
-    const start = () => {
-      stop()
-      if (document.visibilityState !== 'visible') return
-      load()
-      timer = window.setInterval(load, 15_000)
-      goalsTimerRef.current = timer
-    }
-    const onVisibility = () => { if (document.visibilityState === 'visible') start(); else stop() }
-    start()
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', onVisibility) }
-  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce])
-
-  // Load supervisor repositories once (no polling) so 对话 suggestion chips know the recent project name.
-  useEffect(() => {
-    if (!authenticated || !supervisorOn || !token) {
-      setSupervisorRepos([])
-      return
-    }
-    if (codeOpen || isLockedRef.current) return
-    let cancelled = false
-    void fetch('/api/supervisor/repositories', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => {
-        if (cancelled || !data || !Array.isArray(data.repositories)) return
-        setSupervisorRepos(data.repositories)
-      })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce])
+  useBadgePolls({
+    authenticated, system, view, token, isLockedRef, pollAbortRef,
+    inboxTimerRef, goalsTimerRef, setInboxUnread, setBrowserPending,
+    setGoalsWaiting, setSupervisorGoals, setSupervisorRepos, supervisorRefreshNonce,
+  })
 
   const activeSupervisorRepos = useMemo(
     () => supervisorRepos.filter(r => r && !r.archived_at && typeof r.name === 'string' && r.name.trim()),
@@ -903,65 +624,10 @@ export default function App() {
     return () => { window.clearInterval(timer); approvalTimerRef.current = null }
   }, [fetchApprovalInboxCount, system?.features?.approval_inbox, authenticated, view])
 
-  useEffect(() => {
-    if (!authenticated || !selectedJobId) return
-    let stopped = false; let controller: AbortController | null = null; let retry: number | undefined
-    let refreshTimer: number | undefined
-    // Historical deltas can arrive in hundreds of frames during page load.
-    // Coalesce their invalidations instead of issuing seven requests per delta.
-    const scheduleRefresh = () => {
-      if (refreshTimer !== undefined) return
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = undefined
-        if (!stopped) { void refresh(); void refreshTranscript() }
-      }, 250)
-    }
-    lastSequence.current = 0; setEvents([]); setRealtimeState('connecting')
-    void api<{ events: EventItem[] }>(`/api/jobs/${selectedJobId}/events`).then(({ events: initial }) => {
-      if (stopped) return
-      setEvents(previous => mergeJobEvents(previous, initial))
-      for (const event of initial) lastSequence.current = Math.max(lastSequence.current, event.sequence)
-    }).catch(reason => { if (!stopped) setError(reason instanceof Error ? reason.message : String(reason)) })
-
-    const connect = async () => {
-      const connection = new AbortController()
-      controller = connection
-      try {
-        const response = await fetch(`/api/events/stream?job_id=${encodeURIComponent(selectedJobId)}&after=${lastSequence.current}`, {
-          headers: { Authorization: `Bearer ${token}` }, signal: connection.signal,
-        })
-        if (!response.ok || !response.body) throw new Error('Realtime unavailable')
-        if (stopped) return
-        setRealtimeState('live')
-        const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''
-        while (!stopped) {
-          const { value, done } = await reader.read(); if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const frames = buffer.split('\n\n'); buffer = frames.pop() || ''
-          for (const frame of frames) {
-            const line = frame.split('\n').find(part => part.startsWith('data: ')); if (!line) continue
-            const event = JSON.parse(line.slice(6)) as EventItem
-            lastSequence.current = Math.max(lastSequence.current, event.sequence)
-            setEvents(previous => mergeJobEvents(previous, [event]))
-            if (shouldRefreshForEvent(event.kind)) {
-              scheduleRefresh()
-            }
-          }
-        }
-      } catch { /* reconnect below unless the selection changed */ }
-      finally { connection.abort() }
-      if (!stopped) {
-        setRealtimeState('reconnecting')
-        retry = window.setTimeout(() => void connect(), 1500)
-      }
-    }
-    void connect()
-    return () => {
-      stopped = true; controller?.abort()
-      if (retry) window.clearTimeout(retry)
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-    }
-  }, [api, authenticated, refresh, refreshTranscript, selectedJobId, token])
+  useJobEvents({
+    api, authenticated, refresh, refreshTranscript, selectedJobId, token,
+    lastSequence, setEvents, setRealtimeState, setError,
+  })
 
   // Old runs may be older than the global /api/jobs page. Their session
   // history remains available independently of global queue pagination.
