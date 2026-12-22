@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from http import HTTPStatus
 from typing import Any
 
@@ -27,6 +29,8 @@ from .store import (
     _set_pending_state,
     _set_recent_repo,
 )
+
+logger = logging.getLogger("conveyor.agents.chat_intents")
 
 _NAVIGATION_ONLY_ACTIONS = frozenset({
     "open_project",
@@ -58,84 +62,15 @@ def _resolve_merge_branches(
     return source_branch or "当前工作分支", target_branch or "main"
 
 
-def execute_action(
+def _execute_claimed_action(
     server: Any,
     settings: Any,
-    action_id: str,
-) -> tuple[int, dict[str, Any]]:
-    """Atomically claim and execute a server-stored action button by ID.
-
-    Only ``action_id`` from the client is trusted; all action routing and
-    parameters come from ``chat_action_buttons`` in SQLite. Replays return 409.
-    Navigation-only buttons never mark a card used and remain usable even after
-    an action button on the same card has been claimed.
-    """
-    clean_id = (action_id or "").strip()
-    if not clean_id:
-        return HTTPStatus.BAD_REQUEST, {"error": "缺少操作编号", "error_code": "invalid_action_id"}
-
-    current_card: dict[str, Any] | None = None
-    conn = store._connect(settings)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        btn = conn.execute(
-            """SELECT b.id AS btn_id, b.card_id, b.label, b.action,
-                      b.client_payload_json, b.server_payload_json,
-                      c.session_id, c.used, c.outcome
-               FROM chat_action_buttons b
-               JOIN chat_action_cards c ON c.id = b.card_id
-               WHERE b.id = ?""",
-            (clean_id,),
-        ).fetchone()
-        if btn is None:
-            conn.rollback()
-            return HTTPStatus.NOT_FOUND, {"error": "找不到对应的操作，可能已过期", "error_code": "action_not_found"}
-
-        card_id = str(btn["card_id"])
-        session_id = str(btn["session_id"])
-        action = str(btn["action"])
-        is_nav_only = action in _NAVIGATION_ONLY_ACTIONS
-
-        if is_nav_only:
-            current_card = _row_to_card(conn, card_id)
-            conn.rollback()
-        else:
-            if int(btn["used"]) != 0:
-                conn.rollback()
-                return HTTPStatus.CONFLICT, {
-                    "error": "这个操作已经处理过了，不能重复使用",
-                    "error_code": "action_already_used",
-                }
-            # Claim the whole card immediately inside transaction so concurrent requests cannot double-fire.
-            cur = conn.execute(
-                "UPDATE chat_action_cards SET used = 1, outcome = ? WHERE id = ? AND used = 0",
-                (f"已选择「{btn['label']}」", card_id),
-            )
-            if cur.rowcount != 1:
-                conn.rollback()
-                return HTTPStatus.CONFLICT, {
-                    "error": "这个操作已经处理过了，不能重复使用",
-                    "error_code": "action_already_used",
-                }
-            conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-    client_payload = _decode_json_dict(btn["client_payload_json"])
-    if is_nav_only:
-        return HTTPStatus.OK, {
-            "ok": True,
-            "card_id": card_id,
-            "outcome": str(btn["outcome"] or ""),
-            "card": current_card,
-            "client_action": {"type": action, "payload": client_payload},
-        }
-
-    server_payload = _decode_json_dict(btn["server_payload_json"])
-
+    session_id: str,
+    action: str,
+    btn: Any,
+    server_payload: dict[str, Any],
+    client_payload: dict[str, Any],
+) -> tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     outcome = f"已选择「{btn['label']}」"
     follow_up_text = ""
     follow_up_card: dict[str, Any] | None = None
@@ -321,6 +256,112 @@ def execute_action(
         )
     else:
         outcome = f"已执行「{btn['label']}」"
+
+    return outcome, follow_up_text, follow_up_card, client_action, deferred_report_goal
+
+
+def execute_action(
+    server: Any,
+    settings: Any,
+    action_id: str,
+) -> tuple[int, dict[str, Any]]:
+    """Atomically claim and execute a server-stored action button by ID.
+
+    Only ``action_id`` from the client is trusted; all action routing and
+    parameters come from ``chat_action_buttons`` in SQLite. Replays return 409.
+    Navigation-only buttons never mark a card used and remain usable even after
+    an action button on the same card has been claimed.
+    """
+    clean_id = (action_id or "").strip()
+    if not clean_id:
+        return HTTPStatus.BAD_REQUEST, {"error": "缺少操作编号", "error_code": "invalid_action_id"}
+
+    current_card: dict[str, Any] | None = None
+    conn = store._connect(settings)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        btn = conn.execute(
+            """SELECT b.id AS btn_id, b.card_id, b.label, b.action,
+                      b.client_payload_json, b.server_payload_json,
+                      c.session_id, c.used, c.outcome
+               FROM chat_action_buttons b
+               JOIN chat_action_cards c ON c.id = b.card_id
+               WHERE b.id = ?""",
+            (clean_id,),
+        ).fetchone()
+        if btn is None:
+            conn.rollback()
+            return HTTPStatus.NOT_FOUND, {"error": "找不到对应的操作，可能已过期", "error_code": "action_not_found"}
+
+        card_id = str(btn["card_id"])
+        session_id = str(btn["session_id"])
+        action = str(btn["action"])
+        is_nav_only = action in _NAVIGATION_ONLY_ACTIONS
+
+        if is_nav_only:
+            current_card = _row_to_card(conn, card_id)
+            conn.rollback()
+        else:
+            if int(btn["used"]) != 0:
+                conn.rollback()
+                return HTTPStatus.CONFLICT, {
+                    "error": "这个操作已经处理过了，不能重复使用",
+                    "error_code": "action_already_used",
+                }
+            # Claim the whole card immediately inside transaction so concurrent requests cannot double-fire.
+            cur = conn.execute(
+                "UPDATE chat_action_cards SET used = 1, outcome = ? WHERE id = ? AND used = 0",
+                (f"已选择「{btn['label']}」", card_id),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return HTTPStatus.CONFLICT, {
+                    "error": "这个操作已经处理过了，不能重复使用",
+                    "error_code": "action_already_used",
+                }
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    client_payload = _decode_json_dict(btn["client_payload_json"])
+    if is_nav_only:
+        return HTTPStatus.OK, {
+            "ok": True,
+            "card_id": card_id,
+            "outcome": str(btn["outcome"] or ""),
+            "card": current_card,
+            "client_action": {"type": action, "payload": client_payload},
+        }
+
+    server_payload = _decode_json_dict(btn["server_payload_json"])
+
+    try:
+        (
+            outcome,
+            follow_up_text,
+            follow_up_card,
+            client_action,
+            deferred_report_goal,
+        ) = _execute_claimed_action(
+            server,
+            settings,
+            session_id,
+            action,
+            btn,
+            server_payload,
+            client_payload,
+        )
+    except sqlite3.OperationalError:
+        # Keep the claim: part of the action may have happened, and a second press could start it twice.
+        logger.exception("chat action hit a locked database; leaving the card claimed")
+        outcome = "没有完成：数据库正忙"
+        follow_up_text = "刚才数据库正忙，这一步可能没有完成。请到「项目」页看一下；如果没有，再跟我说一次就行。"
+        follow_up_card = None
+        client_action = None
+        deferred_report_goal = None
 
     # Update final outcome string on the card.
     conn = store._connect(settings)
