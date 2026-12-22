@@ -143,7 +143,7 @@ export function useOnboarding({
     if (stepsOpenAtLoadRef.current === null) stepsOpenAtLoadRef.current = onboardingStepsOpen
     if (!stepsOpenAtLoadRef.current) return
     if (!onboardingStepsOpen) setChecklistFinished(true)
-  }, [checklistDismissed, initialLoaded, onboardingStepsOpen])
+  }, [checklistDismissed, initialLoaded, extrasLoaded, onboardingStepsOpen])
 
   return {
     modelConfigured,

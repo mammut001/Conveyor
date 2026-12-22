@@ -235,27 +235,37 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     try {
       const posted = await markInboxRead(token, runId);
       if (!posted.ok) throw postError(posted, '没能标成已读');
+      // Drop an in-flight poll, then paint read before the refetch returns.
+      fetchGen.current += 1;
       setItems((prev) =>
         prev.map((it) => (it.id === runId ? { ...it, read_at: new Date().toISOString() } : it))
       );
       setUnreadCount((c) => Math.max(0, c - 1));
       onUnreadChange?.(Math.max(0, unreadCount - 1));
     } catch {
-      // ignore
+      // The mark did not stick. Drop the poll that left before this click;
+      // the refetch below is the list the server has now.
+      fetchGen.current += 1;
     }
+    await fetchInbox();
   };
 
   const handleMarkAllRead = async () => {
     try {
       const posted = await markInboxAllRead(token);
       if (!posted.ok) throw postError(posted, '没能全部标为已读');
+      // Drop an in-flight poll, then paint read before the refetch returns.
+      fetchGen.current += 1;
       setItems((prev) =>
         prev.map((it) => ({ ...it, read_at: it.read_at || new Date().toISOString() }))
       );
       setUnreadCount(0);
       onUnreadChange?.(0);
+      await fetchInbox();
     } catch (err) {
+      fetchGen.current += 1;
       setError(friendlyError(err, '没能全部标为已读，请重试'));
+      await fetchInbox();
     }
   };
 
