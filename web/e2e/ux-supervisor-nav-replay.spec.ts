@@ -80,17 +80,34 @@ function createInitialRepos(): SupervisorRepo[] {
 async function installMockFixture(
   page: Page,
   options: {
+    repos?: SupervisorRepo[]
     goals?: GoalDetail[]
     tasks?: SupervisorTaskDetail[]
+    chatMessages?: unknown[]
+    savedContext?: { repoId: string; worktreeId: string }
   } = {},
 ) {
-  const repos = createInitialRepos()
+  const repos = options.repos || createInitialRepos()
   const goals = options.goals || []
   const tasks = options.tasks || []
+  const chatMessages = options.chatMessages || []
 
-  await page.addInitScript(token => {
-    sessionStorage.setItem('conveyor-token', token)
-  }, TOKEN)
+  await page.addInitScript(
+    ({ token, savedContext, chatSessionId }) => {
+      sessionStorage.setItem('conveyor-token', token)
+      if (savedContext && localStorage.getItem('conveyor-supervisor-context-v1') === null) {
+        localStorage.setItem('conveyor-supervisor-context-v1', JSON.stringify(savedContext))
+      }
+      if (chatSessionId) {
+        localStorage.setItem('conveyor-chat-session', chatSessionId)
+      }
+    },
+    {
+      token: TOKEN,
+      savedContext: options.savedContext,
+      chatSessionId: chatMessages.length > 0 ? 'web:web-console:default' : undefined,
+    },
+  )
 
   await page.route('**/api/**', async (route: Route) => {
     const request = route.request()
@@ -129,7 +146,7 @@ async function installMockFixture(
     if (path === '/api/takeover/status') return json({ available: false })
     if (path === '/api/screen/status') return json({ enabled: false, available: false })
     if (path === '/api/chat/history' && method === 'GET') {
-      return json({ session_id: url.searchParams.get('session_id'), messages: [] })
+      return json({ session_id: url.searchParams.get('session_id'), messages: chatMessages })
     }
 
     if (path === '/api/supervisor/capabilities' && method === 'GET') {
@@ -193,7 +210,10 @@ test('returning to the project page does not replay the last worktree navigation
     iterations_used: 1,
     iterations: [],
   }
-  await installMockFixture(page, { goals: [targetGoal] })
+  await installMockFixture(page, {
+    goals: [targetGoal],
+    savedContext: { repoId: 'repo-conveyor', worktreeId: 'wt-fix-console' },
+  })
 
   // Start on #tasks so SupervisorWorkspace is not yet mounted when the jump request is issued.
   await page.goto('/#tasks')
@@ -271,4 +291,84 @@ test('returning to the project page does not replay a navigation request without
   await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()
 
   await expect(page.getByRole('tab', { name: '任务与结果' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('returning to the project page keeps an archived project opened from a chat card', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  const archivedRepo: SupervisorRepo = {
+    id: 'repo-archived',
+    name: 'old-app',
+    path: '/srv/repos/old-app',
+    source_machine: 'dev-workstation',
+    validation_source: 'none',
+    archived_at: '2026-12-20T12:00:00+00:00',
+    worktrees: [
+      {
+        id: 'wt-old-main',
+        path: '/srv/repos/old-app',
+        branch: 'main',
+        head: '111111111111',
+        is_main: true,
+        managed: false,
+        locked: false,
+      },
+      {
+        id: 'wt-old-1',
+        path: '/srv/repos/old-app/.worktrees/wt-1',
+        branch: 'sup/wt-1',
+        head: '222222222222',
+        is_main: false,
+        managed: true,
+        locked: false,
+        chat_session_id: 'web:web-console:supwt-old-1',
+      },
+    ],
+  }
+  await installMockFixture(page, {
+    repos: [...createInitialRepos(), archivedRepo],
+    chatMessages: [
+      {
+        role: 'assistant',
+        text: '已创建项目 old-app。',
+        kind: 'action_card',
+        created_at: '2026-12-20T11:00:00+00:00',
+        action_card: {
+          id: 'card-old-app',
+          title: '项目已创建',
+          text: '已创建项目 old-app。',
+          used: false,
+          outcome: '',
+          buttons: [
+            {
+              id: 'act-open-old-app',
+              label: '打开项目',
+              action: 'open_project',
+              style: 'primary',
+              payload: { view: 'code', repo_id: 'repo-archived', worktree_id: 'wt-old-1' },
+            },
+          ],
+        },
+      },
+    ],
+  })
+
+  await page.goto('/#chat')
+  await page.getByRole('button', { name: '打开项目', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'old-app / sup/wt-1' })).toBeVisible()
+  await expect(page.locator('.sup-context-archived')).toContainText('这个项目已归档')
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '对话' }).click()
+  await expect(page.locator('.sup-workspace')).toHaveCount(0)
+
+  const reposLoaded = page.waitForResponse(
+    res => res.url().includes('/api/supervisor/repositories') && res.status() === 200,
+  )
+  await nav.getByRole('button', { name: /工作/ }).click()
+  await reposLoaded
+  await expect(page.locator('.sup-workspace')).toBeVisible()
+
+  await expect(page.getByRole('heading', { name: 'old-app / sup/wt-1' })).toBeVisible()
+  await expect(page.locator('.sup-context-archived')).toContainText('这个项目已归档')
 })

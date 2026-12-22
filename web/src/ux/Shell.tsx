@@ -1,4 +1,4 @@
-import { FormEvent, Suspense, lazy, useCallback, useState, type RefObject, type SetStateAction } from 'react'
+import { FormEvent, Suspense, lazy, useCallback, useRef, useState, type RefObject, type SetStateAction } from 'react'
 import { ChatPanel, type ChatPanelProps } from '../components/ChatPanel'
 import { AgentWorkspace } from '../components/AgentWorkspace'
 import { ConversationList, type ConversationRow } from '../components/ConversationList'
@@ -519,6 +519,7 @@ export function ConsoleShell({
     onSupervisorActivity: () => setSupervisorRefreshNonce(n => n + 1),
   }
 
+  const supervisorOpenedRepoRef = useRef('')
   const handleSupervisorNavHandled = useCallback((nonce: number) => {
     setSupervisorNavRequest(prev => (prev && prev.nonce === nonce ? null : prev))
   }, [setSupervisorNavRequest])
@@ -872,6 +873,7 @@ export function ConsoleShell({
                 workersData={workersData}
                 navigationRequest={supervisorNavRequest}
                 onNavigationHandled={handleSupervisorNavHandled}
+                openedRepoRef={supervisorOpenedRepoRef}
                 onRepositoriesChange={setSupervisorRepos}
               />
             </Suspense>

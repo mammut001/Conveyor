@@ -2249,6 +2249,7 @@ export function SupervisorWorkspace({
   workersData,
   navigationRequest,
   onNavigationHandled,
+  openedRepoRef,
   onRepositoriesChange,
 }: {
   token: string
@@ -2259,6 +2260,8 @@ export function SupervisorWorkspace({
   workersData?: SupervisorWorkersData
   navigationRequest?: SupervisorNavigationRequest | null
   onNavigationHandled?: (nonce: number) => void
+  /** Optional ref held above the lazy-loaded workspace so an opened archived repo survives remounts. */
+  openedRepoRef?: { current: string }
   onRepositoriesChange?: (repos: SupervisorRepo[]) => void
 }) {
   const narrowViewport = useMediaQuery('(max-width: 900px)')
@@ -2271,7 +2274,9 @@ export function SupervisorWorkspace({
   const savedContext = useMemo(() => loadSavedContext(), [])
   const [selectedRepoId, setSelectedRepoId] = useState(savedContext.repoId)
   // Repo the owner opened through a navigation request (chat card) this session; an archived one stays selected.
-  const navOpenedRepoIdRef = useRef('')
+  // Use the caller's ref when provided so it outlives remounts when leaving and returning to 项目.
+  const localNavOpenedRepoIdRef = useRef('')
+  const navOpenedRepoIdRef = openedRepoRef ?? localNavOpenedRepoIdRef
   const [selectedWorktreeId, setSelectedWorktreeId] = useState(savedContext.worktreeId)
 
   const userPickedContextRef = useRef(false)
