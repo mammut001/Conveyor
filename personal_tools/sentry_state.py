@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,67 @@ SOURCE_LABELS = {
     "repo.ci": "自动构建",
 }
 SEVERITY_LABELS = {"critical": "严重", "warning": "警告", "info": "提示"}
+
+PAUSE_HOURS_HINT = "请输入大于 0 的小时数，例如 5。"
+
+
+def resolve_source_names(name: str) -> list[str]:
+    """Map a mute name to known source keys.
+
+    A name with no dot matches ``host.<name>`` and any other known source
+    whose last segment is the same. A dotted name matches only that full key.
+    """
+    cleaned = name.strip().lower()
+    if not cleaned:
+        return []
+    if "." in cleaned:
+        return [cleaned] if cleaned in SOURCE_LABELS else []
+    matched: list[str] = []
+    host_key = f"host.{cleaned}"
+    if host_key in SOURCE_LABELS:
+        matched.append(host_key)
+    for key in SOURCE_LABELS:
+        if key != host_key and key.rsplit(".", 1)[-1] == cleaned:
+            matched.append(key)
+    return matched
+
+
+def unknown_source_text(name: str) -> str:
+    shorts: list[str] = []
+    for key in SOURCE_LABELS:
+        short = key.rsplit(".", 1)[-1]
+        if short not in shorts:
+            shorts.append(short)
+    shown = name.strip() or "（空）"
+    brief = "、".join(shorts)
+    known = "、".join(SOURCE_LABELS)
+    return f"未知告警源 `{shown}`。可用：{brief}，或完整名称 {known}。"
+
+
+def acceptable_pause_hours(hours: float) -> bool:
+    """True when hours is finite and can be added to a timestamp."""
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+        return False
+    if not math.isfinite(hours) or hours <= 0:
+        return False
+    try:
+        timedelta(hours=float(hours))
+    except (OverflowError, ValueError):
+        return False
+    return True
+
+
+def parse_pause_hours(value: Any, *, default: float = 24.0) -> float | None:
+    """Hours to pause. Blank means the default; anything unusable is None."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    try:
+        hours = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not acceptable_pause_hours(hours):
+        return None
+    return hours
 
 
 @dataclass
@@ -100,6 +162,8 @@ class SentryState:
             return self.is_paused
 
     def pause(self, hours: float = 24.0) -> str:
+        if not acceptable_pause_hours(hours):
+            raise ValueError("pause hours must be finite and > 0")
         self.is_paused = True
         until_dt = datetime.now(timezone.utc) + timedelta(hours=hours)
         self.paused_until = until_dt.isoformat()
@@ -109,18 +173,51 @@ class SentryState:
         self.is_paused = False
         self.paused_until = None
 
-    def mute(self, source: str) -> bool:
-        source = source.strip().lower()
-        if source not in self.muted_sources:
-            self.muted_sources.append(source)
-            return True
-        return False
+    def mute(self, source: str) -> bool | None:
+        """Mute a source. None when the name is unknown; False when already muted."""
+        cleaned = source.strip().lower()
+        keys = resolve_source_names(cleaned)
+        if not keys:
+            return None
+        changed = False
+        # A file may still hold the short name from before resolution.
+        alias_shorts = {key.rsplit(".", 1)[-1] for key in keys}
+        alias_shorts.add(cleaned)
+        alias_shorts.difference_update(keys)
+        if any(str(item).strip().lower() in alias_shorts for item in self.muted_sources):
+            self.muted_sources = [
+                item for item in self.muted_sources
+                if str(item).strip().lower() not in alias_shorts
+            ]
+            changed = True
+        for key in keys:
+            if key not in self.muted_sources:
+                self.muted_sources.append(key)
+                changed = True
+        return changed
 
-    def unmute(self, source: str) -> bool:
-        source = source.strip().lower()
-        if source in self.muted_sources:
-            self.muted_sources.remove(source)
-            return True
+    def unmute(self, source: str) -> bool | None:
+        """Unmute a source. None when the name is unknown."""
+        cleaned = source.strip().lower()
+        keys = resolve_source_names(cleaned)
+        if not keys:
+            return None
+        drop = set(keys)
+        drop.add(cleaned)
+        drop.update(key.rsplit(".", 1)[-1] for key in keys)
+        kept = [item for item in self.muted_sources if str(item).strip().lower() not in drop]
+        if len(kept) == len(self.muted_sources):
+            return False
+        self.muted_sources = kept
+        return True
+
+    def source_is_muted(self, source: str) -> bool:
+        """True when this alert source is muted, including a stored short name."""
+        wanted = source.strip().lower()
+        for item in self.muted_sources:
+            cleaned = str(item).strip().lower()
+            if cleaned == wanted or wanted in resolve_source_names(cleaned):
+                return True
         return False
 
     def can_alert(self, fingerprint: str, cooldown_seconds: float) -> bool:

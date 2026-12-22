@@ -343,18 +343,18 @@ def check_services(settings: Settings) -> list[SentryAlert]:
         return alerts
 
     for service in monitored:
-        unit = service
-        if not (unit.endswith(".service") or unit.endswith(".timer")):
-            check_timer = subprocess.run(
-                ["systemctl", "is-active", f"{service}.timer"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if check_timer.stdout.strip() == "active":
-                unit = f"{service}.timer"
-
         try:
+            unit = service
+            if not (unit.endswith(".service") or unit.endswith(".timer")):
+                check_timer = subprocess.run(
+                    ["systemctl", "is-active", f"{service}.timer"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if check_timer.stdout.strip() == "active":
+                    unit = f"{service}.timer"
+
             res = subprocess.run(
                 ["systemctl", "is-active", unit],
                 capture_output=True,

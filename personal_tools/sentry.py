@@ -23,8 +23,12 @@ from personal_tools.sentry_state import (
     STATE_FILE,
     SOURCE_LABELS,
     SEVERITY_LABELS,
+    PAUSE_HOURS_HINT,
     SentryAlert,
     SentryState,
+    parse_pause_hours,
+    resolve_source_names,
+    unknown_source_text,
 )
 from personal_tools.sentry_checks import (
     _UNIT_STATES,
@@ -107,8 +111,8 @@ def run_sentry_patrol(
     suppressed: list[SentryAlert] = []
 
     for alert in raw_alerts:
-        # Check muted sources
-        if alert.source in state.muted_sources:
+        # Check muted sources (a stored short name matches host.<name> too).
+        if state.source_is_muted(alert.source):
             suppressed.append(alert)
             continue
         # Check cooldown
@@ -122,7 +126,14 @@ def run_sentry_patrol(
 
     if not dry_run:
         state.last_patrol_at = datetime.now(timezone.utc).isoformat()
-        state.save(settings)
+        # Pause and mute belong to the owner. Reload them so a command that
+        # landed while the checks were running is not overwritten.
+        current = SentryState.load(settings)
+        current.last_patrol_at = state.last_patrol_at
+        current.last_alert_at = state.last_alert_at
+        current.recent_alerts = state.recent_alerts
+        current.total_alerts_count = state.total_alerts_count
+        current.save(settings)
 
     return to_deliver, suppressed
 
@@ -243,7 +254,9 @@ def send_owner_feishu(settings: Settings, text: str, *, label: str = "") -> bool
     if not open_id or not getattr(settings, "lark_app_id", None):
         return False
     try:
-        _send_feishu_text(settings, open_id, text)
+        sent = _send_feishu_text(settings, open_id, text)
+        if sent is False:
+            return False
         logger.info("Delivered message to Feishu user %s%s", open_id, _label_suffix(label))
         return True
     except Exception as exc:
@@ -265,8 +278,27 @@ def send_owner_message(settings: Settings, text: str, *, label: str = "") -> int
     return delivered
 
 
+def _feishu_code(payload: dict) -> int:
+    """Feishu business code. Non-numeric values count as a failure."""
+    try:
+        return int(payload.get("code", 0))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _read_feishu_json(resp) -> dict:
+    data = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("飞书接口返回异常")
+    return data
+
+
 def _send_feishu_text(settings: Settings, open_id: str, text: str) -> None:
-    """Send a plain text message to one Feishu open_id via OpenAPI."""
+    """Send a plain text message to one Feishu open_id via OpenAPI.
+
+    Raises when there is no tenant token or the reply code is non-zero.
+    The error text never includes the token or the app secret.
+    """
     import urllib.request
     token_url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
     req_data = json.dumps({
@@ -275,11 +307,11 @@ def _send_feishu_text(settings: Settings, open_id: str, text: str) -> None:
     }).encode("utf-8")
     req = urllib.request.Request(token_url, data=req_data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        token = res.get("tenant_access_token")
-
-    if not token:
-        return
+        res = _read_feishu_json(resp)
+    token = res.get("tenant_access_token")
+    token_code = _feishu_code(res)
+    if token_code != 0 or not token:
+        raise RuntimeError(f"飞书租户令牌获取失败（code={token_code}）")
 
     msg_url = "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id"
     content = json.dumps({"text": text})
@@ -293,7 +325,11 @@ def _send_feishu_text(settings: Settings, open_id: str, text: str) -> None:
         data=payload,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
     )
-    urllib.request.urlopen(send_req, timeout=10)
+    with urllib.request.urlopen(send_req, timeout=10) as resp:
+        reply = _read_feishu_json(resp)
+    reply_code = _feishu_code(reply)
+    if reply_code != 0:
+        raise RuntimeError(f"飞书发信失败（code={reply_code}）")
 
 
 # -----------------------------------------------------------------------------
@@ -350,6 +386,37 @@ def teammate_status_text(settings: Settings) -> str:
     return "\n".join(lines)
 
 
+def _report_timezone(settings: Settings):
+    """Zone the pulse already uses: the configured user zone, otherwise UTC."""
+    user_tz = getattr(settings, "user_timezone", "America/Toronto")
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(user_tz)
+    except Exception:
+        return timezone.utc
+
+
+def _alerts_on_report_day(alerts: list[dict], tz, now: datetime) -> list[dict]:
+    """Alerts whose timestamp falls on ``now``'s date in the report timezone."""
+    today = now.astimezone(tz).date()
+    matched: list[dict] = []
+    for item in alerts:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("created_at")
+        if not raw:
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if stamp.astimezone(tz).date() == today:
+            matched.append(item)
+    return matched
+
+
 def teammate_daily_pulse(
     settings: Settings,
     mode: str = "auto",
@@ -357,13 +424,9 @@ def teammate_daily_pulse(
 ) -> str:
     """Generate an autonomous morning standup or evening summary pulse."""
     now = datetime.now(timezone.utc)
+    report_tz = _report_timezone(settings)
     if mode in ("auto", ""):
-        user_tz = getattr(settings, "user_timezone", "America/Toronto")
-        try:
-            from zoneinfo import ZoneInfo
-            loc_hour = now.astimezone(ZoneInfo(user_tz)).hour
-        except Exception:
-            loc_hour = now.hour
+        loc_hour = now.astimezone(report_tz).hour
         mode = "morning" if loc_hour < 14 else "evening"
 
     is_morning = mode == "morning"
@@ -448,9 +511,10 @@ def teammate_daily_pulse(
         ])
     else:
         lines.append("\n📊 **今日工作与状态总结：**")
-        if state.recent_alerts:
-            lines.append(f"• 今日守护处置事件: {len(state.recent_alerts)} 条")
-            for a in state.recent_alerts[:2]:
+        today_alerts = _alerts_on_report_day(state.recent_alerts, report_tz, now)
+        if today_alerts:
+            lines.append(f"• 今日守护处置事件: {len(today_alerts)} 条")
+            for a in today_alerts[:2]:
                 lines.append(f"  - [{SOURCE_LABELS.get(a.get('source'), a.get('source'))}] {a.get('title')}")
         else:
             lines.append("• 今日系统平稳运行，未发生严重报警")
@@ -494,12 +558,10 @@ def run_teammate_command(settings: Settings, arg: str) -> str:
         return "\n".join(lines)
 
     elif subcmd == "pause":
-        hours = 24.0
-        if len(parts) > 1:
-            try:
-                hours = float(parts[1])
-            except ValueError:
-                pass
+        raw = parts[1] if len(parts) > 1 else None
+        hours = parse_pause_hours(raw)
+        if hours is None:
+            return PAUSE_HOURS_HINT
         until_iso = state.pause(hours)
         state.save(settings)
         until_display = until_iso[:16].replace("T", " ")
@@ -514,19 +576,27 @@ def run_teammate_command(settings: Settings, arg: str) -> str:
         if len(parts) < 2:
             return "用法：`/teammate mute <source>`（例如：`/teammate mute disk`、`/teammate mute cpu`）"
         source = parts[1].lower()
-        if state.mute(source):
+        changed = state.mute(source)
+        if changed is None:
+            return unknown_source_text(source)
+        shown = "、".join(resolve_source_names(source))
+        if changed:
             state.save(settings)
-            return f"🔇 已静音告警源 `{source}`。后续将不再主动推送该项预警。"
-        return f"ℹ️ 告警源 `{source}` 已处于静音列表中。"
+            return f"🔇 已静音告警源 `{shown}`。后续将不再主动推送该项预警。"
+        return f"ℹ️ 告警源 `{shown}` 已处于静音列表中。"
 
     elif subcmd == "unmute":
         if len(parts) < 2:
             return "用法：`/teammate unmute <source>`"
         source = parts[1].lower()
-        if state.unmute(source):
+        changed = state.unmute(source)
+        if changed is None:
+            return unknown_source_text(source)
+        shown = "、".join(resolve_source_names(source))
+        if changed:
             state.save(settings)
-            return f"🔔 已取消静音告警源 `{source}`。"
-        return f"⚠️ 告警源 `{source}` 不在静音列表中。"
+            return f"🔔 已取消静音告警源 `{shown}`。"
+        return f"⚠️ 告警源 `{shown}` 不在静音列表中。"
 
     else:
         return f"未知子命令 `{subcmd}`。支持：`/teammate status`、`/teammate check`、`/teammate pulse`、`/teammate pause`、`/teammate resume`、`/teammate mute`。"
