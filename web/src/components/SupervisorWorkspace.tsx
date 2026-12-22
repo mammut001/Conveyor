@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type TaskSuggestion } from './ChatPanel'
 import {
   RETRY_LOCKED_NOTE,
@@ -24,7 +24,6 @@ import {
   isMissingWorktree,
   worktreeBadgeInfo,
 } from '../supervisor/format'
-import { ROLE_META } from '../supervisor/labels'
 import { reconcileSelection } from '../supervisor/landing'
 import { mergeRepositories } from '../supervisor/mergeRepositories'
 import { ProjectIntro } from '../supervisor/ProjectIntro'
@@ -32,39 +31,29 @@ import { SupervisorRepoSidebar } from '../supervisor/RepoSidebar'
 import { SupervisorRunHistory } from '../supervisor/RunHistory'
 import { SelectedTaskCard } from '../supervisor/SelectedTaskCard'
 import {
-  computeFingerprint,
-  generateRequestId,
-  loadPendingDispatch,
   loadSavedContext,
   saveContext,
-  savePendingDispatch,
 } from '../supervisor/storage'
 import { SupervisorTechnicalDetails } from '../supervisor/TaskDetails'
 import {
   DIFF_VISIBLE_STATES,
   MERGE_DONE_STATES,
   WORKTREE_INFLIGHT_TASK_STATES,
-  isTaskInWorktreeContext,
-  taskStateLocksWorktree,
 } from '../supervisor/taskState'
 import type {
   PendingDispatch,
-  RoleOverrideEntry,
-  RoleOverrides,
   SupervisorCapabilities,
-  SupervisorDeployment,
   SupervisorNavigationRequest,
   SupervisorRepo,
-  SupervisorRoleKey,
   SupervisorTask,
-  SupervisorTaskDetail,
   SupervisorWorkersData,
-  SupervisorWorktree,
-  WorktreeDataSnapshot,
 } from '../supervisor/types'
 import { useDispatchDrafts } from '../supervisor/useDispatchDrafts'
 import { useRepositoryActions } from '../supervisor/useRepositoryActions'
 import { useSupervisorApi } from '../supervisor/useSupervisorApi'
+import { useEffectiveRoles } from '../supervisor/useEffectiveRoles'
+import { useTaskActions } from '../supervisor/useTaskActions'
+import { useWorktreeData } from '../supervisor/useWorktreeData'
 import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '../supervisor/WorktreeCards'
 
 export type {
@@ -156,23 +145,13 @@ export function SupervisorWorkspace({
   const [openCreateForRepoId, setOpenCreateForRepoId] = useState('')
   const [retryPrepNote, setRetryPrepNote] = useState('')
 
-  // Per-context isolated data snapshots
-  const [dataByContext, setDataByContext] = useState<Record<string, WorktreeDataSnapshot>>({})
   const [pendingByContext, setPendingByContext] = useState<Record<string, PendingDispatch | null>>({})
 
-  // Action busy/error states scoped to current context
-  const [dispatchBusy, setDispatchBusy] = useState(false)
   const [dispatchError, setDispatchError] = useState('')
-  // When the executor itself fails its pre-flight check the start is rejected with this code;
-  // the error area then offers a shortcut to the 执行者 page instead of a bare sentence.
-  const [dispatchErrorCode, setDispatchErrorCode] = useState('')
-  const [cancelBusyTaskId, setCancelBusyTaskId] = useState('')
-  const [deployBusy, setDeployBusy] = useState(false)
   const [deployError, setDeployError] = useState('')
 
   const contextGenRef = useRef(0)
   const contextAbortRef = useRef<AbortController | null>(null)
-  const pollInFlightRef = useRef(false)
   const goalInputRef = useRef<HTMLTextAreaElement>(null)
   // 「查看这一轮的任务」切回任务页后，把这一轮的任务卡片滚进可视区，
   // 免得老板一落地正对着上面的派发表单。
@@ -188,10 +167,6 @@ export function SupervisorWorkspace({
     [selectedRepo, selectedWorktreeId],
   )
   const contextKey = selectedRepo && selectedWorktree ? `${selectedRepo.id}:${selectedWorktree.id}` : ''
-  const activeContextKeyRef = useRef(contextKey)
-  activeContextKeyRef.current = contextKey
-  const dataByContextRef = useRef(dataByContext)
-  dataByContextRef.current = dataByContext
 
   const apiCall = useSupervisorApi(token)
 
@@ -270,143 +245,30 @@ export function SupervisorWorkspace({
     }
   }, [apiCall])
 
-  // Load tasks, task detail, and deployments for the active (repoId, worktreeId) context with race protection
-  const loadContextData = useCallback(async (repo: SupervisorRepo, worktree: SupervisorWorktree, isPoll = false) => {
-    if (!token) return
-    if (isPoll && pollInFlightRef.current) return
-    const targetKey = `${repo.id}:${worktree.id}`
-    const gen = isPoll ? contextGenRef.current : ++contextGenRef.current
-    if (!isPoll) {
-      contextAbortRef.current?.abort()
-    }
-    const controller = new AbortController()
-    if (!isPoll) contextAbortRef.current = controller
-    if (isPoll) pollInFlightRef.current = true
-
-    try {
-      const query = `repo_id=${encodeURIComponent(repo.id)}&worktree_id=${encodeURIComponent(worktree.id)}`
-      const taskRes = await apiCall<{ tasks: SupervisorTask[]; count?: number }>(
-        `/api/supervisor/tasks?${query}`,
-        { signal: controller.signal },
-      )
-      if (controller.signal.aborted || gen !== contextGenRef.current || activeContextKeyRef.current !== targetKey) return
-
-      const rawTasks = Array.isArray(taskRes.tasks) ? taskRes.tasks : []
-      // Ensure client-side context isolation even if a backend ignores query filters
-      const scopedTasks = rawTasks.filter(t => isTaskInWorktreeContext(t, repo, worktree))
-
-      const defaultTaskId =
-        (worktree.active_task_id && scopedTasks.some(t => t.id === worktree.active_task_id) ? worktree.active_task_id : '')
-        || scopedTasks[0]?.id
-        || ''
-
-      const existingBefore = dataByContextRef.current[targetKey]
-      const keepSelectionBefore = Boolean(
-        existingBefore?.userSelected
-        && existingBefore.selectedTaskId
-        && scopedTasks.some(t => t.id === existingBefore.selectedTaskId),
-      )
-      const targetTaskId = keepSelectionBefore ? existingBefore!.selectedTaskId : defaultTaskId
-      setDataByContext(prev => {
-        const existing = prev[targetKey]
-        const keepUserSelection = Boolean(
-          existing?.userSelected
-          && existing.selectedTaskId
-          && scopedTasks.some(t => t.id === existing.selectedTaskId),
-        )
-        const preferredTaskId = keepUserSelection ? existing!.selectedTaskId : defaultTaskId
-        return {
-          ...prev,
-          [targetKey]: {
-            tasks: scopedTasks,
-            selectedTaskId: preferredTaskId,
-            userSelected: keepUserSelection,
-            taskDetail: existing?.taskDetail?.id === preferredTaskId ? existing.taskDetail : null,
-            deployments: existing?.deployments || [],
-            loaded: true,
-            error: '',
-          },
-        }
-      })
-
-      const [detailRes, deployRes] = await Promise.allSettled([
-        targetTaskId
-          ? apiCall<SupervisorTaskDetail>(`/api/supervisor/tasks/${encodeURIComponent(targetTaskId)}`, { signal: controller.signal })
-          : Promise.resolve(null),
-        apiCall<{ deployments: SupervisorDeployment[] }>(
-          `/api/supervisor/deployments${targetTaskId ? `?task_id=${encodeURIComponent(targetTaskId)}` : ''}`,
-          { signal: controller.signal },
-        ),
-      ])
-
-      if (controller.signal.aborted || gen !== contextGenRef.current || activeContextKeyRef.current !== targetKey) return
-
-      setDataByContext(prev => {
-        const current = prev[targetKey]
-        if (!current || current.selectedTaskId !== targetTaskId) return prev
-        return {
-          ...prev,
-          [targetKey]: {
-            ...current,
-            taskDetail: detailRes.status === 'fulfilled' && detailRes.value ? detailRes.value : current.taskDetail,
-            deployments: deployRes.status === 'fulfilled' && Array.isArray(deployRes.value.deployments)
-              ? deployRes.value.deployments
-              : current.deployments,
-          },
-        }
-      })
-
-      // Sidebar worktree badges come from GET /repositories; unlock state can lag until poll refresh.
-      if (isPoll && (worktree.locked || worktree.active_task_id)) {
-        const hasLockingTask = scopedTasks.some(t => taskStateLocksWorktree(t.state))
-        if (!hasLockingTask) {
-          void refreshRepositories()
-        }
-      }
-    } catch (err) {
-      if (controller.signal.aborted || gen !== contextGenRef.current || activeContextKeyRef.current !== targetKey) return
-      const msg = err instanceof Error ? err.message : '读取工作目录任务失败'
-      setDataByContext(prev => ({
-        ...prev,
-        [targetKey]: {
-          tasks: prev[targetKey]?.tasks || [],
-          selectedTaskId: prev[targetKey]?.selectedTaskId || '',
-          userSelected: prev[targetKey]?.userSelected,
-          taskDetail: prev[targetKey]?.taskDetail || null,
-          deployments: prev[targetKey]?.deployments || [],
-          loaded: true,
-          error: msg,
-        },
-      }))
-    } finally {
-      if (isPoll) pollInFlightRef.current = false
-    }
-  }, [apiCall, refreshRepositories, token])
-
   useEffect(() => {
     if (!active) return
     void loadBootstrap()
   }, [active, loadBootstrap])
 
-  useEffect(() => {
-    if (!active || !selectedRepo || !selectedWorktree) return
-    const key = `${selectedRepo.id}:${selectedWorktree.id}`
-    setPendingByContext(prev => (key in prev ? prev : { ...prev, [key]: loadPendingDispatch(key) }))
-    void loadContextData(selectedRepo, selectedWorktree, false)
-    return () => {
-      contextAbortRef.current?.abort()
-    }
-  }, [active, loadContextData, selectedRepo, selectedWorktree])
-
-  // Clean background polling while Code workspace is visible
-  useEffect(() => {
-    if (!active || !selectedRepo || !selectedWorktree) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return
-      void loadContextData(selectedRepo, selectedWorktree, true)
-    }, 4_000)
-    return () => window.clearInterval(timer)
-  }, [active, loadContextData, selectedRepo, selectedWorktree])
+  const {
+    setDataByContext,
+    loadContextData,
+    currentSnapshot,
+    selectedTask,
+    selectedTaskDetail,
+    handleSelectTask,
+  } = useWorktreeData({
+    apiCall,
+    token,
+    active,
+    selectedRepo,
+    selectedWorktree,
+    contextKey,
+    contextGenRef,
+    contextAbortRef,
+    refreshRepositories,
+    setPendingByContext,
+  })
 
   const loadBootstrapRef = useRef(loadBootstrap)
   loadBootstrapRef.current = loadBootstrap
@@ -543,121 +405,17 @@ export function SupervisorWorkspace({
 
   const { setDraftsByContext, currentDraft, updateCurrentDraft } = useDispatchDrafts(contextKey)
 
-  // Effective roles for the current worktree (combining capability defaults + per-worktree overrides, NEVER silently falling back to a different provider)
-  const effectiveRoles: RoleOverrides = useMemo(() => {
-    const overrides = currentDraft.roleOverrides || {}
-    const buildRole = (key: SupervisorRoleKey): RoleOverrideEntry => {
-      const override = overrides[key]
-      const capRole = capabilities?.roles?.[key]
-      return {
-        executor: override?.executor !== undefined ? override.executor : (capRole?.executor || ''),
-        model: override?.model !== undefined ? override.model : (capRole?.model || ''),
-      }
-    }
-    return {
-      analyst: buildRole('analyst'),
-      implementer: buildRole('implementer'),
-      reviewer: buildRole('reviewer'),
-    }
-  }, [capabilities?.roles, currentDraft.roleOverrides])
-
-  const handleRoleChange = useCallback((role: SupervisorRoleKey, patch: Partial<RoleOverrideEntry>) => {
-    if (!contextKey) return
-    setDraftsByContext(prev => {
-      const cur = prev[contextKey] || { goal: '', acceptanceCriteria: '' }
-      const prevRole = cur.roleOverrides?.[role] || effectiveRoles[role]
-      return {
-        ...prev,
-        [contextKey]: {
-          ...cur,
-          roleOverrides: {
-            ...(cur.roleOverrides || {}),
-            [role]: { ...prevRole, ...patch },
-          },
-        },
-      }
-    })
-  }, [contextKey, effectiveRoles])
-
-  const currentSnapshot: WorktreeDataSnapshot = useMemo(() => {
-    if (!contextKey) {
-      return { tasks: [], selectedTaskId: '', taskDetail: null, deployments: [], loaded: false, error: '' }
-    }
-    return dataByContext[contextKey] || {
-      tasks: [],
-      selectedTaskId: '',
-      taskDetail: null,
-      deployments: [],
-      loaded: false,
-      error: '',
-    }
-  }, [contextKey, dataByContext])
-
-  const selectedTask = useMemo(() => {
-    const tasks = currentSnapshot.tasks
-    return tasks.find(t => t.id === currentSnapshot.selectedTaskId) || tasks[0] || null
-  }, [currentSnapshot.selectedTaskId, currentSnapshot.tasks])
-
-  const selectedTaskDetail = useMemo(() => {
-    if (!selectedTask) return null
-    return currentSnapshot.taskDetail?.id === selectedTask.id ? currentSnapshot.taskDetail : null
-  }, [currentSnapshot.taskDetail, selectedTask])
+  const { effectiveRoles, handleRoleChange, unavailableRoleReasons } = useEffectiveRoles({
+    capabilities,
+    contextKey,
+    currentDraft,
+    setDraftsByContext,
+  })
 
   // 「改动」：只有这一轮已经结束（完成 / 失败 / 在等你）时才值得看改了什么，
   // 选中任务时才去读差异（懒加载），读完按任务 id 缓存。
   const changesReady = Boolean(selectedTask) && DIFF_VISIBLE_STATES.includes((selectedTask?.state || '').trim().toLowerCase())
   const taskDiff = useSupervisorDiff(apiCall, 'task', selectedTask?.id || '', changesReady)
-
-  const handleSelectTask = useCallback(async (taskId: string) => {
-    if (!contextKey || !selectedRepo || !selectedWorktree) return
-    const targetKey = contextKey
-    setDataByContext(prev => ({
-      ...prev,
-      [targetKey]: {
-        ...(prev[targetKey] || { tasks: [], deployments: [], loaded: true, error: '', taskDetail: null }),
-        selectedTaskId: taskId,
-        userSelected: true,
-      },
-    }))
-    try {
-      const [detail, deployRes] = await Promise.all([
-        apiCall<SupervisorTaskDetail>(`/api/supervisor/tasks/${encodeURIComponent(taskId)}`),
-        apiCall<{ deployments: SupervisorDeployment[] }>(`/api/supervisor/deployments?task_id=${encodeURIComponent(taskId)}`).catch(() => ({ deployments: [] })),
-      ])
-      if (activeContextKeyRef.current !== targetKey) return
-      setDataByContext(prev => {
-        const cur = prev[targetKey]
-        if (!cur || cur.selectedTaskId !== taskId) return prev
-        return {
-          ...prev,
-          [targetKey]: {
-            ...cur,
-            taskDetail: detail,
-            deployments: Array.isArray(deployRes.deployments) ? deployRes.deployments : cur.deployments,
-          },
-        }
-      })
-    } catch {
-      // Keep summary row selected even if detail fetch fails
-    }
-  }, [apiCall, contextKey, selectedRepo, selectedWorktree])
-
-  // Check if any selected role is marked unavailable
-  const unavailableRoleReasons = useMemo(() => {
-    if (!capabilities) return []
-    const reasons: string[] = []
-    for (const { key, label } of ROLE_META) {
-      const chosen = effectiveRoles[key].executor
-      const execInfo = (capabilities.executors || []).find(e => e.name === chosen)
-      const capRole = capabilities.roles?.[key]
-      const available = execInfo ? execInfo.available : (capRole?.executor === chosen ? capRole.available : true)
-      const reason = execInfo?.reason || (capRole?.executor === chosen ? capRole.reason : undefined)
-      if (!available) {
-        reasons.push(`${label}（${chosen || '未指定'}）不可用${reason ? `：${reason}` : ''}`)
-      }
-    }
-    return reasons
-  }, [capabilities, effectiveRoles])
 
   const isReadOnlyWorktree = Boolean(selectedWorktree && (selectedWorktree.is_main || !selectedWorktree.managed))
   // 文件夹丢了的工作目录：分支还在，但服务器上没有目录可写，先恢复再派发。
@@ -686,270 +444,39 @@ export function SupervisorWorkspace({
     && !hasActiveGoalInWorktree
     && latestTaskDone
 
-  const currentPending = contextKey ? (pendingByContext[contextKey] || null) : null
-
-  const handleCreateAndDispatch = useCallback(async (event: FormEvent) => {
-    event.preventDefault()
-    if (!selectedRepo || !selectedWorktree || !contextKey || dispatchBusy) return
-    const goal = currentDraft.goal.trim()
-    if (!goal || isReadOnlyWorktree || isMissingWorktreeSelected || isLockedWorktree || unavailableRoleReasons.length > 0) return
-
-    const criteria = currentDraft.acceptanceCriteria.trim()
-    const sessionId = currentDraft.preparedSessionId || selectedWorktree.chat_session_id || undefined
-    const rolesPayload: Record<SupervisorRoleKey, { executor: string; model?: string }> = {
-      analyst: {
-        executor: effectiveRoles.analyst.executor,
-        ...(effectiveRoles.analyst.model.trim() ? { model: effectiveRoles.analyst.model.trim() } : {}),
-      },
-      implementer: {
-        executor: effectiveRoles.implementer.executor,
-        ...(effectiveRoles.implementer.model.trim() ? { model: effectiveRoles.implementer.model.trim() } : {}),
-      },
-      reviewer: {
-        executor: effectiveRoles.reviewer.executor,
-        ...(effectiveRoles.reviewer.model.trim() ? { model: effectiveRoles.reviewer.model.trim() } : {}),
-      },
-    }
-
-    const fp = computeFingerprint({
-      repoId: selectedRepo.id,
-      worktreeId: selectedWorktree.id,
-      goal,
-      criteria,
-      roles: rolesPayload,
-    })
-
-    const existingPending = pendingByContext[contextKey] || loadPendingDispatch(contextKey)
-    let pending: PendingDispatch
-    if (existingPending && existingPending.fingerprint === fp) {
-      pending = { ...existingPending }
-    } else {
-      pending = { fingerprint: fp, requestId: generateRequestId() }
-    }
-    savePendingDispatch(contextKey, pending)
-    setPendingByContext(prev => ({ ...prev, [contextKey]: pending }))
-
-    setDispatchBusy(true)
-    setDispatchError('')
-    setDispatchErrorCode('')
-    try {
-      let taskId = pending.taskId
-      if (!taskId) {
-        const created = await apiCall<SupervisorTask>('/api/supervisor/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            goal,
-            repo_id: selectedRepo.id,
-            worktree_id: selectedWorktree.id,
-            ...(criteria ? { acceptance_criteria: criteria } : {}),
-            ...(sessionId ? { session_id: sessionId } : {}),
-            request_id: pending.requestId,
-          }),
-        })
-        taskId = created.id
-        pending = { ...pending, taskId }
-        savePendingDispatch(contextKey, pending)
-        setPendingByContext(prev => ({ ...prev, [contextKey]: pending }))
-      }
-
-      const dispatched = await apiCall<SupervisorTask>(
-        `/api/supervisor/tasks/${encodeURIComponent(taskId)}/dispatch`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(criteria ? { acceptance_criteria: criteria } : {}),
-            roles: rolesPayload,
-          }),
-        },
-      )
-
-      // Clear pending record & goal draft on successful dispatch
-      savePendingDispatch(contextKey, null)
-      setPendingByContext(prev => ({ ...prev, [contextKey]: null }))
-      updateCurrentDraft({ goal: '', acceptanceCriteria: '', fromSuggestion: false, preparedSessionId: undefined, handoffMode: undefined })
-      setRetryPrepNote('')
-
-      setDataByContext(prev => {
-        const cur = prev[contextKey]
-        const prevTasks = cur?.tasks || []
-        const updatedTasks = [dispatched, ...prevTasks.filter(t => t.id !== dispatched.id)]
-        return {
-          ...prev,
-          [contextKey]: {
-            tasks: updatedTasks,
-            selectedTaskId: dispatched.id,
-            taskDetail: dispatched,
-            deployments: cur?.deployments || [],
-            loaded: true,
-            error: '',
-          },
-        }
-      })
-
-      void loadContextData(selectedRepo, selectedWorktree, false)
-    } catch (err) {
-      const code = (err as { code?: string } | null)?.code || ''
-      setDispatchErrorCode(code === 'executor_check_failed' ? code : '')
-      setDispatchError(err instanceof Error ? err.message : '任务派发失败，请点击重试')
-    } finally {
-      setDispatchBusy(false)
-    }
-  }, [
+  const {
+    dispatchBusy,
+    dispatchErrorCode,
+    cancelBusyTaskId,
+    deployBusy,
+    currentPending,
+    handleCreateAndDispatch,
+    handleCancelTask,
+    handleContinueWaitingTask,
+    handleStartDeploy,
+  } = useTaskActions({
     apiCall,
     contextKey,
-    currentDraft.acceptanceCriteria,
-    currentDraft.goal,
-    currentDraft.preparedSessionId,
-    dispatchBusy,
-    effectiveRoles,
-    isLockedWorktree,
-    isMissingWorktreeSelected,
-    isReadOnlyWorktree,
-    loadContextData,
-    pendingByContext,
     selectedRepo,
     selectedWorktree,
-    unavailableRoleReasons.length,
+    currentDraft,
     updateCurrentDraft,
-  ])
-
-  const handleCancelTask = useCallback(async (task: SupervisorTask) => {
-    if (!contextKey || cancelBusyTaskId) return
-    setCancelBusyTaskId(task.id)
-    setDispatchError('')
-    setDispatchErrorCode('')
-    try {
-      // Show backend-returned actual state (e.g. cancelling or cancelled), NEVER optimistic done
-      const updated = await apiCall<SupervisorTask>(
-        `/api/supervisor/tasks/${encodeURIComponent(task.id)}/cancel`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ reason: '用户手动请求取消任务' }),
-        },
-      )
-      setDataByContext(prev => {
-        const cur = prev[contextKey]
-        if (!cur) return prev
-        return {
-          ...prev,
-          [contextKey]: {
-            ...cur,
-            tasks: cur.tasks.map(t => (t.id === updated.id ? { ...t, ...updated } : t)),
-            taskDetail: cur.taskDetail?.id === updated.id ? { ...cur.taskDetail, ...updated } : cur.taskDetail,
-          },
-        }
-      })
-    } catch (err) {
-      setDispatchError(err instanceof Error ? err.message : '取消任务请求失败')
-    } finally {
-      setCancelBusyTaskId('')
-    }
-  }, [apiCall, cancelBusyTaskId, contextKey])
-
-  const handleContinueWaitingTask = useCallback(async () => {
-    if (!selectedTask || dispatchBusy || unavailableRoleReasons.length > 0) return
-    const st = (selectedTask.state || '').trim().toLowerCase()
-    if (st !== 'waiting_user' && st !== 'waiting_for_user' && st !== 'waiting_for_human') return
-
-    const rolesPayload: Record<SupervisorRoleKey, { executor: string; model?: string }> = {
-      analyst: {
-        executor: effectiveRoles.analyst.executor,
-        ...(effectiveRoles.analyst.model.trim() ? { model: effectiveRoles.analyst.model.trim() } : {}),
-      },
-      implementer: {
-        executor: effectiveRoles.implementer.executor,
-        ...(effectiveRoles.implementer.model.trim() ? { model: effectiveRoles.implementer.model.trim() } : {}),
-      },
-      reviewer: {
-        executor: effectiveRoles.reviewer.executor,
-        ...(effectiveRoles.reviewer.model.trim() ? { model: effectiveRoles.reviewer.model.trim() } : {}),
-      },
-    }
-
-    setDispatchBusy(true)
-    setDispatchError('')
-    setDispatchErrorCode('')
-    try {
-      const criteria = typeof selectedTask.metadata?.acceptance_criteria === 'string'
-        ? selectedTask.metadata.acceptance_criteria.trim()
-        : ''
-      const dispatched = await apiCall<SupervisorTask>(
-        `/api/supervisor/tasks/${encodeURIComponent(selectedTask.id)}/dispatch`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(criteria ? { acceptance_criteria: criteria } : {}),
-            roles: rolesPayload,
-          }),
-        },
-      )
-      if (contextKey) {
-        setDataByContext(prev => {
-          const cur = prev[contextKey]
-          const prevTasks = cur?.tasks || []
-          const updatedTasks = prevTasks.map(t => (t.id === dispatched.id ? { ...t, ...dispatched } : t))
-          return {
-            ...prev,
-            [contextKey]: {
-              tasks: updatedTasks,
-              selectedTaskId: dispatched.id,
-              taskDetail: dispatched,
-              deployments: cur?.deployments || [],
-              loaded: true,
-              error: '',
-            },
-          }
-        })
-      }
-      if (selectedRepo && selectedWorktree) {
-        void loadContextData(selectedRepo, selectedWorktree, false)
-        void refreshRepositories()
-      }
-    } catch (err) {
-      setDispatchError(err instanceof Error ? err.message : '继续验收失败，请稍后再试')
-    } finally {
-      setDispatchBusy(false)
-    }
-  }, [
-    apiCall,
-    contextKey,
-    dispatchBusy,
     effectiveRoles,
+    unavailableRoleReasons,
+    isReadOnlyWorktree,
+    isMissingWorktreeSelected,
+    isLockedWorktree,
+    pendingByContext,
+    setPendingByContext,
+    setDataByContext,
     loadContextData,
     refreshRepositories,
-    selectedRepo,
     selectedTask,
-    selectedWorktree,
-    unavailableRoleReasons.length,
-  ])
-
-  const handleStartDeploy = useCallback(async () => {
-    if (!contextKey || !selectedTask || deployBusy) return
-    if (!capabilities?.deployment?.configured || !capabilities?.deployment?.can_start) return
-    setDeployBusy(true)
-    setDeployError('')
-    try {
-      const created = await apiCall<SupervisorDeployment>('/api/supervisor/deployments', {
-        method: 'POST',
-        body: JSON.stringify({ task_id: selectedTask.id }),
-      })
-      setDataByContext(prev => {
-        const cur = prev[contextKey]
-        if (!cur) return prev
-        return {
-          ...prev,
-          [contextKey]: {
-            ...cur,
-            deployments: [created, ...cur.deployments.filter(d => d.id !== created.id)],
-          },
-        }
-      })
-    } catch (err) {
-      setDeployError(err instanceof Error ? err.message : '启动部署失败')
-    } finally {
-      setDeployBusy(false)
-    }
-  }, [apiCall, capabilities?.deployment?.can_start, capabilities?.deployment?.configured, contextKey, deployBusy, selectedTask])
+    capabilities,
+    setDispatchError,
+    setDeployError,
+    setRetryPrepNote,
+  })
 
   const handleSubTabChange = useCallback((tab: 'goals' | 'workspace' | 'chat' | 'deploy') => {
     subTabTouchedRef.current = true
@@ -1336,6 +863,479 @@ export function SupervisorWorkspace({
 }
 
 // `export default` stays on line 1527 so the move checker still finds it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
