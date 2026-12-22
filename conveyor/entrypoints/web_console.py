@@ -65,6 +65,11 @@ from conveyor.web.console.streams import (
     stream_chat,
     stream_events,
 )
+from conveyor.web.console.routes import (
+    mcp as mcp_routes,
+    memory as memory_routes,
+    skills as skills_routes,
+)
 
 logger = logging.getLogger("conveyor.web")
 
@@ -76,56 +81,6 @@ STATIC_ROOT = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 class WebConsoleHandler(ConsoleHttpHandler):
     server: WebConsoleServer
-
-    def _agent_notes_route(self, method: str, parts: list[str], query: dict[str, list[str]],
-                           body: dict[str, Any] | None = None) -> bool:
-        """/api/memory/notes[/<id>]: the owner's view of the agent's own notes.
-
-        Returns False when the path is not a notes route. Every error the owner
-        can see is Chinese and carries a machine-readable ``code``.
-        """
-        if parts[:3] != ["api", "memory", "notes"] or len(parts) > 4:
-            return False
-        from conveyor.agents import agent_memory
-        settings = getattr(self.server.control, "settings", None)
-        if settings is None:
-            from conveyor.core.config import load_runtime_settings
-            settings = load_runtime_settings()
-        if not agent_memory.enabled(settings):
-            self._json(HTTPStatus.CONFLICT, {"error": agent_memory.MESSAGES["disabled"],
-                                             "code": "agent_notes_disabled"})
-            return True
-        body = body or {}
-        status_for = {"not_found": HTTPStatus.NOT_FOUND, "notes_full": HTTPStatus.CONFLICT,
-                      "duplicate": HTTPStatus.CONFLICT}
-        try:
-            if len(parts) == 3 and method == "GET":
-                scope = (query.get("scope") or [agent_memory.GLOBAL_SCOPE])[0]
-                self._json(HTTPStatus.OK, agent_memory.api_list(settings, scope))
-            elif len(parts) == 3 and method == "POST":
-                scope = body.get("scope", agent_memory.GLOBAL_SCOPE)
-                note = agent_memory.add_note(settings, scope, body.get("text"), "owner")
-                self._json(HTTPStatus.CREATED, {"ok": True, "note": note})
-            elif len(parts) == 4 and method in ("PUT", "DELETE"):
-                if not parts[3].isdigit():
-                    raise agent_memory.AgentMemoryError("invalid_id")
-                if method == "PUT":
-                    note = agent_memory.replace_note(settings, int(parts[3]), body.get("text"), "owner")
-                    self._json(HTTPStatus.OK, {"ok": True, "note": note})
-                elif agent_memory.remove_note(settings, int(parts[3])):
-                    self._json(HTTPStatus.OK, {"ok": True, "deleted": int(parts[3])})
-                else:
-                    raise agent_memory.AgentMemoryError("not_found")
-            else:
-                self._json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "不支持这个操作", "code": "method_not_allowed"})
-        except agent_memory.AgentMemoryError as exc:
-            self._json(status_for.get(exc.code, HTTPStatus.BAD_REQUEST),
-                       {"error": exc.message_zh, "code": exc.code})
-        except (OSError, sqlite3.Error):
-            logger.warning("agent notes API failed", exc_info=True)
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "笔记暂时读写不了，请稍后再试",
-                                                        "code": "storage_unavailable"})
-        return True
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -269,108 +224,12 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     counts["telegram"] = sum(1 for it in items if it.get("origin_channel") == "telegram" or it.get("source") == "telegram")
                     counts["feishu"] = sum(1 for it in items if it.get("origin_channel") == "feishu" or it.get("source") == "feishu")
                 self._json(HTTPStatus.OK, {"items": items, "counts": counts})
-            elif self._agent_notes_route("GET", parts, query):
+            elif memory_routes.handle_get(self, path, parts, query):
                 pass
-            elif path == "/api/memory/sessions/search":
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                raw_q = (query.get("q") or [""])[0].strip()
-                if not raw_q:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "请输入搜索关键词（1 到 200 个字）。"})
-                    return
-                if len(raw_q) > 200:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "搜索关键词不能超过 200 个字。"})
-                    return
-                raw_limit = (query.get("limit") or [""])[0].strip()
-                if not raw_limit:
-                    limit = 20
-                else:
-                    try:
-                        limit = int(raw_limit)
-                    except ValueError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "返回数量必须在 1 到 50 之间。"})
-                        return
-                    if limit < 1 or limit > 50:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "返回数量必须在 1 到 50 之间。"})
-                        return
-                channel = (query.get("channel") or [""])[0].strip() or None
-                include_archived = (query.get("include_archived") or [""])[0].strip().lower() in ("1", "true", "yes")
-                from conveyor.core.transcript_store import get_transcript_store
-                results = get_transcript_store(settings).search(
-                    raw_q,
-                    limit=limit,
-                    channel=channel,
-                    include_archived=include_archived,
-                )
-                self._json(HTTPStatus.OK, {"results": results, "query": raw_q})
-            elif path == "/api/memory":
-                settings = self._memory_settings()
-                if settings is None:
-                    return
-                from personal_tools import long_term_memory as ltm
-                if getattr(settings, "memory_v2_enabled", False):
-                    from personal_tools import memory_v2 as ltm
-                kind = (query.get("kind") or [""])[0].strip() or None
-                kinds = (None, "profile", "facts", "log") if getattr(settings, "memory_v2_enabled", False) else (None, "profile", "log")
-                if kind not in kinds:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid memory tier"})
-                    return
-                q = (query.get("q") or [""])[0].strip()
-                try:
-                    limit = max(1, min(500, int((query.get("limit") or ["200"])[0])))
-                except ValueError:
-                    limit = 200
-                owner = self._memory_owner(settings, str((query.get("agent") or [""])[0]))
-                if owner is None:
-                    return
-                self._json(HTTPStatus.OK, ltm.api_list(settings, q=q, kind=kind, limit=limit, owner=owner))
-            elif len(parts) == 4 and parts[:2] == ["api", "skills"] and parts[3] == "export":
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                slug = parts[2]
-                from personal_tools import skills
-                item = skills.get_skill(settings, slug)
-                if item is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": f"skill '{slug}' not found"})
-                    return
-                exported = skills.export_markdown(item).encode("utf-8")
-                self._headers(HTTPStatus.OK, "text/markdown; charset=utf-8", len(exported))
-                self.wfile.write(exported)
-            elif len(parts) == 3 and parts[:2] == ["api", "skills"]:
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                slug = parts[2]
-                from personal_tools import skills
-                item = skills.get_skill(settings, slug)
-                if item is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": f"skill '{slug}' not found"})
-                    return
-                self._json(HTTPStatus.OK, item)
-            elif path == "/api/skills":
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                from personal_tools import skills
-                items = skills.list_skills(settings, include_disabled=True)
-                self._json(HTTPStatus.OK, {"items": items, "count": len(items)})
-            elif path == "/api/mcp/servers":
-                settings = self._mcp_settings()
-                if settings is None:
-                    return
-                from mcp_client import get_mcp_manager
-                manager = get_mcp_manager()
-                # Discover tools of enabled servers whose cached list is missing or stale
-                # (same TTL as the chat loop), so the panel shows real status on first load.
-                try:
-                    self._await(manager.ensure_fresh(settings), timeout=60.0)
-                except Exception:
-                    logger.warning("MCP discovery for status failed", exc_info=True)
-                result = manager.get_servers_status(settings)
-                self._json(HTTPStatus.OK, result)
+            elif skills_routes.handle_get(self, path, parts):
+                pass
+            elif mcp_routes.handle_get(self, path, parts):
+                pass
             elif parts[:2] == ["api", "workers"]:
                 settings = getattr(self.server.control, "settings", None)
                 if settings is None:
@@ -861,91 +720,14 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            if self._agent_notes_route("POST", self._segments(parsed.path), parse_qs(parsed.query), body):
+            if memory_routes.handle_post(self, parsed.path, parts, parse_qs(parsed.query), body):
                 return
 
-            if parsed.path == "/api/memory":
-                settings = self._memory_settings()
-                if settings is None:
-                    return
-                from personal_tools import long_term_memory as ltm
-                if getattr(settings, "memory_v2_enabled", False):
-                    from personal_tools import memory_v2 as ltm
-                raw_text = body.get("text", body.get("content"))
-                if not isinstance(raw_text, str):
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "text is required"})
-                    return
-                try:
-                    # Same filter as chat writes: one sentence, length cap, secrets refused.
-                    owner = self._memory_owner(settings, str(body.get("agent") or ""))
-                    if owner is None:
-                        return
-                    if getattr(settings, "memory_v2_enabled", False):
-                        tier = body.get("tier", "facts")
-                        if not isinstance(tier, str):
-                            raise ValueError("tier must be a string")
-                        row = ltm.remember_fact(settings, owner, raw_text, tier=tier, source="manual", source_channel="web")
-                    else:
-                        row = ltm.remember_fact(settings, owner, raw_text, source_channel="web")
-                except ValueError as exc:
-                    self._json(HTTPStatus.OK, {"ok": False, "refused": True, "error": str(exc)})
-                    return
-                resp = {"ok": True}
-                resp.update(ltm.api_item(settings, row))
-                self._json(HTTPStatus.CREATED, resp)
-                return
-
-            if parsed.path == "/api/skills":
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                from personal_tools import skills
-                try:
-                    if "markdown" in body:
-                        md_text = body.get("markdown")
-                        if not isinstance(md_text, str):
-                            self._json(HTTPStatus.BAD_REQUEST, {"error": "markdown must be a string"})
-                            return
-                        parsed_fields = skills.parse_markdown(md_text)
-                        item = skills.create_skill(settings, **parsed_fields)
-                    else:
-                        name = body.get("name")
-                        description = body.get("description")
-                        skill_body = body.get("body")
-                        if not isinstance(name, str) or not isinstance(description, str) or not isinstance(skill_body, str):
-                            self._json(HTTPStatus.BAD_REQUEST, {"error": "name, description, and body are required strings"})
-                            return
-                        slug = body.get("slug") or ""
-                        triggers = body.get("triggers") or ""
-                        enabled = body.get("enabled", True)
-                        if not isinstance(slug, str) or not isinstance(triggers, str) or not isinstance(enabled, bool):
-                            self._json(HTTPStatus.BAD_REQUEST, {"error": "slug and triggers must be strings, enabled must be true or false"})
-                            return
-                        item = skills.create_skill(
-                            settings,
-                            name=name,
-                            description=description,
-                            body=skill_body,
-                            slug=slug,
-                            triggers=triggers,
-                            enabled=enabled,
-                        )
-                    self._json(HTTPStatus.CREATED, item)
-                except skills.SkillConflictError as exc:
-                    self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            if skills_routes.handle_post(self, parsed.path, parts, body):
                 return
 
             parts = self._segments(parsed.path)
-            if len(parts) == 5 and parts[:3] == ["api", "mcp", "servers"] and parts[4] == "refresh":
-                settings = self._mcp_settings()
-                if settings is None:
-                    return
-                server_name = parts[3]
-                from mcp_client import get_mcp_manager
-                item, status = self._await(get_mcp_manager().refresh_server(settings, server_name), timeout=60.0)
-                self._json(status, item)
+            if mcp_routes.handle_post(self, parsed.path, parts):
                 return
 
             if parts == ["api", "reminders"]:
@@ -1789,31 +1571,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
             return
         parts = self._segments(parsed.path)
         try:
-            if self._agent_notes_route("PUT", parts, parse_qs(parsed.query), body):
-                return
-            if len(parts) == 3 and parts[:2] == ["api", "memory"]:
-                settings = self._memory_settings()
-                if settings is None:
-                    return
-                if not getattr(settings, "memory_v2_enabled", False):
-                    self._feature_off("memory_v2_required")
-                    return
-                if not parts[2].isdigit() or not isinstance(body.get("text"), str):
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "numeric memory id and text are required"})
-                    return
-                from personal_tools import memory_v2
-                owner = self._memory_owner(settings, str((parse_qs(parsed.query).get("agent") or [""])[0]))
-                if owner is None:
-                    return
-                try:
-                    row = memory_v2.update_fact(settings, owner, int(parts[2]), body["text"])
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                if row is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "memory not found"})
-                    return
-                self._json(HTTPStatus.OK, {"ok": True, **memory_v2.api_item(settings, row)})
+            if memory_routes.handle_put(self, parsed.path, parts, parse_qs(parsed.query), body):
                 return
             if len(parts) == 3 and parts[:2] == ["api", "agents"]:
                 if not self._agents_on():
@@ -1825,43 +1583,9 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     return
                 self._json(HTTPStatus.OK if agent else HTTPStatus.NOT_FOUND, agent or {"error": "not found"})
                 return
-            if len(parts) == 3 and parts[:2] == ["api", "skills"]:
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                slug = parts[2]
-                from personal_tools import skills
-                allowed = {"name", "description", "triggers", "body", "enabled"}
-                unknown = sorted(set(body) - allowed)
-                if unknown:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown or immutable fields: {', '.join(unknown)}"})
-                    return
-                for key in ("name", "description", "triggers", "body"):
-                    if key in body and not isinstance(body[key], str):
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"{key} must be a string"})
-                        return
-                if "enabled" in body and not isinstance(body["enabled"], bool):
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "enabled must be true or false"})
-                    return
-                try:
-                    updated = skills.update_skill(settings, slug, **body)
-                    self._json(HTTPStatus.OK, updated)
-                except skills.SkillNotFoundError as exc:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            if skills_routes.handle_put(self, parsed.path, parts, body):
                 return
-            if len(parts) == 4 and parts[:3] == ["api", "mcp", "servers"]:
-                settings = self._mcp_settings()
-                if settings is None:
-                    return
-                server_name = parts[3]
-                if "enabled" not in body or not isinstance(body["enabled"], bool):
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "enabled must be true or false"})
-                    return
-                from mcp_client import get_mcp_manager
-                item, status = get_mcp_manager().set_server_enabled(settings, server_name, body["enabled"])
-                self._json(status, item)
+            if mcp_routes.handle_put(self, parsed.path, parts, body):
                 return
             self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         except Exception:
@@ -1910,41 +1634,10 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     return
                 self._json(HTTPStatus.OK if removed else HTTPStatus.NOT_FOUND, {"ok": removed} if removed else {"error": "not found"})
                 return
-            if len(parts) == 3 and parts[:2] == ["api", "skills"]:
-                settings = self._skills_settings()
-                if settings is None:
-                    return
-                slug = parts[2]
-                from personal_tools import skills
-                try:
-                    skills.delete_skill(settings, slug)
-                    self._json(HTTPStatus.OK, {"ok": True, "slug": slug})
-                except skills.SkillNotFoundError:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": f"skill '{slug}' not found"})
+            if skills_routes.handle_delete(self, parsed.path, parts):
                 return
 
-            if self._agent_notes_route("DELETE", parts, parse_qs(parsed.query)):
-                return
-
-            if len(parts) == 3 and parts[:2] == ["api", "memory"]:
-                settings = self._memory_settings()
-                if settings is None:
-                    return
-                if not parts[2].isdigit():
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid memory id"})
-                    return
-                from personal_tools import long_term_memory as ltm
-                owner = self._memory_owner(settings, str((parse_qs(parsed.query).get("agent") or [""])[0]))
-                if owner is None:
-                    return
-                if getattr(settings, "memory_v2_enabled", False):
-                    from personal_tools import memory_v2 as ltm
-                gone, status = ltm.forget_fact(settings, owner, f"#{parts[2]}")
-                if status not in ("deleted", "purge_pending"):
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "memory not found"})
-                    return
-                self._json(HTTPStatus.OK, {"ok": True, "deleted": ltm.api_item(settings, gone[0]),
-                                           "purge_pending": status == "purge_pending"})
+            if memory_routes.handle_delete(self, parsed.path, parts, parse_qs(parsed.query)):
                 return
 
             if parsed.path.startswith("/api/routines"):
