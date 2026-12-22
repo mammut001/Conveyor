@@ -13,7 +13,6 @@ import SupervisorGoals, { SupervisorGoalsProbe, type Goal } from './SupervisorGo
 import SupervisorMerge from './SupervisorMerge'
 import { useSupervisorDiff } from './SupervisorDiff'
 import { useMediaQuery } from '../ux/shellNav'
-import { readDispatchDraft, writeDispatchDraft } from './supDrafts'
 // Only the project page uses these styles: ship them with its lazy chunk.
 import '../ux/supervisor.css'
 
@@ -26,7 +25,7 @@ import {
   worktreeBadgeInfo,
 } from '../supervisor/format'
 import { ROLE_META } from '../supervisor/labels'
-import { pickMostRecentContext } from '../supervisor/landing'
+import { reconcileSelection } from '../supervisor/landing'
 import { ProjectIntro } from '../supervisor/ProjectIntro'
 import { SupervisorRepoSidebar } from '../supervisor/RepoSidebar'
 import { SupervisorRunHistory } from '../supervisor/RunHistory'
@@ -61,8 +60,9 @@ import type {
   SupervisorWorkersData,
   SupervisorWorktree,
   WorktreeDataSnapshot,
-  WorktreeDraft,
 } from '../supervisor/types'
+import { useDispatchDrafts } from '../supervisor/useDispatchDrafts'
+import { useSupervisorApi } from '../supervisor/useSupervisorApi'
 import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '../supervisor/WorktreeCards'
 
 export type {
@@ -168,8 +168,7 @@ export function SupervisorWorkspace({
   const [unarchiveError, setUnarchiveError] = useState('')
   const [retryPrepNote, setRetryPrepNote] = useState('')
 
-  // Per-context isolated drafts and data snapshots
-  const [draftsByContext, setDraftsByContext] = useState<Record<string, WorktreeDraft>>({})
+  // Per-context isolated data snapshots
   const [dataByContext, setDataByContext] = useState<Record<string, WorktreeDataSnapshot>>({})
   const [pendingByContext, setPendingByContext] = useState<Record<string, PendingDispatch | null>>({})
 
@@ -206,52 +205,7 @@ export function SupervisorWorkspace({
   const dataByContextRef = useRef(dataByContext)
   dataByContextRef.current = dataByContext
 
-  const apiCall = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
-    const res = await fetch(path, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...(init?.headers || {}),
-      },
-    })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      const err = new Error(body.error || body.message || `请求失败 (${res.status})`) as Error & { status?: number; code?: string }
-      err.status = res.status
-      err.code = body.code
-      throw err
-    }
-    return body as T
-  }, [token])
-
-  // Choose sensible initial repo/worktree when repositories arrive
-  const reconcileSelection = useCallback((
-    repos: SupervisorRepo[],
-    currentRepoId: string,
-    currentWtId: string,
-    activity?: { goals: Goal[]; tasks: SupervisorTask[] },
-  ) => {
-    if (!repos.length) return { repoId: '', worktreeId: '' }
-    const repo = repos.find(r => r.id === currentRepoId)
-    if (repo) {
-      const matchedWt = (repo.worktrees || []).find(w => w.id === currentWtId)
-      // 保存的上下文还有效：老板上次选的地方仍然赢，别乱跳。
-      if (matchedWt) return { repoId: repo.id, worktreeId: matchedWt.id }
-    }
-    // 没有保存的上下文，或保存的那个已经不在：落到最近还在忙的受托管工作目录。
-    if (activity) {
-      const recent = pickMostRecentContext(repos, activity.goals, activity.tasks)
-      if (recent.worktreeId) return recent
-    }
-    const fallbackRepo = repo || repos[0]
-    const wts = fallbackRepo.worktrees || []
-    // Prefer a managed unlocked worktree first, else first worktree
-    const preferred = wts.find(w => w.managed && !w.is_main && !w.locked)
-      || wts.find(w => w.managed && !w.is_main)
-      || wts[0]
-    return { repoId: fallbackRepo.id, worktreeId: preferred?.id || '' }
-  }, [])
+  const apiCall = useSupervisorApi(token)
 
   // 「最近还在忙」的快照：目标和任务各自的 updated_at，用来挑初始落点（读不到就按没有算）。
   const loadActivitySnapshot = useCallback(async (repos: SupervisorRepo[]) => {
@@ -313,7 +267,7 @@ export function SupervisorWorkspace({
       setReposError(repoRes.reason instanceof Error ? repoRes.reason.message : '无法读取仓库列表')
     }
     setInitialLoading(false)
-  }, [apiCall, loadActivitySnapshot, reconcileSelection, savedContext, selectedWorktreeId, token])
+  }, [apiCall, loadActivitySnapshot, savedContext, selectedWorktreeId, token])
 
   // Re-read the repository list so validation_source badges stay honest after a save.
   const refreshRepositories = useCallback(async () => {
@@ -728,7 +682,7 @@ export function SupervisorWorkspace({
     } finally {
       setArchiveBusyRepoId('')
     }
-  }, [apiCall, archiveBusyRepoId, reconcileSelection, repositories, selectWorktreeContext, selectedRepoId])
+  }, [apiCall, archiveBusyRepoId, repositories, selectWorktreeContext, selectedRepoId])
 
   const handleUnarchiveRepo = useCallback(async (repoId: string) => {
     if (!repoId || unarchiveBusyRepoId) return
@@ -763,39 +717,7 @@ export function SupervisorWorkspace({
     }
   }, [apiCall, selectWorktreeContext, selectedRepoId, unarchiveBusyRepoId])
 
-  const currentDraft: WorktreeDraft = useMemo(() => {
-    if (!contextKey) return { goal: '', acceptanceCriteria: '' }
-    return draftsByContext[contextKey] || { goal: '', acceptanceCriteria: '' }
-  }, [contextKey, draftsByContext])
-
-  // N25: restore the dispatch draft (goal + 验收标准) for this worktree once, when the owner
-  // lands on it, so a reload does not lose what was typed. In-memory entries always win.
-  useEffect(() => {
-    if (!contextKey || draftsByContext[contextKey]) return
-    const stored = readDispatchDraft(contextKey)
-    if (!stored.goal && !stored.criteria) return
-    setDraftsByContext(prev => (prev[contextKey]
-      ? prev
-      : { ...prev, [contextKey]: { goal: stored.goal, acceptanceCriteria: stored.criteria } }))
-  }, [contextKey, draftsByContext])
-
-  // N25: every change is saved as a draft (an empty one is dropped), so a successful
-  // 开始执行 — which clears the draft — clears the stored copy too.
-  useEffect(() => {
-    if (!contextKey || !draftsByContext[contextKey]) return
-    writeDispatchDraft(contextKey, { goal: currentDraft.goal, criteria: currentDraft.acceptanceCriteria })
-  }, [contextKey, currentDraft, draftsByContext])
-
-  const updateCurrentDraft = useCallback((patch: Partial<WorktreeDraft>) => {
-    if (!contextKey) return
-    setDraftsByContext(prev => ({
-      ...prev,
-      [contextKey]: {
-        ...(prev[contextKey] || { goal: '', acceptanceCriteria: '' }),
-        ...patch,
-      },
-    }))
-  }, [contextKey])
+  const { setDraftsByContext, currentDraft, updateCurrentDraft } = useDispatchDrafts(contextKey)
 
   // Effective roles for the current worktree (combining capability defaults + per-worktree overrides, NEVER silently falling back to a different provider)
   const effectiveRoles: RoleOverrides = useMemo(() => {

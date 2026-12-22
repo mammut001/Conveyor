@@ -58,3 +58,31 @@ export function pickMostRecentContext(
   const firstActive = repos.find(r => !r.archived_at)
   return { repoId: firstActive?.id || '', worktreeId: '' }
 }
+
+// Choose sensible initial repo/worktree when repositories arrive
+export function reconcileSelection(
+  repos: SupervisorRepo[],
+  currentRepoId: string,
+  currentWtId: string,
+  activity?: { goals: Goal[]; tasks: SupervisorTask[] },
+) {
+  if (!repos.length) return { repoId: '', worktreeId: '' }
+  const repo = repos.find(r => r.id === currentRepoId)
+  if (repo) {
+    const matchedWt = (repo.worktrees || []).find(w => w.id === currentWtId)
+    // 保存的上下文还有效：老板上次选的地方仍然赢，别乱跳。
+    if (matchedWt) return { repoId: repo.id, worktreeId: matchedWt.id }
+  }
+  // 没有保存的上下文，或保存的那个已经不在：落到最近还在忙的受托管工作目录。
+  if (activity) {
+    const recent = pickMostRecentContext(repos, activity.goals, activity.tasks)
+    if (recent.worktreeId) return recent
+  }
+  const fallbackRepo = repo || repos[0]
+  const wts = fallbackRepo.worktrees || []
+  // Prefer a managed unlocked worktree first, else first worktree
+  const preferred = wts.find(w => w.managed && !w.is_main && !w.locked)
+    || wts.find(w => w.managed && !w.is_main)
+    || wts[0]
+  return { repoId: fallbackRepo.id, worktreeId: preferred?.id || '' }
+}
