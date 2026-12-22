@@ -106,14 +106,9 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo_dir)
-    _git("config", "user.email", "usage@test.local", cwd=repo_dir)
-    _git("config", "user.name", "Usage Test", cwd=repo_dir)
-    (repo_dir / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git("add", "app.py", cwd=repo_dir)
-    _git("commit", "-qm", "initial", cwd=repo_dir)
-    return _git("rev-parse", "HEAD", cwd=repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"app.py": "VALUE = 1\n"}, "initial")
 
 
 def _write_fake(path: Path, template: str) -> Path:
