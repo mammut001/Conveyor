@@ -2248,6 +2248,7 @@ export function SupervisorWorkspace({
   onOpenWorkers,
   workersData,
   navigationRequest,
+  onNavigationHandled,
   onRepositoriesChange,
 }: {
   token: string
@@ -2257,6 +2258,7 @@ export function SupervisorWorkspace({
   /** Live workers payload from App.tsx (no new poll): the Pi/pool role badges read Pi's last 测试. */
   workersData?: SupervisorWorkersData
   navigationRequest?: SupervisorNavigationRequest | null
+  onNavigationHandled?: (nonce: number) => void
   onRepositoriesChange?: (repos: SupervisorRepo[]) => void
 }) {
   const narrowViewport = useMediaQuery('(max-width: 900px)')
@@ -2658,6 +2660,7 @@ export function SupervisorWorkspace({
         setNavGoalId(navigationRequest.goalId)
         setNavShowChanges(Boolean(navigationRequest.showChanges))
       }
+      onNavigationHandled?.(navigationRequest.nonce)
       return
     }
     const repo = repositories.find(r => r.id === navigationRequest.repoId)
@@ -2690,7 +2693,8 @@ export function SupervisorWorkspace({
       setNavGoalId(navigationRequest.goalId)
       setNavShowChanges(Boolean(navigationRequest.showChanges))
     }
-  }, [navigationRequest, repositories, selectWorktreeContext])
+    onNavigationHandled?.(navigationRequest.nonce)
+  }, [navigationRequest, repositories, selectWorktreeContext, onNavigationHandled])
 
   const toggleRepo = useCallback((repoId: string) => {
     const activeCount = repositories.filter(r => !r.archived_at).length
