@@ -1,62 +1,20 @@
-import React, { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { applyInboxDecision, isStale } from '../approvalFreshness';
 import { markInboxAllRead, markInboxRead, postError, postInboxApproval } from '../pending/actions';
 import { FormattedText } from './FormattedText';
 import {
-  channelLabel, cronClock, describeCron, ErrorNote, formatDateTime, formatUpcoming, formatWhen, friendlyError,
+  channelLabel, cronClock, ErrorNote, formatDateTime, formatUpcoming, formatWhen, friendlyError,
   mapCronServerError, presetFor, responseError, SCHEDULE_PRESETS, scheduleLabel, splitCron, validateCron, withClock,
   type FriendlyError, pickArray, readJson, useLoadingTimeout } from '../ux/knowledgeKit';
+import {
+  DEFAULT_SCHEDULE, deliveryNotes, hasLongOutput, HOURS, itemStatus, MINUTES, pad2, runExplanation, statusOf,
+} from '../inbox/format';
+import { RemindersSection } from '../inbox/RemindersSection';
+import { cronReading } from '../inbox/schedule';
+import type { ConfirmHookAction, CreatedHookInfo, InboxItem, Routine } from '../inbox/types';
+import { useReminders } from '../inbox/useReminders';
 
-export type RoutineHook = {
-  hook_id: string;
-  created_at: string;
-  last_fired_at?: string | null;
-  fire_count: number;
-};
-
-export type Routine = {
-  id: number;
-  name: string;
-  schedule: string;
-  schedule_cron?: string;
-  prompt: string;
-  deliver: string[];
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-  last_run_at?: string | null;
-  next_run_at?: string | null;
-  last_run_status?: string | null;
-  consecutive_failures?: number;
-  hook?: RoutineHook | null;
-  agent_id?: string | null;
-};
-
-export type Reminder = {
-  id: number;
-  text: string;
-  due_at: string;
-  channel?: string;
-};
-
-export type InboxItem = {
-  id: number;
-  routine_id: number;
-  routine_name: string;
-  started_at: string;
-  finished_at: string;
-  status: string;
-  output: string;
-  approval_id?: string | null;
-  delivery?: Record<string, string>;
-  read_at?: string | null;
-  trigger?: string;
-  approval?: {
-    id: string;
-    status: string;
-    expires_at?: string;
-  } | null;
-};
+export type { InboxItem, Reminder, Routine, RoutineHook } from '../inbox/types';
 
 export type InboxPanelProps = {
   token: string;
@@ -69,93 +27,6 @@ export type InboxPanelProps = {
   agentId?: string;
   agentName?: string;
 };
-
-type CreatedHookInfo = {
-  routineId: number;
-  routineName: string;
-  hook_id: string;
-  secret: string;
-  path: string;
-};
-
-type ConfirmHookAction = {
-  routineId: number;
-  action: 'rotate' | 'delete';
-};
-
-type Tone = 'success' | 'danger' | 'warning' | 'muted';
-
-const RUN_STATUS: Record<string, { label: string; tone: Tone }> = {
-  ok: { label: '已完成', tone: 'success' },
-  executed: { label: '已批准并执行', tone: 'success' },
-  approval_pending: { label: '等你批准', tone: 'warning' },
-  error: { label: '失败', tone: 'danger' },
-  escalate: { label: '需要你手动处理', tone: 'warning' },
-  unavailable: { label: '没有运行', tone: 'danger' },
-  denied: { label: '已拒绝', tone: 'muted' },
-  expired: { label: '批准已过期', tone: 'muted' },
-  cancelled: { label: '已取消', tone: 'muted' },
-};
-
-const APPROVAL_STATUS: Record<string, { label: string; tone: Tone }> = {
-  approved: { label: '已批准', tone: 'success' },
-  denied: { label: '已拒绝', tone: 'muted' },
-  cancelled: { label: '已取消', tone: 'muted' },
-  expired: { label: '批准已过期', tone: 'muted' },
-};
-
-function statusOf(status?: string | null) {
-  return RUN_STATUS[status || ''] || { label: status || '未知', tone: 'muted' as Tone };
-}
-
-function itemStatus(item: InboxItem) {
-  const appr = item.approval;
-  if (item.status === 'approval_pending' && appr && appr.status !== 'pending') {
-    return APPROVAL_STATUS[appr.status] || statusOf(appr.status);
-  }
-  return statusOf(item.status);
-}
-
-/** Server text for these outcomes is English; say what happened in Chinese first. */
-function runExplanation(item: InboxItem): string | null {
-  switch (item.status) {
-    case 'escalate':
-      return '这次需要改代码或执行命令，定时任务不会自动去做。需要的话，请在“任务”里手动发起。';
-    case 'unavailable':
-      return '当时对话服务不可用，这次没有运行。';
-    case 'error':
-      return /timed out|运行超时/i.test(item.output || '') ? '运行超时，已自动停止。' : '运行时出错了。';
-    default:
-      return null;
-  }
-}
-
-function deliveryNotes(delivery?: Record<string, string>): string[] {
-  if (!delivery) return [];
-  return Object.entries(delivery)
-    .filter(([channel]) => channel !== 'web')
-    .map(([channel, state]) => {
-      const label = channelLabel(channel);
-      // Space between Chinese and Latin words: "发到 Telegram 失败", "发到飞书失败".
-      const target = /^[\u3400-\u9fff]/.test(label) ? label : ` ${label} `;
-      const value = String(state || '');
-      if (value === 'ok') return `已发到${target}`.trim();
-      if (value.startsWith('skipped')) {
-        const why = /not configured/i.test(value) ? '（未连接）' : /no target/i.test(value) ? '（没有接收对象）' : '';
-        return `没有发到${target}`.trim() + why;
-      }
-      return `发到${target}失败`;
-    });
-}
-
-function hasLongOutput(text: string) {
-  return text.length > 600 || text.split('\n').length > 12;
-}
-
-const DEFAULT_SCHEDULE = '0 9 * * *';
-const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
-const MINUTES = Array.from({ length: 12 }, (_, step) => step * 5);
-const pad2 = (value: number) => String(value).padStart(2, '0');
 
 export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksEnabled, routinesEnabled, agentId, agentName }: InboxPanelProps) {
   const [disabled, setDisabled] = useState(false);
@@ -176,15 +47,25 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   // Reminders
-  const [reminders, setReminders] = useState<Reminder[]>([]);
-  const [remindersLoaded, setRemindersLoaded] = useState(false);
-  const [newReminderText, setNewReminderText] = useState('');
-  const [creatingReminder, setCreatingReminder] = useState(false);
-  const [createReminderError, setCreateReminderError] = useState('');
-  const [createReminderStatus, setCreateReminderStatus] = useState('');
-  const [confirmCancelReminderId, setConfirmCancelReminderId] = useState<number | null>(null);
-  const [reminderBusyId, setReminderBusyId] = useState<number | null>(null);
-  const [reminderErrors, setReminderErrors] = useState<Record<number, string>>({});
+  const {
+    reminders,
+    remindersLoaded,
+    newReminderText,
+    setNewReminderText,
+    creatingReminder,
+    createReminderError,
+    setCreateReminderError,
+    createReminderStatus,
+    setCreateReminderStatus,
+    confirmCancelReminderId,
+    setConfirmCancelReminderId,
+    reminderBusyId,
+    reminderErrors,
+    setReminderErrors,
+    fetchReminders,
+    handleCreateReminder,
+    handleCancelReminder,
+  } = useReminders(token);
 
   // Webhook state
   const [confirmHookAction, setConfirmHookAction] = useState<ConfirmHookAction | null>(null);
@@ -263,26 +144,6 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
       if (!disabledRef.current) {
         setError(friendlyError(err, '没能读取定时任务，请稍后重试'));
       }
-    }
-  }, [token]);
-
-  const fetchReminders = useCallback(async () => {
-    if (!token) return;
-    try {
-      const res = await fetch('/api/reminders', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await readJson(res);
-      // Tolerate unrelated fallback mocks that return `{ items: [] }` without a `reminders` key.
-      const list =
-        data && typeof data === 'object' && !Array.isArray(data) && !('reminders' in data)
-          ? []
-          : pickArray<Reminder>(data, 'reminders');
-      setReminders(list);
-      setRemindersLoaded(true);
-    } catch {
-      // Keep 运行结果 and 定时任务 usable if reminders fail to load.
     }
   }, [token]);
 
@@ -450,65 +311,6 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     }
   };
 
-  const handleCreateReminder = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = newReminderText.trim();
-    if (!trimmed || creatingReminder) return;
-    setCreatingReminder(true);
-    setCreateReminderError('');
-    setCreateReminderStatus('');
-    try {
-      const res = await fetch('/api/reminders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ text: trimmed }),
-      });
-      if (!res.ok) throw await responseError(res);
-      const data = await readJson(res).catch(() => null) as { reminder?: Reminder } | null;
-      const created = data && typeof data === 'object' ? data.reminder : undefined;
-      const when = created?.due_at
-        ? (formatUpcoming(created.due_at) || formatDateTime(created.due_at) || created.due_at)
-        : '';
-      const bodyText = created?.text || trimmed;
-      setNewReminderText('');
-      setCreateReminderStatus(`已添加：${when ? `${when} ` : ''}${bodyText}`);
-      await fetchReminders();
-    } catch (err) {
-      setCreateReminderError(friendlyError(err, '没能添加提醒，请检查时间和内容后重试').message);
-    } finally {
-      setCreatingReminder(false);
-    }
-  };
-
-  const handleCancelReminder = async (rem: Reminder) => {
-    setReminderBusyId(rem.id);
-    setReminderErrors((prev) => {
-      if (!(rem.id in prev)) return prev;
-      const next = { ...prev };
-      delete next[rem.id];
-      return next;
-    });
-    try {
-      const res = await fetch(`/api/reminders/${rem.id}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
-      if (!res.ok) throw await responseError(res);
-      setReminders((prev) => prev.filter((item) => item.id !== rem.id));
-      setConfirmCancelReminderId((prev) => (prev === rem.id ? null : prev));
-    } catch (err) {
-      const friendly = friendlyError(err, '取消失败，请重试');
-      setReminderErrors((prev) => ({ ...prev, [rem.id]: friendly.message }));
-      setConfirmCancelReminderId((prev) => (prev === rem.id ? null : prev));
-    } finally {
-      setReminderBusyId(null);
-    }
-  };
-
   const handleCreateOrRotateHook = async (routine: Routine, action: 'create' | 'rotate') => {
     setHookBusyId(routine.id);
     setError(null);
@@ -646,122 +448,26 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     }
   };
 
-  const remindersSection = remindersLoaded ? (
-    <section className="kn-section" aria-labelledby="kn-reminders-title">
-      <header className="kn-section-head">
-        <div>
-          <h3 id="kn-reminders-title">
-            提醒{reminders.length > 0 && <span className="kn-count">{reminders.length}</span>}
-          </h3>
-          <p className="kn-section-sub">在这里或在对话里说“提醒我……”都能添加，到点会发到 Telegram。</p>
-        </div>
-      </header>
-
-      <form className="kn-field" onSubmit={(e) => void handleCreateReminder(e)} noValidate>
-        <div className="kn-session-search-form">
-          <input
-            type="text"
-            className="kn-input"
-            aria-label="新建提醒"
-            placeholder="例如：明天早上8点 开会 / 下周一上午10点 交报告"
-            value={newReminderText}
-            maxLength={500}
-            disabled={creatingReminder}
-            onChange={(e) => {
-              setNewReminderText(e.target.value);
-              if (createReminderError) setCreateReminderError('');
-              if (createReminderStatus) setCreateReminderStatus('');
-            }}
-          />
-          <button
-            type="submit"
-            className="kn-btn kn-btn-primary"
-            disabled={!newReminderText.trim() || creatingReminder}
-          >
-            {creatingReminder ? '添加中…' : '添加'}
-          </button>
-        </div>
-        {createReminderError && <p className="kn-field-error" role="alert">{createReminderError}</p>}
-        {createReminderStatus && <p className="kn-saved" role="status">{createReminderStatus}</p>}
-      </form>
-
-      {reminders.length === 0 ? (
-        <div className="kn-empty">
-          <p className="kn-empty-title">还没有提醒。</p>
-        </div>
-      ) : (
-        <ul className="kn-routine-list" aria-label="提醒列表">
-          {reminders.map((rem) => {
-            const busy = reminderBusyId === rem.id;
-            const rowError = reminderErrors[rem.id];
-            return (
-              <li key={rem.id} className="kn-card kn-routine">
-                <div className="kn-routine-main">
-                  <div className="kn-routine-title">
-                    <strong>{rem.text}</strong>
-                  </div>
-                  <p className="kn-routine-when">
-                    <span className="kn-routine-schedule">
-                      <time dateTime={rem.due_at} title={formatDateTime(rem.due_at)}>
-                        {formatUpcoming(rem.due_at) || rem.due_at}
-                      </time>
-                    </span>
-                    {rem.channel ? <span>发到 {channelLabel(rem.channel)}</span> : null}
-                  </p>
-                  {rowError && <p className="kn-field-error" role="alert">{rowError}</p>}
-                </div>
-
-                <div className="kn-routine-actions">
-                  {confirmCancelReminderId === rem.id ? (
-                    <div className="kn-confirm" role="group" aria-label="确认取消">
-                      <span className="kn-confirm-text">确定取消？</span>
-                      <div className="kn-row-actions">
-                        <button
-                          type="button"
-                          className="kn-btn kn-btn-small kn-btn-danger"
-                          disabled={busy}
-                          onClick={() => void handleCancelReminder(rem)}
-                        >
-                          {busy ? '取消中…' : '取消提醒'}
-                        </button>
-                        <button
-                          type="button"
-                          className="kn-btn kn-btn-small"
-                          disabled={busy}
-                          onClick={() => setConfirmCancelReminderId(null)}
-                        >
-                          不了
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="kn-row-actions">
-                      <button
-                        type="button"
-                        className="kn-btn kn-btn-small kn-btn-danger-text"
-                        disabled={busy}
-                        onClick={() => {
-                          setReminderErrors((prev) => {
-                            if (!(rem.id in prev)) return prev;
-                            const next = { ...prev };
-                            delete next[rem.id];
-                            return next;
-                          });
-                          setConfirmCancelReminderId(rem.id);
-                        }}
-                      >
-                        取消
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  ) : null;
+  const remindersSection = (
+    <RemindersSection
+      reminders={reminders}
+      remindersLoaded={remindersLoaded}
+      newReminderText={newReminderText}
+      setNewReminderText={setNewReminderText}
+      creatingReminder={creatingReminder}
+      createReminderError={createReminderError}
+      setCreateReminderError={setCreateReminderError}
+      createReminderStatus={createReminderStatus}
+      setCreateReminderStatus={setCreateReminderStatus}
+      confirmCancelReminderId={confirmCancelReminderId}
+      setConfirmCancelReminderId={setConfirmCancelReminderId}
+      reminderBusyId={reminderBusyId}
+      reminderErrors={reminderErrors}
+      setReminderErrors={setReminderErrors}
+      handleCreateReminder={handleCreateReminder}
+      handleCancelReminder={handleCancelReminder}
+    />
+  );
 
   if (disabled) {
     return (
@@ -776,25 +482,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const activePreset = presetFor(schedule);
   const scheduleClock = cronClock(schedule);
   const clockEditable = Boolean(scheduleClock) || !schedule.trim();
-  const fieldCount = splitCron(schedule).length;
-  const cronError = fieldCount === 5 ? validateCron(schedule) : null;
-  const described = describeCron(schedule);
-  const reading = !schedule.trim()
-    ? { text: '请选一个常用时间，或直接填写 cron 表达式。', bad: false }
-    : fieldCount !== 5
-      ? { text: 'cron 需要 5 段，用空格分开：分 时 日 月 周，例如 0 9 * * *', bad: true }
-      : cronError
-        ? { text: cronError, bad: true }
-        : described
-          ? (() => {
-              const suffix = serverTimezone
-                ? serverTimezone === Intl.DateTimeFormat().resolvedOptions().timeZone
-                  ? '运行（按你这里的时间）'
-                  : `运行（按 ${serverTimezone} 时间）`
-                : '运行（服务器时间）';
-              return { text: `${described}${/\d$/.test(described) ? ' ' : ''}${suffix}`, bad: false };
-            })()
-          : { text: '自定义时间，创建时会检查格式。', bad: false };
+  const reading = cronReading(schedule, serverTimezone);
 
   const applyPreset = (id: string) => {
     const preset = SCHEDULE_PRESETS.find((p) => p.id === id);
