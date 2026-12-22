@@ -129,7 +129,6 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   }, [token]);
 
   useEffect(() => {
-    void fetchReminders();
     // Not known yet (system status still loading): wait and show 加载中… rather than guessing.
     if (routinesEnabled === undefined) return;
     // The feature is off: the page says so without asking the server (no 409 in the console).
@@ -143,23 +142,43 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setDisabled(false);
     void fetchInbox();
     void fetchRoutines();
-  }, [fetchInbox, fetchRoutines, fetchReminders, routinesEnabled]);
+  }, [fetchInbox, fetchRoutines, routinesEnabled]);
 
+  // Own effect so a later routinesEnabled flip does not fetch reminders again.
+  // A hidden tab skips the 15 s tick; showing it reads once.
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
       void fetchReminders();
-    }, 15_000);
-    return () => window.clearInterval(timer);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchReminders]);
 
   useEffect(() => {
     if (disabled || disabledRef.current || !routinesEnabled) return;
-    const timer = window.setInterval(() => {
-      if (disabledRef.current) return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || disabledRef.current) return;
       void fetchInbox();
       void fetchRoutines();
-    }, 15_000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchInbox, fetchRoutines, disabled, routinesEnabled]);
 
   useEffect(() => {

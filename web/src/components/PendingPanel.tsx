@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatWhen, friendlyError } from '../ux/knowledgeKit'
 import {
   approvalAsIsBody, markInboxRead, postApprovalInbox, postError, postInboxApproval,
@@ -85,6 +85,8 @@ export function PendingPanel({
   const [busyKey, setBusyKey] = useState('')
   const [rowError, setRowError] = useState<{ key: string; text: string; detail?: string } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  // Stay mounted after the first open so a half-typed routine survives folding.
+  const [routinesMounted, setRoutinesMounted] = useState(false)
   const [locatedId, setLocatedId] = useState('')
   const fetchGen = useRef(0)
   const onCountsRef = useRef(onCounts)
@@ -257,9 +259,12 @@ export function PendingPanel({
           {history.map(row => <Row key={row.key} row={row} located={locatedId === row.domId} busy={false} error={null} onAction={kind => void run(row, kind)} />)}
         </ul>}
     </details>
-    {routines && <details className="pending-routines">
+    {routines && <details className="pending-routines" onToggle={event => {
+      if ((event.currentTarget as HTMLDetailsElement).open) setRoutinesMounted(true)
+    }}>
       <summary>定时任务</summary>
-      {routines}
+      {/* Own boundary: this panel is lazy, and suspending here would blank the whole page. */}
+      {routinesMounted && <Suspense fallback={<p className="kn-loading">加载中…</p>}>{routines}</Suspense>}
     </details>}
   </div>
 }

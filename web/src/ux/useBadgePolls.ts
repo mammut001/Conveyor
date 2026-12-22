@@ -77,7 +77,7 @@ export function useBadgePolls({
 
   // The 项目 badge: goals waiting for the owner's reply, read every 15 s while the console is
   // unlocked and the 项目 page exists (features.agent_supervisor). A hidden tab stops the poll;
-  // showing it again reads at once and restarts it. Leaving 项目 also reads at once.
+  // showing it again reads at once and restarts it. Leaving 项目 or 待处理 also reads at once.
   const supervisorOn = Boolean(system?.features?.agent_supervisor)
   const codeOpen = view === 'code'
   useEffect(() => {
@@ -86,6 +86,8 @@ export function useBadgePolls({
       setSupervisorGoals([])
       return
     }
+    // 待处理 fetches goals itself and reports the badge. Leave the last list in place until we leave.
+    if (pendingPage) return
     let stopped = false
     let generation = 0
     let timer: number | null = null
@@ -117,7 +119,7 @@ export function useBadgePolls({
     start()
     document.addEventListener('visibilitychange', onVisibility)
     return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', onVisibility) }
-  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce])
+  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce, pendingPage])
 
   // Load supervisor repositories once (no polling) so 对话 suggestion chips know the recent project name.
   useEffect(() => {
