@@ -379,10 +379,6 @@ async def exec_desktop_screenshot_status(settings: Settings, _arg: str) -> str:
     return _safe_truncate("\n".join(lines))
 
 
-
-
-
-
 async def exec_pi_destructive_task(
     settings: Settings,
     arg: str,
