@@ -314,8 +314,20 @@ class GoalFinishReportTests(unittest.TestCase):
         goals_mod._finish_goal(self.settings, goal, goals_mod.GOAL_ACHIEVED, summary="done")
         # Second terminal transition (and after module reload simulating restart)
         goals_mod._finish_goal(self.settings, goal, goals_mod.GOAL_EXHAUSTED, summary="again")
-        importlib.reload(goals_mod)
-        goals_mod._on_goal_terminal(self.settings, goals_mod._get_goal_row(self.settings, goal["id"]))
+        import sys
+        import conveyor.agents as agents_pkg
+        import conveyor.agents.supervisor as sup_pkg
+        saved_goals_pkg = sup_pkg.goals
+        with patch.dict(sys.modules), patch.object(agents_pkg, "supervisor_goals", goals_mod):
+            for name in list(sys.modules):
+                if name == "conveyor.agents.supervisor_goals" or name.startswith("conveyor.agents.supervisor.goals"):
+                    del sys.modules[name]
+            try:
+                fresh = importlib.import_module("conveyor.agents.supervisor_goals")
+                self.assertIsNot(fresh._INITIALIZED_DBS, goals_mod._INITIALIZED_DBS)
+                fresh._on_goal_terminal(self.settings, fresh._get_goal_row(self.settings, goal["id"]))
+            finally:
+                sup_pkg.goals = saved_goals_pkg
 
         session = get_transcript_store(self.settings).get_session(self.session_id)
         hist = build_history(session, settings=self.settings)
