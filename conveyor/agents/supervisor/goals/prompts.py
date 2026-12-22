@@ -177,12 +177,20 @@ def _bounded(text: str, limit: int = MAX_EVAL_EXCERPT_CHARS) -> str:
 def _task_evidence_excerpt(settings: Any, task_id: str) -> str:
     """Bounded (<=3000 chars) excerpt of task summary / acceptance / reviewer issues."""
     parts: list[str] = []
+    # None is a real stale result. A lookup error drops summary and acceptance together.
+    failed: Any = object()
+    acceptance: Any = failed
     try:
-        summary_text = ags.summary(settings, task_id)
-        if summary_text:
-            parts.append(f"任务摘要:\n{summary_text}")
+        acceptance = ags.effective_acceptance(settings, task_id)
     except Exception:
         pass
+    if acceptance is not failed:
+        try:
+            summary_text = ags.summary(settings, task_id, acceptance=acceptance)
+            if summary_text:
+                parts.append(f"任务摘要:\n{summary_text}")
+        except Exception:
+            pass
     try:
         task = ags.get_task(settings, task_id) or {}
         meta = task.get("metadata") or {}
@@ -192,29 +200,30 @@ def _task_evidence_excerpt(settings: Any, task_id: str) -> str:
             parts.append(f"任务错误: {task['error']}")
     except Exception:
         pass
-    try:
-        acc = ags.effective_acceptance(settings, task_id)
-        stale = acc is None
-        if stale:
-            acc = ags.latest_acceptance(settings, task_id)
-        if isinstance(acc, dict):
-            issues = acc.get("issues")
-            if issues is None and isinstance(acc.get("issues_json"), str):
-                try:
-                    decoded = json.loads(acc["issues_json"])
-                    issues = decoded if isinstance(decoded, list) else []
-                except Exception:
+    if acceptance is not failed:
+        try:
+            acc = acceptance
+            stale = acc is None
+            if stale:
+                acc = ags.latest_acceptance(settings, task_id)
+            if isinstance(acc, dict):
+                issues = acc.get("issues")
+                if issues is None and isinstance(acc.get("issues_json"), str):
+                    try:
+                        decoded = json.loads(acc["issues_json"])
+                        issues = decoded if isinstance(decoded, list) else []
+                    except Exception:
+                        issues = []
+                if not isinstance(issues, list):
                     issues = []
-            if not isinstance(issues, list):
-                issues = []
-            passed = bool(acc.get("passed"))
-            parts.append(
-                ("验收已失效，历史结果: " if stale else "验收: ")
-                + ("通过" if passed else "未通过")
-                + (f"；问题: {'; '.join(str(i) for i in issues)}" if issues else "")
-            )
-    except Exception:
-        pass
+                passed = bool(acc.get("passed"))
+                parts.append(
+                    ("验收已失效，历史结果: " if stale else "验收: ")
+                    + ("通过" if passed else "未通过")
+                    + (f"；问题: {'; '.join(str(i) for i in issues)}" if issues else "")
+                )
+        except Exception:
+            pass
     try:
         handoffs = ags.list_handoffs(settings, task_id)
         reviewer_notes = [
