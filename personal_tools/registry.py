@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
 
 from conveyor.core.config import Settings
 from handlers.tools.registry import DangerLevel
@@ -37,9 +36,6 @@ from personal_tools import hooks as hook_tools
 from personal_tools import long_term_memory as memory_tools
 from personal_tools import skills as skills_tools
 from personal_tools import sentry as sentry_tools
-
-if TYPE_CHECKING:
-    pass
 
 PersonalExecutor = Callable[..., Awaitable[ToolResult]]
 

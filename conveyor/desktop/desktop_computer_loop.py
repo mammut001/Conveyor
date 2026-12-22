@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 
 from conveyor.core.config import Settings
 from conveyor.desktop.desktop_computer_planner import (
@@ -43,7 +43,6 @@ from conveyor.desktop.desktop_computer_planner import (
 from conveyor.desktop.desktop_computer_requests import (
     HOST_SCOPE,
     append_trajectory,
-    cancel_computer_task,
     cancel_pending_computer_step,
     contains_blocked_keyword,
     create_computer_step,

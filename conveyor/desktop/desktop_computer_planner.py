@@ -100,9 +100,6 @@ def pop_thought(action: object) -> str | None:
             return None
     return thought
 
-# Preferred Clear button labels on macOS Calculator (short, safe).
-_CLEAR_LABELS = ("all clear", "clear", "ac", "c")
-
 
 def is_observe_only_goal(goal: str) -> bool:
     """True only for goals that explicitly require read-only observation."""

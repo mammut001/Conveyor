@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,24 +14,10 @@ logger = logging.getLogger(__name__)
 
 DB_FILENAME = "personal_tools.db"
 
-# Columns present since P3.1 initial schema.
-_REMINDER_BASE_COLUMNS = {
-    "id", "operator_id", "text", "due_at", "status", "created_at",
-}
 # Columns added by P3.2 delivery migration.
 _REMINDER_DELIVERY_COLUMNS = {
     "channel", "chat_id", "delivered_at", "delivery_status",
     "delivery_error", "retry_count",
-}
-
-# P3.5 Daily Briefing schema constants.
-BRIEFING_SETTINGS_COLUMNS = {
-    "operator_id", "enabled", "local_time", "channel", "chat_id",
-    "created_at", "updated_at",
-}
-BRIEFING_RUNS_COLUMNS = {
-    "id", "operator_id", "local_date", "status", "sent_at", "error",
-    "failure_count",
 }
 
 
