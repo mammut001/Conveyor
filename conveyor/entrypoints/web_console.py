@@ -68,7 +68,10 @@ from conveyor.web.console.streams import (
 from conveyor.web.console.routes import (
     mcp as mcp_routes,
     memory as memory_routes,
+    reminders as reminders_routes,
+    routines as routines_routes,
     skills as skills_routes,
+    webhook as webhook_routes,
 )
 
 logger = logging.getLogger("conveyor.web")
@@ -273,55 +276,10 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     return
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
                 return
-            elif path == "/api/reminders" or parts == ["api", "reminders"]:
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                owner_id = getattr(settings, "telegram_allowed_user_id", None)
-                if not owner_id:
-                    self._json(HTTPStatus.OK, {"reminders": []})
-                    return
-                from personal_tools.store import PersonalToolsStore
-                rows = PersonalToolsStore(settings).list_reminders(
-                    str(owner_id), limit=50, status="pending",
-                )
-                self._json(HTTPStatus.OK, {
-                    "reminders": [
-                        {
-                            "id": r.id,
-                            "text": r.text,
-                            "due_at": r.due_at,
-                            "channel": r.channel,
-                        }
-                        for r in rows
-                    ],
-                })
-            elif path == "/api/routines" or path.startswith("/api/routines"):
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "routines_enabled", False):
-                    self._feature_off("routines_disabled")
-                    return
-                from conveyor.automation import routines
-                self._json(HTTPStatus.OK, {
-                    "routines": routines.list_routines(settings),
-                    "timezone": getattr(settings, "user_timezone", "America/Toronto") or "America/Toronto",
-                })
-            elif path == "/api/inbox" or path.startswith("/api/inbox"):
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "routines_enabled", False):
-                    self._feature_off("routines_disabled")
-                    return
-                limit = int((query.get("limit") or ["50"])[0])
-                from conveyor.automation import routines
-                items, unread = routines.list_inbox(settings, limit=limit)
-                self._json(HTTPStatus.OK, {"items": items, "unread": unread})
+            elif reminders_routes.handle_get(self, path, parts):
+                pass
+            elif routines_routes.handle_get(self, path, query):
+                pass
             elif path == "/api/takeover/status":
                 # Plain web console has no takeover routes (see web_console_takeover.py);
                 # answer explicitly so the panel stops polling instead of hitting 404s.
@@ -449,158 +407,6 @@ class WebConsoleHandler(ConsoleHttpHandler):
             msg, outbound, runner, mode=JobMode.RUN, prompt=prompt, wait=False,
         )
 
-    def _audit_webhook(self, hook_id: str, status_code: int, event_type: str) -> None:
-        prefix = hook_id[:8] if len(hook_id) >= 8 else hook_id
-        logger.info("webhook delivery [%s] status=%d event=%s", prefix, status_code, event_type)
-
-    def _handle_webhook(self, hook_id: str) -> None:
-        raw_event = self.headers.get("X-GitHub-Event") or self.headers.get("X-Conveyor-Event") or "webhook"
-        event_type = re.sub(r"[^A-Za-z0-9_.-]", "", str(raw_event))[:64] or "webhook"
-
-        settings = getattr(self.server.control, "settings", None)
-        if settings is None:
-            settings = load_runtime_settings()
-
-        from conveyor.automation import routines
-
-        # 1. Flag off or unknown hook_id -> 404 {"error": "not found"} (drain body).
-        webhooks_on = bool(getattr(settings, "webhooks_enabled", False))
-        routines_on = bool(getattr(settings, "routines_enabled", False))
-        if not (webhooks_on and routines_on):
-            self._drain_body()
-            self._audit_webhook(hook_id, HTTPStatus.NOT_FOUND, event_type)
-            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            return
-
-        hook = routines.get_hook_by_id(settings, hook_id)
-        if hook is None:
-            self._drain_body()
-            self._audit_webhook(hook_id, HTTPStatus.NOT_FOUND, event_type)
-            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            return
-
-        # 2. Content-Length required, <= 65536 (existing MAX_BODY_BYTES) else 413; read raw bytes exactly once.
-        if "Transfer-Encoding" in self.headers:
-            self.close_connection = True
-            self._audit_webhook(hook_id, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, event_type)
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid content length"})
-            return
-
-        cl_header = self.headers.get("Content-Length")
-        if cl_header is None or not cl_header.strip():
-            self._drain_body()
-            self._audit_webhook(hook_id, HTTPStatus.LENGTH_REQUIRED, event_type)
-            self._json(HTTPStatus.LENGTH_REQUIRED, {"error": "content-length required"})
-            return
-
-        try:
-            length = int(cl_header.strip())
-        except ValueError:
-            self.close_connection = True
-            self._audit_webhook(hook_id, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, event_type)
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid content length"})
-            return
-
-        if length < 0 or length > MAX_BODY_BYTES:
-            self.close_connection = True
-            self._audit_webhook(hook_id, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, event_type)
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload too large"})
-            return
-
-        raw_body = self.rfile.read(length)
-        if len(raw_body) < length:
-            self.close_connection = True
-            self._audit_webhook(hook_id, HTTPStatus.BAD_REQUEST, event_type)
-            self._json(HTTPStatus.BAD_REQUEST, {"error": "incomplete body"})
-            return
-
-        # 3. Signature header X-Conveyor-Signature or GitHub's X-Hub-Signature-256
-        sig_header = self.headers.get("X-Conveyor-Signature") or self.headers.get("X-Hub-Signature-256") or ""
-        if not sig_header or not routines.verify_signature(hook["secret"], raw_body, sig_header):
-            self._audit_webhook(hook_id, HTTPStatus.UNAUTHORIZED, event_type)
-            self._json(HTTPStatus.UNAUTHORIZED, {"error": "invalid signature"})
-            return
-
-        # 4. Delivery id from X-Conveyor-Delivery or X-GitHub-Delivery (optional; max 200 chars).
-        delivery_id = self.headers.get("X-Conveyor-Delivery") or self.headers.get("X-GitHub-Delivery")
-        if delivery_id:
-            delivery_id = delivery_id.strip()[:200]
-            # Read-only here: a delivery rejected below (paused / busy) must stay
-            # retryable with the same id. It is recorded only once accepted.
-            if routines.delivery_seen(settings, hook_id, delivery_id):
-                self._audit_webhook(hook_id, HTTPStatus.OK, event_type)
-                self._json(HTTPStatus.OK, {"ok": True, "duplicate": True})
-                return
-
-        # 5. Routine paused (enabled=0) -> 409 {"error": "routine is paused"}.
-        routine = routines.get_routine(settings, hook["routine_id"])
-        if routine is None:
-            self._audit_webhook(hook_id, HTTPStatus.NOT_FOUND, event_type)
-            self._json(HTTPStatus.NOT_FOUND, {"error": "routine not found"})
-            return
-
-        if not routine.get("enabled", True):
-            self._audit_webhook(hook_id, HTTPStatus.CONFLICT, event_type)
-            self._json(HTTPStatus.CONFLICT, {"error": "routine is paused"})
-            return
-
-        # 6. Rate limit: at most one run in flight per routine and at most one accepted delivery per 10 seconds per hook -> 429 {"error": "busy"} with Retry-After.
-        now = time.time()
-        routine_id = int(routine["id"])
-        with getattr(self.server, "_rate_limit_lock", threading.Lock()):
-            active = getattr(self.server, "_active_routine_runs", None)
-            if active is None:
-                self.server._active_routine_runs = set()
-                active = self.server._active_routine_runs
-            last_accepted_map = getattr(self.server, "_hook_last_accepted", None)
-            if last_accepted_map is None:
-                self.server._hook_last_accepted = {}
-                last_accepted_map = self.server._hook_last_accepted
-
-            if routine_id in active:
-                self._audit_webhook(hook_id, HTTPStatus.TOO_MANY_REQUESTS, event_type)
-                self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"}, extra_headers=[("Retry-After", "10")])
-                return
-
-            last_time = last_accepted_map.get(hook_id, 0.0)
-            elapsed = now - last_time
-            if elapsed < 10.0:
-                retry_after = max(1, int(10.0 - elapsed + 0.999))
-                self._audit_webhook(hook_id, HTTPStatus.TOO_MANY_REQUESTS, event_type)
-                self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"}, extra_headers=[("Retry-After", str(retry_after))])
-                return
-
-            if delivery_id and not routines.record_delivery(settings, hook_id, delivery_id):
-                self._audit_webhook(hook_id, HTTPStatus.OK, event_type)
-                self._json(HTTPStatus.OK, {"ok": True, "duplicate": True})
-                return
-            last_accepted_map[hook_id] = now
-            active.add(routine_id)
-
-        routines.record_hook_fired(settings, hook_id)
-
-        # 7. Accept: 202 {"ok": true, "accepted": true} immediately; schedule the run on console loop
-        formatted_payload = routines.format_webhook_payload(raw_body)
-        event_dict = {"type": event_type, "payload": formatted_payload}
-
-        runner = getattr(self.server.control, "runner", None)
-
-        async def _do_run():
-            try:
-                await routines.run_single_routine(
-                    settings, runner, routine, trigger="webhook", event=event_dict
-                )
-            except Exception:
-                logger.exception("Webhook routine execution failed for routine #%d", routine_id)
-            finally:
-                with getattr(self.server, "_rate_limit_lock", threading.Lock()):
-                    getattr(self.server, "_active_routine_runs", set()).discard(routine_id)
-
-        asyncio.run_coroutine_threadsafe(_do_run(), self.server.loop)
-
-        self._audit_webhook(hook_id, HTTPStatus.ACCEPTED, event_type)
-        self._json(HTTPStatus.ACCEPTED, {"ok": True, "accepted": True})
-
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         parts = self._segments(parsed.path)
@@ -611,7 +417,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
             if event_triggers.enabled(getattr(self.server.control, "settings", None)):
                 event_triggers.receive(self, parts[1])
             else:
-                self._handle_webhook(parts[1])
+                webhook_routes.receive(self, parts[1])
             return
 
         if not self._require_auth():
@@ -730,191 +536,11 @@ class WebConsoleHandler(ConsoleHttpHandler):
             if mcp_routes.handle_post(self, parsed.path, parts):
                 return
 
-            if parts == ["api", "reminders"]:
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                owner_id = getattr(settings, "telegram_allowed_user_id", None)
-                if not owner_id:
-                    self._json(HTTPStatus.CONFLICT, {"error": "还没有配置 Telegram 用户 ID，暂时无法添加提醒"})
-                    return
-                raw_text = body.get("text")
-                text = raw_text.strip() if isinstance(raw_text, str) else ""
-                if not text:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "请写下提醒内容和时间"})
-                    return
-                if len(text) > 500:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "提醒内容不能超过 500 个字"})
-                    return
-                from personal_tools import reminders as reminders_mod
-                from personal_tools.store import PersonalToolsStore
-
-                result = self._await(
-                    reminders_mod.reminders_create(
-                        settings,
-                        text,
-                        operator_id=str(owner_id),
-                        channel="telegram",
-                        chat_id=str(owner_id),
-                    ),
-                )
-                if not result.ok:
-                    lines = [line.strip() for line in (result.text or "").splitlines() if line.strip()]
-                    first_line = lines[0] if lines else ""
-                    if not first_line or first_line.startswith("用法"):
-                        # The parser found no time; the /remind usage text means little here.
-                        first_line = "看不懂这个时间，试试「明天早上8点 开会」或「下周一上午10点 交报告」"
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": first_line})
-                    return
-                rows = PersonalToolsStore(settings).list_reminders(
-                    str(owner_id), limit=200, status="pending",
-                )
-                created_row = None
-                match = re.search(r"#(\d+)", result.text or "")
-                if match:
-                    target_id = int(match.group(1))
-                    created_row = next((r for r in rows if r.id == target_id), None)
-                if created_row is None and rows:
-                    created_row = max(rows, key=lambda r: r.id)
-                if created_row is None:
-                    self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "提醒已创建但读取失败，请刷新重试"})
-                    return
-                self._json(HTTPStatus.CREATED, {
-                    "reminder": {
-                        "id": created_row.id,
-                        "text": created_row.text,
-                        "due_at": created_row.due_at,
-                        "channel": created_row.channel,
-                    },
-                })
+            if reminders_routes.handle_post(self, parts, body):
                 return
 
-            if len(parts) == 4 and parts[:2] == ["api", "reminders"] and parts[3] == "cancel":
-                reminder_id_str = parts[2]
-                if not reminder_id_str.isascii() or not reminder_id_str.isdigit():
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid reminder id"})
-                    return
-                reminder_id = int(reminder_id_str)
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                owner_id = getattr(settings, "telegram_allowed_user_id", None)
-                if not owner_id:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "reminder not found"})
-                    return
-                from personal_tools.store import PersonalToolsStore
-                ok = PersonalToolsStore(settings).cancel_reminder(str(owner_id), reminder_id)
-                if not ok:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "reminder not found"})
-                    return
-                self._json(HTTPStatus.OK, {"ok": True})
+            if routines_routes.handle_post(self, parsed.path, parts, body):
                 return
-
-            if parsed.path.startswith("/api/routines") or parsed.path.startswith("/api/inbox"):
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "routines_enabled", False):
-                    self._feature_off("routines_disabled")
-                    return
-
-                from conveyor.automation import routines
-                if parsed.path == "/api/routines":
-                    name = body.get("name")
-                    schedule = body.get("schedule") or body.get("schedule_cron")
-                    prompt = body.get("prompt")
-                    deliver = body.get("deliver")
-                    enabled = body.get("enabled", True)
-                    try:
-                        # Created for an agent: the check is that agent's and
-                        # reports into its conversation.
-                        from conveyor.agents import agents
-                        owner = str(body.get("agent") or "")
-                        origin_chat_id = ""
-                        if owner and owner != agents.DEFAULT_AGENT_ID and agents.enabled(settings):
-                            agent = agents.AgentStore(settings).get(owner)
-                            if agent is None or agent["archived"]:
-                                self._json(HTTPStatus.NOT_FOUND, {"error": "agent not found"})
-                                return
-                            origin_chat_id = agents.chat_id_for(owner)
-                        routine = routines.create_routine(
-                            settings,
-                            name=str(name or ""),
-                            schedule=str(schedule or ""),
-                            prompt=str(prompt or ""),
-                            deliver=deliver,
-                            enabled=bool(enabled),
-                            origin_chat_id=origin_chat_id,
-                        )
-                        self._json(HTTPStatus.CREATED, routine)
-                    except ValueError as exc:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                elif len(parts) == 4 and parts[:2] == ["api", "routines"] and parts[3] == "hook":
-                    if not ((getattr(settings, "webhooks_enabled", False) or getattr(settings, "hooks_enabled", False)) and getattr(settings, "routines_enabled", False)):
-                        self._feature_off("webhooks_disabled")
-                        return
-                    routine_id_str = parts[2]
-                    if not routine_id_str.isdigit():
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
-                        return
-                    routine_id = int(routine_id_str)
-                    try:
-                        hook = routines.create_or_rotate_hook(settings, routine_id)
-                        self._json(HTTPStatus.CREATED, {
-                            "hook_id": hook["hook_id"],
-                            "secret": hook["secret"],
-                            "path": hook["path"],
-                        })
-                    except KeyError:
-                        self._json(HTTPStatus.NOT_FOUND, {"error": "routine not found"})
-                    return
-                elif len(parts) == 4 and parts[:2] == ["api", "routines"] and parts[3] in ("pause", "resume", "run"):
-                    routine_id_str = parts[2]
-                    action = parts[3]
-                    if not routine_id_str.isdigit():
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
-                        return
-                    routine_id = int(routine_id_str)
-                    if action == "pause":
-                        r = routines.pause_routine(settings, routine_id)
-                        if not r:
-                            self._json(HTTPStatus.NOT_FOUND, {"error": "routine not found"})
-                            return
-                        self._json(HTTPStatus.OK, {"ok": True, "routine": r})
-                    elif action == "resume":
-                        r = routines.resume_routine(settings, routine_id)
-                        if not r:
-                            self._json(HTTPStatus.NOT_FOUND, {"error": "routine not found"})
-                            return
-                        self._json(HTTPStatus.OK, {"ok": True, "routine": r})
-                    elif action == "run":
-                        try:
-                            runner = getattr(self.server.control, "runner", None)
-                            run_record = self._await(routines.run_routine_now(settings, routine_id, runner=runner), timeout=130)
-                            self._json(HTTPStatus.OK, run_record)
-                        except ValueError as exc:
-                            self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                        except Exception:
-                            logger.exception("Routine run request failed")
-                            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal error"})
-                    return
-                elif parsed.path == "/api/inbox/read-all":
-                    marked = routines.mark_inbox_read_all(settings)
-                    self._json(HTTPStatus.OK, {"ok": True, "marked": marked})
-                    return
-                elif len(parts) == 4 and parts[:2] == ["api", "inbox"] and parts[3] == "read":
-                    run_id_str = parts[2]
-                    if not run_id_str.isdigit():
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid run id"})
-                        return
-                    run_id = int(run_id_str)
-                    ok = routines.mark_inbox_read(settings, run_id)
-                    self._json(HTTPStatus.OK, {"ok": ok})
-                    return
 
             if parsed.path == "/api/chat":
                 raw_message = body.get("message")
@@ -1640,37 +1266,8 @@ class WebConsoleHandler(ConsoleHttpHandler):
             if memory_routes.handle_delete(self, parsed.path, parts, parse_qs(parsed.query)):
                 return
 
-            if parsed.path.startswith("/api/routines"):
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "routines_enabled", False):
-                    self._feature_off("routines_disabled")
-                    return
-                if len(parts) == 4 and parts[:2] == ["api", "routines"] and parts[3] == "hook":
-                    if not ((getattr(settings, "webhooks_enabled", False) or getattr(settings, "hooks_enabled", False)) and getattr(settings, "routines_enabled", False)):
-                        self._feature_off("webhooks_disabled")
-                        return
-                    routine_id_str = parts[2]
-                    if not routine_id_str.isdigit():
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
-                        return
-                    routine_id = int(routine_id_str)
-                    from conveyor.automation import routines
-                    ok = routines.delete_hook(settings, routine_id)
-                    self._json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"ok": True} if ok else {"error": "hook not found"})
-                    return
-                if len(parts) == 3 and parts[:2] == ["api", "routines"]:
-                    routine_id_str = parts[2]
-                    if not routine_id_str.isdigit():
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
-                        return
-                    routine_id = int(routine_id_str)
-                    from conveyor.automation import routines
-                    ok = routines.delete_routine(settings, routine_id)
-                    self._json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"ok": ok})
-                    return
+            if routines_routes.handle_delete(self, parsed.path, parts):
+                return
 
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 ok = self.server.control.archive_session(parts[2])
