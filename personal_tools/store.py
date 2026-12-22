@@ -140,25 +140,48 @@ class PersonalToolsStore:
         limit: int = 20,
         status: str | None = None,
     ) -> list[ReminderRow]:
-        where = "WHERE operator_id = ?"
-        params: list[object] = [operator_id]
-        if status is not None:
-            where += " AND status = ?"
-            params.append(status)
-        params.append(limit)
+        select = """
+            SELECT id, operator_id, text, due_at, status, created_at,
+                   channel, chat_id, delivered_at, delivery_status,
+                   delivery_error, retry_count
+            FROM reminders
+        """
         with _connect(self._settings) as conn:
-            rows = conn.execute(
-                f"""
-                SELECT id, operator_id, text, due_at, status, created_at,
-                       channel, chat_id, delivered_at, delivery_status,
-                       delivery_error, retry_count
-                FROM reminders
-                {where}
-                ORDER BY due_at ASC
-                LIMIT ?
-                """,
-                tuple(params),
-            ).fetchall()
+            if status is not None:
+                rows = conn.execute(
+                    f"""
+                    {select}
+                    WHERE operator_id = ? AND status = ?
+                    ORDER BY due_at ASC
+                    LIMIT ?
+                    """,
+                    (operator_id, status, limit),
+                ).fetchall()
+            else:
+                # Pending fills the limit first. Leftover slots are the most
+                # recently due finished rows, not the oldest ones.
+                pending = conn.execute(
+                    f"""
+                    {select}
+                    WHERE operator_id = ? AND status = 'pending'
+                    ORDER BY due_at ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (operator_id, limit),
+                ).fetchall()
+                rows = list(pending)
+                remaining = limit - len(rows)
+                if remaining > 0:
+                    finished = conn.execute(
+                        f"""
+                        {select}
+                        WHERE operator_id = ? AND status != 'pending'
+                        ORDER BY due_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (operator_id, remaining),
+                    ).fetchall()
+                    rows.extend(finished)
         return [_reminder_from_row(r) for r in rows]
 
     def cancel_reminder(self, operator_id: str, reminder_id: int) -> bool:

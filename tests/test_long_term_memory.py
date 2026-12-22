@@ -135,6 +135,19 @@ class LongTermMemoryStoreTests(unittest.TestCase):
                 [a["id"], b["id"]],
             )
 
+    def test_repeating_a_log_fact_survives_pruning(self) -> None:
+        with patch.object(ltm, "PROFILE_CAP", 0), patch.object(ltm, "LOG_STORE_CAP", 3):
+            alpha = ltm.remember_fact(self.settings, self.op, "alpha", now=1)
+            ltm.remember_fact(self.settings, self.op, "beta", now=2)
+            ltm.remember_fact(self.settings, self.op, "gamma", now=3)
+            again = ltm.remember_fact(self.settings, self.op, "alpha", now=4)
+            self.assertEqual(again["id"], alpha["id"])
+            self.assertEqual(again["created_at"], 1)
+            self.assertEqual(again["updated_at"], 4)
+            ltm.remember_fact(self.settings, self.op, "delta", now=5)
+            texts = {r["text"] for r in ltm.list_facts(self.settings, self.op, kind="log")}
+            self.assertEqual(texts, {"alpha", "gamma", "delta"})
+
     def test_ambiguous_forget_deletes_nothing(self) -> None:
         ltm.remember_fact(self.settings, self.op, "I drink tea every morning.")
         ltm.remember_fact(self.settings, self.op, "The team prefers tea as well.")
