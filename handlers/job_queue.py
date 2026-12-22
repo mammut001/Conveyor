@@ -19,14 +19,27 @@ import re
 import sqlite3
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable, Any
 
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.core.refinement_store import RefinementStore, stable_session_id
+from handlers.queueing import ownership
+from handlers.queueing.models import (
+    DEFAULT_MAX_QUEUE_LENGTH,
+    QueueJobState,
+    QueuedJob,
+)
+from handlers.queueing.ownership import (
+    _job_worktree,
+    _orphaned,
+    _owner_alive,
+    _process_identity,
+    _worktree_dir_exists,
+    _worktree_in_use,
+)
+from handlers.queueing.store import QueueStoreMixin
 
 if TYPE_CHECKING:
     from channel.types import InboundMessage, OutboundPort
@@ -34,19 +47,6 @@ if TYPE_CHECKING:
     from conveyor.core.config import Settings
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_MAX_QUEUE_LENGTH = 10
-
-
-def _worktree_dir_exists(path: Any) -> bool:
-    """True when a refinement chain's recorded worktree folder is still on disk."""
-    if not path:
-        return False
-    try:
-        return Path(str(path)).is_dir()
-    except OSError:
-        return False
-
 
 # Digests only: the raw prompt is never stored. Values are the redacted preview.
 _PREVIEW_CACHE: OrderedDict[bytes, str] = OrderedDict()
@@ -73,137 +73,7 @@ def _prompt_preview(prompt: Any) -> str:
     return preview
 
 
-def _process_identity(pid: int) -> str | None:
-    """Linux boot ID + process start ticks: immune to a recycled PID.
-
-    An unreadable /proc on non-Linux hosts is UNKNOWN rather than dead;
-    recovery must never interrupt work whose owner cannot be verified.
-    """
-    try:
-        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        raw = Path(f"/proc/{pid}/stat").read_text()
-        fields = raw[raw.rfind(") ") + 2:].split()
-        return f"{boot_id}:{fields[19]}" if boot_id and len(fields) > 19 else None
-    except (OSError, IndexError, ValueError):
-        return None
-
-
-def _owner_alive(pid: int | None, identity: str | None) -> bool | None:
-    """Return True/False/None (not verifiable) for an owned queue job."""
-    if not pid or not identity:
-        return None
-    current = _process_identity(pid)
-    if current == identity:
-        return True
-    # A dead/recycled owner PID on the SAME boot does NOT prove its Codex
-    # subprocesses exited: orphaned children may still mutate worktrees or
-    # host files. Preserve RUNNING until an operator verifies/reconciles it.
-    # A different boot ID *does* prove every old process has stopped.
-    try:
-        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except OSError:
-        return None
-    recorded_boot = identity.partition(":")[0]
-    if boot_id and recorded_boot and boot_id != recorded_boot:
-        return False
-    return None
-
-
-def _worktree_in_use(worktree: str | None, proc_root: Path = Path("/proc")) -> bool | None:
-    """Whether any live process still works inside ``worktree``.
-
-    True when some process's cwd is the worktree or below it, False when
-    /proc was readable and none is, None when it cannot be told (no path,
-    no /proc). Processes we may not inspect (other users) are skipped: a
-    job's children run as the service user, so they are always readable.
-    """
-    if not worktree:
-        return None
-    try:
-        target = Path(worktree).resolve()
-        entries = list(proc_root.iterdir())
-    except OSError:
-        return None
-    prefix = str(target).rstrip("/") + "/"
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        try:
-            cwd = os.readlink(entry / "cwd")
-        except OSError:
-            continue
-        cwd = cwd.removesuffix(" (deleted)")
-        if cwd == str(target) or cwd.startswith(prefix):
-            return True
-    return False
-
-
-def _job_worktree(metadata_json: str | None) -> str | None:
-    try:
-        metadata = json.loads(metadata_json or "{}")
-    except (TypeError, ValueError):
-        return None
-    value = metadata.get("worktree_path") if isinstance(metadata, dict) else None
-    return value if isinstance(value, str) and value.strip() else None
-
-
-def _orphaned(row: Any) -> bool:
-    """A RUNNING row whose owner and every child process are verifiably gone.
-
-    A different boot proves it. On the same boot a dead recorded owner (a
-    service restart; a recycled PID has another identity) is not enough on
-    its own, since orphaned children could still change the worktree. With
-    no live process working in the job's worktree the job is over and must
-    not block its lane forever. Unknown owners or worktrees stay RUNNING.
-    """
-    alive = _owner_alive(row["owner_pid"], row["owner_identity"])
-    if alive is None and row["owner_pid"] and row["owner_identity"]:
-        if _worktree_in_use(_job_worktree(row["metadata_json"])) is False:
-            return True
-    return alive is False
-
-
-class QueueJobState(str, Enum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-    INTERRUPTED = "interrupted"
-
-
-@dataclass
-class QueuedJob:
-    """A job waiting in the queue."""
-    id: str
-    mode: str
-    prompt: str
-    channel: str
-    chat_id: str
-    operator_id: str
-    original_text: str
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    state: QueueJobState = QueueJobState.QUEUED
-    position: int = 0
-    session_id: str = ""
-    refinement_intent: bool = False
-    conversation_id: str = ""
-    conversation_context: dict = field(default_factory=dict, repr=False)
-
-    _msg: "InboundMessage | None" = field(default=None, repr=False)
-    _port: "OutboundPort | None" = field(default=None, repr=False)
-    _runner: "CodexRunner | None" = field(default=None, repr=False)
-
-    @property
-    def prompt_preview(self) -> str:
-        return truncate(redact_text(self.prompt), 200)
-
-    @property
-    def original_text_preview(self) -> str:
-        return truncate(redact_text(self.original_text), 100)
-
-
-class JobQueue:
+class JobQueue(QueueStoreMixin):
     """Persistent FIFO queue for Codex jobs using SQLite."""
 
     def __init__(self, max_length: int = DEFAULT_MAX_QUEUE_LENGTH) -> None:
@@ -307,118 +177,6 @@ class JobQueue:
             self._max_length = settings.conveyor_max_pending_jobs
         self.recover_and_load(mark_interrupted=recover)
 
-    def _db_path(self) -> Path:
-        if self._settings and hasattr(self._settings, "codex_memory_root"):
-            root = Path(self._settings.codex_memory_root)
-        else:
-            try:
-                from conveyor.core.config import load_settings
-                root = Path(load_settings().codex_memory_root)
-            except Exception:
-                root = Path(os.getenv("CODEX_MEMORY_ROOT", "~/.codex")).expanduser().resolve()
-        return root / "state" / "job_queue.sqlite3"
-
-    def _get_conn(self) -> sqlite3.Connection:
-        db_path = self._db_path()
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            db_path.parent.chmod(0o700)
-        except OSError:
-            pass
-        exists = db_path.exists()
-        conn = sqlite3.connect(str(db_path), timeout=10.0)
-        if not exists:
-            try:
-                db_path.chmod(0o600)
-            except OSError:
-                pass
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 10000")
-        self._init_db(conn)
-        return conn
-
-    def _init_db(self, conn: sqlite3.Connection) -> None:
-        """Additive/idempotent migration; old queue DBs remain readable.
-
-        The refinement table is created on *this exact queue connection*.
-        This keeps the queue database authoritative even in tests or utility
-        callers whose runner settings are not the globally configured settings.
-        """
-        with conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS queued_jobs (
-                    id TEXT PRIMARY KEY,
-                    operator_id TEXT,
-                    channel TEXT,
-                    chat_id TEXT,
-                    mode TEXT,
-                    prompt TEXT,
-                    state TEXT,
-                    created_at TEXT,
-                    updated_at TEXT,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    error TEXT,
-                    position INTEGER,
-                    metadata_json TEXT
-                )
-            """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS queue_metadata (
-                    key TEXT PRIMARY KEY,
-                    value TEXT
-                )
-            """)
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS session_worktrees (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    channel TEXT NOT NULL,
-                    operator_id TEXT NOT NULL,
-                    source_chat_id TEXT NOT NULL,
-                    worktree_path TEXT NOT NULL,
-                    owner_runtime_job_id TEXT NOT NULL,
-                    root_queue_job_id TEXT,
-                    latest_queue_job_id TEXT,
-                    latest_runtime_job_id TEXT NOT NULL,
-                    turn_count INTEGER NOT NULL DEFAULT 1,
-                    state TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    closed_at TEXT,
-                    close_reason TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_session_worktrees_session_state
-                    ON session_worktrees(session_id, state, updated_at DESC);
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_session_worktrees_one_active
-                    ON session_worktrees(session_id) WHERE state = 'active';
-                CREATE INDEX IF NOT EXISTS idx_session_worktrees_path_state
-                    ON session_worktrees(worktree_path, state);
-            """)
-            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(queued_jobs)")}
-            if "session_id" not in columns:
-                conn.execute("ALTER TABLE queued_jobs ADD COLUMN session_id TEXT")
-            if "refinement_intent" not in columns:
-                conn.execute(
-                    "ALTER TABLE queued_jobs ADD COLUMN refinement_intent INTEGER NOT NULL DEFAULT 0"
-                )
-            if "lane" not in columns:
-                # Jobs in one lane never overlap; different lanes may (job_lanes.py).
-                conn.execute("ALTER TABLE queued_jobs ADD COLUMN lane TEXT NOT NULL DEFAULT 'default'")
-            for column, column_type in (
-                ("owner_pid", "INTEGER"), ("owner_identity", "TEXT"),
-            ):
-                if column not in columns:
-                    conn.execute(f"ALTER TABLE queued_jobs ADD COLUMN {column} {column_type}")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_queued_jobs_session_state "
-                "ON queued_jobs(session_id, state, created_at)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_queued_jobs_chat "
-                "ON queued_jobs(chat_id, channel, operator_id)"
-            )
-
     def recover_and_load(self, *, mark_interrupted: bool = True) -> None:
         conn = self._get_conn()
         now_str = datetime.now(timezone.utc).isoformat()
@@ -433,7 +191,7 @@ class JobQueue:
                         "SELECT id, owner_pid, owner_identity, metadata_json "
                         "FROM queued_jobs WHERE state = 'running'"
                     ).fetchall():
-                        if _orphaned(row):
+                        if ownership._orphaned(row):
                             conn.execute(
                                 "UPDATE queued_jobs SET state = 'interrupted', "
                                 "finished_at = ?, updated_at = ?, position = 0 "
@@ -452,55 +210,6 @@ class JobQueue:
         finally:
             conn.close()
         logger.info("JobQueue recovered and loaded (paused=%s, counter=%d)", self._paused, self._counter)
-
-    def _next_id(self, conn: sqlite3.Connection) -> str:
-        row = conn.execute("SELECT value FROM queue_metadata WHERE key = 'counter'").fetchone()
-        counter = int(row[0]) + 1 if row else 1
-        conn.execute(
-            "INSERT OR REPLACE INTO queue_metadata (key, value) VALUES ('counter', ?)",
-            (str(counter),),
-        )
-        self._counter = counter
-        return f"q{counter}"
-
-    def _recalculate_positions(self, conn: sqlite3.Connection) -> None:
-        rows = conn.execute(
-            "SELECT id FROM queued_jobs WHERE state = 'queued' ORDER BY position ASC, created_at ASC"
-        ).fetchall()
-        for i, row in enumerate(rows):
-            conn.execute("UPDATE queued_jobs SET position = ? WHERE id = ?", (i + 1, row[0]))
-
-    def _row_to_job(
-        self,
-        row: sqlite3.Row,
-        msg: "InboundMessage | None" = None,
-        port: "OutboundPort | None" = None,
-        runner: "CodexRunner | None" = None,
-    ) -> QueuedJob:
-        try:
-            metadata = json.loads(row["metadata_json"] or "{}")
-        except Exception:
-            metadata = {}
-        keys = set(row.keys())
-        return QueuedJob(
-            id=row["id"],
-            mode=row["mode"],
-            prompt=row["prompt"],
-            channel=row["channel"],
-            chat_id=row["chat_id"],
-            operator_id=row["operator_id"],
-            original_text=metadata.get("original_text", row["prompt"]),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            state=QueueJobState(row["state"]),
-            position=row["position"],
-            session_id=str(row["session_id"] or "") if "session_id" in keys else "",
-            refinement_intent=bool(row["refinement_intent"]) if "refinement_intent" in keys else False,
-            conversation_id=str(metadata.get("conversation_id") or ""),
-            conversation_context=metadata.get("conversation_context") or {},
-            _msg=msg,
-            _port=port,
-            _runner=runner,
-        )
 
     def _lane_for(self, msg: Any, runner: Any) -> str:
         """Lane of a new job. A conversation only gets its own lane when a
@@ -647,7 +356,7 @@ class JobQueue:
         for row in rows:
             # Cheap test first: a live owner (this or another process) is skipped
             # before any /proc scan.
-            if _owner_alive(row["owner_pid"], row["owner_identity"]) is True:
+            if ownership._owner_alive(row["owner_pid"], row["owner_identity"]) is True:
                 continue
             self.reclaim_orphaned(row["id"])
 
@@ -686,7 +395,7 @@ class JobQueue:
                     conn.execute(
                         "UPDATE queued_jobs SET state = 'running', started_at = ?, updated_at = ?, "
                         "position = 0, owner_pid = ?, owner_identity = ? WHERE id = ?",
-                        (now_str, now_str, os.getpid(), _process_identity(os.getpid()), job_id),
+                        (now_str, now_str, os.getpid(), ownership._process_identity(os.getpid()), job_id),
                     )
                     self._recalculate_positions(conn)
                     updated_row = conn.execute(
@@ -712,19 +421,6 @@ class JobQueue:
                 "refinement_intent": job.refinement_intent,
             }, session_id=job.chat_id)
             return job
-
-    def _get_queued_count(self, conn: sqlite3.Connection | None = None) -> int:
-        if conn is not None:
-            return int(conn.execute(
-                "SELECT COUNT(*) FROM queued_jobs WHERE state = 'queued'"
-            ).fetchone()[0])
-        conn = self._get_conn()
-        try:
-            return int(conn.execute(
-                "SELECT COUNT(*) FROM queued_jobs WHERE state = 'queued'"
-            ).fetchone()[0])
-        finally:
-            conn.close()
 
     async def cancel(self, job_id: str) -> tuple[bool, str]:
         async with self._lock:
@@ -796,7 +492,7 @@ class JobQueue:
                     "WHERE id = ? AND state = 'running'",
                     (job_id,),
                 ).fetchone()
-                if row is None or not _orphaned(row):
+                if row is None or not ownership._orphaned(row):
                     return False
                 now_str = datetime.now(timezone.utc).isoformat()
                 cursor = conn.execute(
@@ -846,7 +542,7 @@ class JobQueue:
                     store.db_path = self._db_path()
                     store._init_db()
                 active = store.active(session_id)
-                missing_worktree = active is not None and not _worktree_dir_exists(active.get("worktree_path"))
+                missing_worktree = active is not None and not ownership._worktree_dir_exists(active.get("worktree_path"))
                 if missing_worktree:
                     # The isolated copy was cleaned up (or removed by hand) while the chain
                     # still said "active". Close the chain so this message and every later
