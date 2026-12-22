@@ -8,7 +8,8 @@ import { rowsFromBrowser } from './pending/rows'
 import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
 import { changesDiffFrom, changesOutcome, emptyChangesDiff, groupToolCalls, type ChangesDiff, type ChangesOutcome, type DiffResponse } from './taskText'
 import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
-import { describeFailure, OpeningScreen, UnlockScreen } from './ux/lateConsole'
+import { describeFailure } from './ux/failureText'
+import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
 
 function isEscapeKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): boolean {
