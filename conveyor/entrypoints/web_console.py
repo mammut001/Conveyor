@@ -66,24 +66,28 @@ from conveyor.web.console.streams import (
     stream_events,
 )
 from conveyor.web.console.routes import (
+    agents as agents_routes,
     approvals as approvals_routes,
     chat as chat_routes,
     config as config_routes,
+    control as control_routes,
     mcp as mcp_routes,
     memory as memory_routes,
     reminders as reminders_routes,
     routines as routines_routes,
+    screen as screen_routes,
     skills as skills_routes,
     webhook as webhook_routes,
     workers as workers_routes,
     workflows as workflows_routes,
 )
+from conveyor.web.console.routes.control import (
+    SESSION_DETAIL_MESSAGE_LIMIT,
+)
 
 logger = logging.getLogger("conveyor.web")
 
 
-# Newest messages returned by GET /api/sessions/<id> (polled by the page).
-SESSION_DETAIL_MESSAGE_LIMIT = 200
 STATIC_ROOT = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 
@@ -158,28 +162,10 @@ class WebConsoleHandler(ConsoleHttpHandler):
                     return
             if workflows_routes.handle_get(self, path, parts):
                 pass
-            elif path == "/api/system/status":
-                self._json(HTTPStatus.OK, self.server.control.system_status())
+            elif control_routes.handle_get(self, path, parts, query):
+                pass
             elif config_routes.handle_get(self, path):
                 pass
-            elif path == "/api/sessions":
-                self._json(HTTPStatus.OK, {"sessions": self.server.control.list_sessions()})
-            elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
-                # The page polls this; a long session would otherwise grow every poll forever.
-                item = self.server.control.get_session(parts[2], message_limit=SESSION_DETAIL_MESSAGE_LIMIT)
-                self._json(HTTPStatus.OK if item else HTTPStatus.NOT_FOUND, item or {"error": "not found"})
-            elif path == "/api/jobs":
-                limit = int((query.get("limit") or ["100"])[0])
-                self._json(HTTPStatus.OK, {"jobs": self.server.control.list_jobs(limit)})
-            elif len(parts) == 3 and parts[:2] == ["api", "jobs"]:
-                item = self.server.control.get_job(parts[2])
-                self._json(HTTPStatus.OK if item else HTTPStatus.NOT_FOUND, item or {"error": "not found"})
-            elif len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "events":
-                after = int((query.get("after") or ["0"])[0])
-                self._json(HTTPStatus.OK, {"events": self.server.control.events(parts[2], after)})
-            elif len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "diff":
-                item = self._await(self.server.control.diff(parts[2]))
-                self._json(HTTPStatus.OK if item else HTTPStatus.NOT_FOUND, item or {"error": "not found"})
             elif approvals_routes.handle_get(self, path):
                 pass
             elif memory_routes.handle_get(self, path, parts, query):
@@ -200,39 +186,13 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 self._json(HTTPStatus.OK, {"available": False, "enabled": False})
             elif chat_routes.handle_get(self, path, query):
                 pass
-            elif path == "/api/nodes":
-                self._json(HTTPStatus.OK, {"nodes": self.server.control.nodes()})
-            elif path == "/api/computer/status":
-                self._json(HTTPStatus.OK, self.server.control.computer_status())
-            elif path == "/api/teammate/status":
-                self._json(HTTPStatus.OK, self.server.control.teammate_status())
             elif path == "/api/supervisor" or path.startswith("/api/supervisor/"):
                 from conveyor.web import web_supervisor_api
                 web_supervisor_api.handle_get(self, path, parts, query)
-            elif path == "/api/agents":
-                self._json(HTTPStatus.OK, self.server.control.list_agents())
-            elif len(parts) == 4 and parts[:2] == ["api", "agents"] and parts[3] == "library":
-                library = self.server.control.agent_library(parts[2])
-                self._json(HTTPStatus.OK if library else HTTPStatus.NOT_FOUND, library or {"error": "not found"})
-            elif len(parts) == 5 and parts[:2] == ["api", "agents"] and parts[3] == "screenshots":
-                png = self.server.control.agent_screenshot_path(parts[2], parts[4])
-                if png is None:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                else:
-                    data = png.read_bytes()
-                    self._headers(HTTPStatus.OK, "image/png", len(data), extra_headers=[("Cache-Control", "no-store")])
-                    self.wfile.write(data)
-            elif path == "/api/screen/status":
-                screen = self._screen(str((query.get("agent") or [""])[0]))
-                if screen is not None:
-                    self._json(HTTPStatus.OK, screen.status())
-            elif path == "/api/screen/frame":
-                self._screen_frame(query)
-            elif len(parts) == 3 and parts[:2] == ["api", "artifacts"]:
-                self._artifact(parts[2])
-            elif len(parts) == 3 and parts[:2] == ["api", "nodes"]:
-                item = next((node for node in self.server.control.nodes() if node["id"] == parts[2]), None)
-                self._json(HTTPStatus.OK if item else HTTPStatus.NOT_FOUND, item or {"error": "not found"})
+            elif agents_routes.handle_get(self, path, parts):
+                pass
+            elif screen_routes.handle_get(self, path, query):
+                pass
             elif path == "/api/events/stream":
                 self._stream_events(query)
             elif path.startswith("/api/"):
@@ -401,78 +361,14 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 return
             if config_routes.handle_post(self, parsed.path, body):
                 pass
-            elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] in ("archive", "delete"):
-                if parts[3] == "delete":
-                    ok = self.server.control.delete_session(parts[2])
-                else:
-                    ok = self.server.control.archive_session(parts[2])
-                self._json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"ok": ok})
-            elif len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
-                ok, message = self._await(self.server.control.cancel_job(parts[2]))
-                self._json(HTTPStatus.OK if ok else HTTPStatus.CONFLICT, {"ok": ok, "message": message})
-            elif len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] in ("apply", "discard"):
-                approval = self.server.control.request_approval(parts[2], parts[3])
-                self._json(HTTPStatus.ACCEPTED, {"approval": approval})
+            elif control_routes.handle_post(self, parsed.path, parts, body):
+                pass
             elif approvals_routes.handle_post(self, parts, body):
                 pass
-            elif parsed.path == "/api/computer/screenshot":
-                result = self.server.control.request_host_screen()
-                self._json(HTTPStatus.ACCEPTED if result.get("ok") else HTTPStatus.CONFLICT, result)
-            elif parsed.path == "/api/computer/stop":
-                result = self._await(self.server.control.emergency_stop())
-                self._json(HTTPStatus.OK, {"ok": True, "result": result})
-            elif parsed.path == "/api/agents":
-                if not self._agents_on():
-                    return
-                try:
-                    self._json(HTTPStatus.CREATED, self.server.control.save_agent(None, body))
-                except AgentError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            elif parsed.path == "/api/screen/control":
-                action = str(body.get("action", "")).strip().lower()
-                if action not in ("take", "release"):
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": "action must be take or release"})
-                    return
-                screen = self._screen(str(body.get("agent") or ""))
-                if screen is None:
-                    return
-                try:
-                    result = screen.take_control() if action == "take" else screen.release_control()
-                except LiveScreenError as exc:
-                    self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                    return
-                self._json(HTTPStatus.OK, result)
-            elif parsed.path == "/api/screen/launch":
-                # Ask the desktop supervisor to open the agent's browser. The
-                # console itself never starts desktop programs.
-                from conveyor.agents import agents
-                from conveyor.entrypoints.agent_desktops import request_browser
-                agent_id = str(body.get("agent") or "")
-                settings = getattr(self.server.control, "settings", None)
-                agent = agents.AgentStore(settings).get(agent_id) if agents.desktops_enabled(settings) else None
-                if agent is None or agent["archived"] or agent["display"] is None:
-                    self._json(HTTPStatus.CONFLICT, {"error": "this agent has no desktop of its own"})
-                    return
-                request_browser(settings, agent_id)
-                self._json(HTTPStatus.ACCEPTED, {"ok": True})
-            elif parsed.path == "/api/screen/input":
-                screen = self._screen(str(body.get("agent") or ""))
-                if screen is None:
-                    return
-                try:
-                    result = screen.send_input(body.get("events"))
-                except LiveScreenError as exc:
-                    self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                    return
-                self._json(HTTPStatus.OK, result)
-            elif parsed.path == "/api/teammate/patrol":
-                force = bool(body.get("force", True))
-                self._json(HTTPStatus.OK, self.server.control.teammate_run_patrol(force=force))
-            elif parsed.path == "/api/teammate/action":
-                action = str(body.get("action", "")).strip().lower()
-                val = body.get("value")
-                result = self.server.control.teammate_action(action, val)
-                self._json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST, result)
+            elif agents_routes.handle_post(self, parsed.path, body):
+                pass
+            elif screen_routes.handle_post(self, parsed.path, body):
+                pass
             elif workers_routes.handle_post(self, parts, body):
                 pass
             elif parsed.path == "/api/supervisor" or parsed.path.startswith("/api/supervisor/"):
@@ -503,15 +399,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
         try:
             if memory_routes.handle_put(self, parsed.path, parts, parse_qs(parsed.query), body):
                 return
-            if len(parts) == 3 and parts[:2] == ["api", "agents"]:
-                if not self._agents_on():
-                    return
-                try:
-                    agent = self.server.control.save_agent(parts[2], body)
-                except AgentError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._json(HTTPStatus.OK if agent else HTTPStatus.NOT_FOUND, agent or {"error": "not found"})
+            if agents_routes.handle_put(self, parts, body):
                 return
             if skills_routes.handle_put(self, parsed.path, parts, body):
                 return
@@ -554,15 +442,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 from conveyor.browser import browser_approvals_admin
                 if browser_approvals_admin.delete(self, parsed.path):
                     return
-            if len(parts) == 3 and parts[:2] == ["api", "agents"]:
-                if not self._agents_on():
-                    return
-                try:
-                    removed = self.server.control.archive_agent(parts[2])
-                except AgentError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._json(HTTPStatus.OK if removed else HTTPStatus.NOT_FOUND, {"ok": removed} if removed else {"error": "not found"})
+            if agents_routes.handle_delete(self, parts):
                 return
             if skills_routes.handle_delete(self, parsed.path, parts):
                 return
@@ -573,9 +453,8 @@ class WebConsoleHandler(ConsoleHttpHandler):
             if routines_routes.handle_delete(self, parsed.path, parts):
                 return
 
-            if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
-                ok = self.server.control.archive_session(parts[2])
-                self._json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"ok": ok})
+            if control_routes.handle_delete(self, parts):
+                pass
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         except Exception:
@@ -601,45 +480,6 @@ class WebConsoleHandler(ConsoleHttpHandler):
 
     def _static(self, path: str) -> None:
         serve_static(self, path, STATIC_ROOT)
-
-    def _screen(self, agent_id: str) -> LiveScreen | None:
-        """Resolve the screen for a request; answers 404 itself when unknown."""
-        screen = self.server.screen_for(agent_id)
-        if screen is None:
-            self._json(HTTPStatus.NOT_FOUND, {"error": "agent not found"})
-        return screen
-
-    def _screen_frame(self, query: dict[str, list[str]]) -> None:
-        """Long-poll for the next live screen frame; 204 when nothing changed."""
-        since = int((query.get("since") or ["0"])[0])
-        screen = self._screen(str((query.get("agent") or [""])[0]))
-        if screen is None:
-            return
-        try:
-            frame = screen.frame(since=since)
-        except LiveScreenError as exc:
-            self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-            return
-        no_store = ("Cache-Control", "no-store")
-        if frame is None:
-            self._headers(HTTPStatus.NO_CONTENT, "image/jpeg", 0, extra_headers=[no_store])
-            return
-        seq, data, (width, height), (pointer_x, pointer_y) = frame
-        self._headers(HTTPStatus.OK, "image/jpeg", len(data), extra_headers=[
-            no_store, ("X-Frame-Seq", str(seq)),
-            ("X-Screen-Width", str(width)), ("X-Screen-Height", str(height)),
-            ("X-Pointer-X", str(pointer_x)), ("X-Pointer-Y", str(pointer_y)),
-        ])
-        self.wfile.write(data)
-
-    def _artifact(self, artifact_id: str) -> None:
-        path = self.server.control.artifact_path(artifact_id)
-        if path is None:
-            self._json(HTTPStatus.NOT_FOUND, {"error": "artifact not found"})
-            return
-        data = path.read_bytes()
-        self._headers(HTTPStatus.OK, "image/png", len(data))
-        self.wfile.write(data)
 
 
 def run_console(
