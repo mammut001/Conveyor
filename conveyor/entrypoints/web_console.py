@@ -66,12 +66,15 @@ from conveyor.web.console.streams import (
     stream_events,
 )
 from conveyor.web.console.routes import (
+    config as config_routes,
     mcp as mcp_routes,
     memory as memory_routes,
     reminders as reminders_routes,
     routines as routines_routes,
     skills as skills_routes,
     webhook as webhook_routes,
+    workers as workers_routes,
+    workflows as workflows_routes,
 )
 
 logger = logging.getLogger("conveyor.web")
@@ -151,41 +154,12 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 from conveyor.browser import browser_approvals_admin
                 if browser_approvals_admin.get(self, path, query):
                     return
-            if path == "/api/workflows" or (len(parts) == 3 and parts[:2] == ["api", "workflows"]):
-                settings = self.server.control.settings
-                if not getattr(settings, "workflows_enabled", False):
-                    self._json(HTTPStatus.CONFLICT, {"error": "workflows are disabled"})
-                    return
-                from conveyor.automation.durable_workflows import WorkflowNotFound
-                store = self.server.workflow_store()
-                if path == "/api/workflows":
-                    self._json(HTTPStatus.OK, {"items": store.list()})
-                else:
-                    try:
-                        self._json(HTTPStatus.OK, store.get(parts[2]))
-                    except WorkflowNotFound:
-                        self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            if workflows_routes.handle_get(self, path, parts):
+                pass
             elif path == "/api/system/status":
                 self._json(HTTPStatus.OK, self.server.control.system_status())
-            elif path == "/api/config/provider":
-                self._json(HTTPStatus.OK, self.server.control.provider_config())
-            elif path == "/api/config/intent-decider":
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                from conveyor.agents.intent_decider import get_intent_decider_config
-                self._json(HTTPStatus.OK, get_intent_decider_config(settings))
-            elif path == "/api/config/provider/models":
-                from conveyor.core.provider_config import fetch_provider_models, ProviderModelsError
-                try:
-                    models = fetch_provider_models(self.server.control.settings)
-                    self._json(HTTPStatus.OK, {"models": models})
-                except ProviderModelsError as exc:
-                    self._json(HTTPStatus.BAD_GATEWAY, {"code": "models_fetch_failed", "error": str(exc)})
-                except Exception as exc:
-                    logger.exception("Failed to fetch provider models")
-                    self._json(HTTPStatus.BAD_GATEWAY, {"code": "models_fetch_failed", "error": "获取模型列表失败"})
+            elif config_routes.handle_get(self, path):
+                pass
             elif path == "/api/sessions":
                 self._json(HTTPStatus.OK, {"sessions": self.server.control.list_sessions()})
             elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
@@ -233,49 +207,8 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 pass
             elif mcp_routes.handle_get(self, path, parts):
                 pass
-            elif parts[:2] == ["api", "workers"]:
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "workers_enabled", False):
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                    return
-                from conveyor.agents import workers
-                if len(parts) == 2:
-                    payload = workers.get_workers_payload(settings)
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 4 and parts[3] == "models":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    try:
-                        models, cached_at = workers.get_worker_models(worker_id, settings=settings)
-                        self._json(HTTPStatus.OK, {"models": models, "cached_at": cached_at})
-                    except workers.ModelsUnsupportedError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "该执行者不支持选择模型", "code": "models_unsupported"})
-                    except workers.ModelsFetchError as exc:
-                        self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc), "code": "models_fetch_failed"})
-                    return
-                if len(parts) == 5 and parts[3] == "login":
-                    worker_id = parts[2]
-                    session_id = parts[4]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    from conveyor.agents import workers_login
-                    try:
-                        session_info = workers_login.get_login_session(settings, worker_id, session_id)
-                        self._json(HTTPStatus.OK, session_info)
-                    except workers_login.SessionNotFoundError:
-                        self._json(HTTPStatus.NOT_FOUND, {"error": workers_login.SESSION_NOT_FOUND_MESSAGE, "code": "session_not_found"})
-                    return
-                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                return
+            elif workers_routes.handle_get(self, parts):
+                pass
             elif reminders_routes.handle_get(self, path, parts):
                 pass
             elif routines_routes.handle_get(self, path, query):
@@ -495,35 +428,7 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 from conveyor.browser import browser_approvals_admin
                 if browser_approvals_admin.post(self, parsed.path, body):
                     return
-            if parsed.path == "/api/workflows" or (
-                len(parts) == 4 and parts[:2] == ["api", "workflows"] and parts[3] == "action"
-            ):
-                settings = self.server.control.settings
-                if not getattr(settings, "workflows_enabled", False):
-                    self._json(HTTPStatus.CONFLICT, {"error": "workflows are disabled"})
-                    return
-                from conveyor.automation.durable_workflows import WorkflowConflict, WorkflowNotFound
-                store = self.server.workflow_store()
-                try:
-                    if parsed.path == "/api/workflows":
-                        result = store.create(
-                            title=body.get("title"), steps=body.get("steps"),
-                            request_id=body.get("request_id"),
-                        )
-                        self._json(HTTPStatus.CREATED, result)
-                    else:
-                        result = store.transition(
-                            parts[2], action=body.get("action"),
-                            expected_revision=body.get("expected_revision"),
-                            request_id=body.get("request_id"),
-                        )
-                        self._json(HTTPStatus.OK, result)
-                except WorkflowNotFound:
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                except WorkflowConflict as exc:
-                    self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            if workflows_routes.handle_post(self, parsed.path, parts, body):
                 return
 
             if memory_routes.handle_post(self, parsed.path, parts, parse_qs(parsed.query), body):
@@ -686,65 +591,8 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 from conveyor.agents.chat_intents import execute_action
                 status, payload = execute_action(self.server, settings, action_id)
                 self._json(status, payload)
-            elif parsed.path == "/api/config/provider/models":
-                from conveyor.core.provider_config import fetch_provider_models_with_hint, ProviderModelsError, ApiKeyRequiredError
-                draft = body if isinstance(body, dict) else {}
-                try:
-                    models, suggested_base_url = fetch_provider_models_with_hint(self.server.control.settings, draft=draft)
-                    payload: dict[str, Any] = {"models": models}
-                    if suggested_base_url:
-                        payload["suggested_base_url"] = suggested_base_url
-                    self._json(HTTPStatus.OK, payload)
-                except ApiKeyRequiredError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"code": "api_key_required", "error": str(exc)})
-                except ProviderModelsError as exc:
-                    self._json(HTTPStatus.BAD_GATEWAY, {"code": "models_fetch_failed", "error": str(exc)})
-                except Exception:
-                    logger.exception("Failed to fetch provider models")
-                    self._json(HTTPStatus.BAD_GATEWAY, {"code": "models_fetch_failed", "error": "获取模型列表失败"})
-            elif parsed.path == "/api/config/provider":
-                result = self.server.control.update_provider_config(body)
-                # 模型设置换了：上次「可以用」不再描述新设置，作废重测。
-                try:
-                    from conveyor.agents import workers as workers_mod
-                    workers_mod.clear_worker_checks(self.server.control.settings)
-                except Exception:
-                    logger.warning("Failed clearing worker checks after provider update", exc_info=True)
-                self._json(HTTPStatus.OK, {"ok": True, "config": result})
-            elif parsed.path == "/api/config/provider/activate":
-                payload = body if isinstance(body, dict) else {}
-                try:
-                    result = self.server.control.activate_provider_config(payload)
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                # Choosing another provider makes the last worker check describe the wrong setup: clear it.
-                try:
-                    from conveyor.agents import workers as workers_mod
-                    workers_mod.clear_worker_checks(self.server.control.settings)
-                except Exception:
-                    logger.warning("Failed clearing worker checks after provider activation", exc_info=True)
-                self._json(HTTPStatus.OK, {"ok": True, "config": result})
-            elif parsed.path == "/api/config/intent-decider":
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                from conveyor.agents.intent_decider import save_intent_decider_config
-                try:
-                    result = save_intent_decider_config(settings, body if isinstance(body, dict) else {})
-                except ValueError as exc:
-                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                self._json(HTTPStatus.OK, {"ok": True, "config": result})
-            elif parsed.path == "/api/config/intent-decider/test":
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                from conveyor.agents.intent_decider import test_intent_decider
-                status, payload = test_intent_decider(settings, body if isinstance(body, dict) else None)
-                self._json(status, payload)
+            elif config_routes.handle_post(self, parsed.path, body):
+                pass
             elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] in ("archive", "delete"):
                 if parts[3] == "delete":
                     ok = self.server.control.delete_session(parts[2])
@@ -998,179 +846,8 @@ class WebConsoleHandler(ConsoleHttpHandler):
                 val = body.get("value")
                 result = self.server.control.teammate_action(action, val)
                 self._json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST, result)
-            elif parts[:2] == ["api", "workers"]:
-                settings = getattr(self.server.control, "settings", None)
-                if settings is None:
-                    from conveyor.core.config import load_runtime_settings
-                    settings = load_runtime_settings()
-                if not getattr(settings, "workers_enabled", False):
-                    self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                    return
-                from conveyor.agents import workers
-                if len(parts) == 3 and parts[2] == "detect":
-                    payload = workers.get_workers_payload(settings, force_detect=True)
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 3 and parts[2] == "order":
-                    order = body.get("order") if isinstance(body, dict) else None
-                    enabled = body.get("enabled") if isinstance(body, dict) else None
-                    if not isinstance(order, list) or not isinstance(enabled, list):
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "order and enabled must be lists", "code": "invalid_format"})
-                        return
-                    catalog_ids = set(workers.get_catalog_ids())
-                    for wid in order:
-                        if wid not in catalog_ids:
-                            self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{wid}'", "code": "unknown_worker"})
-                            return
-                    for wid in enabled:
-                        if wid not in catalog_ids:
-                            self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{wid}'", "code": "unknown_worker"})
-                            return
-                    payload = workers.update_order_and_enabled(settings, order, enabled)
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 4 and parts[3] == "install":
-                    worker_id = parts[2]
-                    if not getattr(settings, "workers_install_enabled", False):
-                        self._json(HTTPStatus.FORBIDDEN, {"error": "install disabled", "code": "install_disabled"})
-                        return
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    if not isinstance(body, dict) or body.get("confirm") is not True:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "confirmation required", "code": "confirm_required"})
-                        return
-                    if not catalog_worker.get("install_command"):
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "install unsupported", "code": "install_unsupported"})
-                        return
-                    result = workers.install_worker(settings, worker_id)
-                    self._json(HTTPStatus.OK, result)
-                    return
-                if len(parts) == 4 and parts[3] == "reset-quota":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    workers.reset_quota(settings, worker_id)
-                    payload = workers.get_workers_payload(settings)
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 4 and parts[3] == "check":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    from conveyor.agents import worker_check
-                    try:
-                        result = self._await(
-                            worker_check.check_worker(settings, worker_id),
-                            timeout=worker_check.DEFAULT_TIMEOUT_SECONDS + 20.0,
-                        )
-                    except Exception:
-                        logger.warning("worker check for %s failed", worker_id, exc_info=True)
-                        self._json(HTTPStatus.BAD_GATEWAY, {"error": "测试没有跑完，请稍后再试", "code": "check_failed"})
-                        return
-                    payload = workers.get_workers_payload(settings)
-                    self._json(HTTPStatus.OK, {"check": result, **payload})
-                    return
-                if len(parts) == 4 and parts[3] == "model":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    if not isinstance(body, dict) or "model" not in body:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "model field is required", "code": "missing_model"})
-                        return
-                    model = body.get("model")
-                    try:
-                        payload = workers.set_worker_model(settings, worker_id, model)
-                        self._json(HTTPStatus.OK, payload)
-                    except workers.ModelsUnsupportedError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "该执行者不支持选择模型", "code": "models_unsupported"})
-                    except workers.UnknownModelError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown model '{model}'", "code": "unknown_model"})
-                    except workers.ModelsFetchError as exc:
-                        self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc), "code": "models_fetch_failed"})
-                    return
-                if len(parts) == 4 and parts[2] == "usage" and parts[3] == "refresh":
-                    payload = workers.refresh_usage_now(settings)
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 4 and parts[3] == "threshold":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    value = body.get("threshold_percent") if isinstance(body, dict) else None
-                    try:
-                        payload = workers.set_worker_threshold(settings, worker_id, value)
-                    except workers.BadThresholdError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "阈值需要是 1 到 100 之间的整数", "code": "bad_threshold"})
-                        return
-                    self._json(HTTPStatus.OK, payload)
-                    return
-                if len(parts) == 5 and parts[3] == "login" and parts[4] == "start":
-                    worker_id = parts[2]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    from conveyor.agents import workers_login
-                    try:
-                        session_info = workers_login.start_login_session(settings, worker_id)
-                        self._json(HTTPStatus.OK, session_info)
-                    except workers_login.LoginUnsupportedError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": "该执行者不支持在线登录", "code": "login_unsupported"})
-                    return
-                if len(parts) == 6 and parts[3] == "login" and parts[5] == "code":
-                    worker_id = parts[2]
-                    session_id = parts[4]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    code = body.get("code") if isinstance(body, dict) else None
-                    from conveyor.agents import workers_login
-                    try:
-                        session_info = workers_login.send_login_code(settings, worker_id, session_id, code)
-                        self._json(HTTPStatus.OK, session_info)
-                    except workers_login.BadCodeError:
-                        # The login session stays alive: the owner can fix the code and resubmit.
-                        extra: dict[str, Any] = {}
-                        try:
-                            current = workers_login.get_login_session(settings, worker_id, session_id)
-                            extra = {"session": current["session"], "state": current["state"]}
-                        except Exception:
-                            pass
-                        self._json(HTTPStatus.BAD_REQUEST, {
-                            "error": workers_login.BAD_CODE_MESSAGE, "code": "bad_code", **extra,
-                        })
-                    except workers_login.SessionNotFoundError:
-                        self._json(HTTPStatus.NOT_FOUND, {"error": workers_login.SESSION_NOT_FOUND_MESSAGE, "code": "session_not_found"})
-                    except workers_login.SessionInactiveError:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": workers_login.SESSION_INACTIVE_MESSAGE, "code": "session_inactive"})
-                    return
-                if len(parts) == 6 and parts[3] == "login" and parts[5] == "cancel":
-                    worker_id = parts[2]
-                    session_id = parts[4]
-                    catalog_worker = workers.get_catalog_worker(worker_id)
-                    if catalog_worker is None:
-                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"unknown worker '{worker_id}'", "code": "unknown_worker"})
-                        return
-                    from conveyor.agents import workers_login
-                    try:
-                        session_info = workers_login.cancel_login_session(settings, worker_id, session_id)
-                        self._json(HTTPStatus.OK, session_info)
-                    except workers_login.SessionNotFoundError:
-                        self._json(HTTPStatus.NOT_FOUND, {"error": workers_login.SESSION_NOT_FOUND_MESSAGE, "code": "session_not_found"})
-                    return
-                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                return
+            elif workers_routes.handle_post(self, parts, body):
+                pass
             elif parsed.path == "/api/supervisor" or parsed.path.startswith("/api/supervisor/"):
                 from conveyor.web import web_supervisor_api
                 web_supervisor_api.handle_post(self, parsed.path, parts, body)
