@@ -35,6 +35,16 @@ from conveyor.agents import supervisor_service as svc
 from conveyor.agents import supervisor_validation
 from conveyor.agents.goal_notify import goal_status_label
 from conveyor.core.transcript_store import get_transcript_store
+from conveyor.agents.intents.cards import (
+    _CLARIFY_ACTION_TEXT,
+    _build_clarifying_card,
+    _build_created_project_card,
+    _build_duration_picker_card,
+    _build_existing_project_card,
+    _build_merge_confirmation_card,
+    _build_pick_project_card,
+    _build_timed_goal_confirmation_card,
+)
 from conveyor.agents.intents.classify import (
     _parse_model_json,
     classify_intent,
@@ -91,6 +101,28 @@ from conveyor.agents.intents.detection import (
     detect_intent,
     detect_status_intent,
 )
+from conveyor.agents.intents.formatting import (
+    DEFAULT_TIMED_GOAL_OUTCOME,
+    _EXECUTOR_ZH_LABELS,
+    _duration_clamp_note,
+    _executor_label,
+    _format_duration_zh,
+    _format_executors_summary,
+    _format_remaining_zh,
+    _normalize_deadline_iso,
+    format_relative_deadline_zh,
+)
+from conveyor.agents.intents.repos import (
+    _ensure_ready_worktree,
+    _find_repo_by_id,
+    _find_repo_by_name,
+    _first_managed_worktree,
+    _has_github_configured,
+    _match_repo_mentioned_in_text,
+    _repo_has_validation,
+    _safe_list_repos,
+    _summarize_roles_and_overrides,
+)
 from conveyor.agents.intents.store import (
     PENDING_TTL_SECONDS,
     _DB_INIT_LOCK,
@@ -118,19 +150,9 @@ logger = logging.getLogger(__name__)
 # mode ('outcome' | 'continuous'). Unknown keys are accepted safely either way.
 GOAL_TIMEBOX_SUPPORTED = True
 
-DEFAULT_TIMED_GOAL_OUTCOME = "按你的项目笔记找最值得做的改进"
 # One 「理解指令暂时用不了」 notice per chat session, not one per message.
 DECIDER_NOTICE_INTERVAL_SECONDS = 6 * 60 * 60
 
-_EXECUTOR_ZH_LABELS: dict[str, str] = {
-    "pool": "执行者池",
-    "pi": "Pi",
-    "claude": "Claude Code",
-    "command-code": "Command Code",
-    "codex": "Codex CLI",
-    "antigravity": "Antigravity",
-    "chat": "对话模型",
-}
 _NAVIGATION_ONLY_ACTIONS = frozenset({
     "open_project",
     "open_goal_progress",
@@ -142,350 +164,38 @@ _NAVIGATION_ONLY_ACTIONS = frozenset({
 # Helpers for formatting, GitHub check, projects, worktrees, executors
 # ---------------------------------------------------------------------------
 
-def _has_github_configured(settings: Any) -> bool:
-    if bool(getattr(settings, "github_token", "")):
-        return True
-    try:
-        from personal_tools.github_tools import _check_config
-
-        return _check_config(settings) is None
-    except Exception:
-        return False
 
 
-def _format_duration_zh(minutes: int) -> str:
-    if minutes == 30:
-        return "半小时"
-    if minutes % 60 == 0:
-        return f"{minutes // 60} 小时"
-    if minutes % 60 == 30 and minutes > 60:
-        return f"{minutes // 60} 个半小时"
-    return f"{minutes} 分钟"
 
 
-def _executor_label(executor: str) -> str:
-    return _EXECUTOR_ZH_LABELS.get(executor, executor or "未配置")
 
 
-def _format_executors_summary(role_executors: list[str]) -> str:
-    if role_executors and all(ex == "pool" for ex in role_executors):
-        return "由执行者池自动安排"
-    distinct_labels: list[str] = []
-    for ex in role_executors:
-        label = _executor_label(ex)
-        if label not in distinct_labels:
-            distinct_labels.append(label)
-    if not distinct_labels:
-        return "未配置执行者"
-    if len(distinct_labels) == 1:
-        return f"用 {distinct_labels[0]}"
-    return f"用 {'、'.join(distinct_labels[:-1])} 和 {distinct_labels[-1]}"
 
 
-def _summarize_roles_and_overrides(settings: Any) -> tuple[str, dict[str, dict[str, Any]], str | None]:
-    """Return ``(chinese_roles_summary, role_overrides, refusal_error_or_none)``."""
-    roles_cfg = ags.load_roles(settings)
-    try:
-        cap = svc.get_capabilities(settings)
-        roles_cap = cap.get("roles") or {}
-    except svc.SupervisorServiceError:
-        roles_cap = {}
-
-    role_executors: list[str] = []
-    overrides: dict[str, dict[str, Any]] = {}
-    any_available = False
-    first_reason = ""
-    ui_executors = {name for name, _label in svc._UI_EXPOSED_EXECUTORS}
-
-    for role in ("analyst", "implementer", "reviewer"):
-        rc = roles_cfg[role]
-        info = roles_cap.get(role) or {}
-        executor = str(info.get("executor") or rc.executor or "")
-        model = info.get("model") if "model" in info else (rc.model or None)
-        avail = info.get("available")
-        if avail is None:
-            ok, reason = ags.get_executor(settings, executor).available()
-            avail = bool(ok)
-        else:
-            reason = str(info.get("reason") or "")
-        if avail:
-            any_available = True
-        elif not first_reason and reason:
-            first_reason = reason
-        role_executors.append(executor)
-        if executor in ui_executors:
-            entry: dict[str, Any] = {"executor": executor}
-            if model:
-                entry["model"] = model
-            overrides[role] = entry
-
-    summary = _format_executors_summary(role_executors)
-    refusal = None
-    if not any_available:
-        detail = f"（{first_reason}）" if first_reason else ""
-        refusal = f"目前没有可用的执行者{detail}，请先在「执行者」页面配置好后再试。"
-    return summary, overrides, refusal
 
 
-def _first_managed_worktree(repo: dict[str, Any]) -> dict[str, Any] | None:
-    """First managed worktree that is actually usable.
-
-    A worktree whose folder is gone (`missing`) still owns its branch, but nothing can
-    run in it until the owner restores it — never hand it to a dispatch or a card.
-    """
-    for wt in repo.get("worktrees") or []:
-        if wt.get("managed") and not wt.get("is_main") and not wt.get("missing") \
-                and str(wt.get("state") or "") != "missing":
-            return wt
-    return None
 
 
-def _ensure_ready_worktree(settings: Any, repo: dict[str, Any]) -> dict[str, Any]:
-    existing = _first_managed_worktree(repo)
-    if existing is not None:
-        return existing
-    return svc.create_managed_worktree(settings, str(repo["id"]))
 
 
-def _safe_list_repos(settings: Any) -> list[dict[str, Any]]:
-    try:
-        return [r for r in svc.list_repositories(settings) if not r.get("archived_at")]
-    except svc.SupervisorServiceError:
-        return []
 
 
-def _find_repo_by_id(repos: list[dict[str, Any]], repo_id: str) -> dict[str, Any] | None:
-    for r in repos:
-        if r.get("id") == repo_id:
-            return r
-    return None
 
 
-def _find_repo_by_name(repos: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
-    target = name.strip().lower()
-    if not target:
-        return None
-    for r in repos:
-        if str(r.get("name") or "").strip().lower() == target:
-            return r
-    return None
 
 
-def _match_repo_mentioned_in_text(repos: list[dict[str, Any]], text: str) -> dict[str, Any] | None:
-    # Prefer longest name match first so "todo-app-v2" beats "todo-app".
-    for repo in sorted(repos, key=lambda r: len(str(r.get("name") or "")), reverse=True):
-        rname = str(repo.get("name") or "").strip()
-        if not rname:
-            continue
-        if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(rname)}(?![A-Za-z0-9_-])", text, re.IGNORECASE):
-            return repo
-    return None
 
 
-def _build_created_project_card(
-    settings: Any,
-    session_id: str,
-    repo: dict[str, Any],
-    worktree: dict[str, Any] | None,
-) -> tuple[str, dict[str, Any]]:
-    repo_name = str(repo.get("name") or "")
-    repo_id = str(repo.get("id") or "")
-    wt_id = str((worktree or _first_managed_worktree(repo) or {}).get("id") or "")
-    text = f"已创建项目 {repo_name}（空的 Git 仓库），可以开始了。"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="项目已创建",
-        text=text,
-        buttons=[
-            {
-                "label": "打开项目",
-                "action": "open_project",
-                "style": "primary",
-                "client_payload": {"view": "code", "repo_id": repo_id, "worktree_id": wt_id},
-                "server_payload": {"repo_id": repo_id, "worktree_id": wt_id},
-            },
-            {
-                "label": "让它开始干活",
-                "action": "prefill_timed_goal",
-                "style": "secondary",
-                "client_payload": {"repo_id": repo_id, "repo_name": repo_name},
-                "server_payload": {"repo_id": repo_id, "repo_name": repo_name},
-            },
-        ],
-    )
-    return text, card
 
 
-def _build_existing_project_card(
-    settings: Any,
-    session_id: str,
-    repo: dict[str, Any],
-) -> tuple[str, dict[str, Any]]:
-    repo_name = str(repo.get("name") or "")
-    repo_id = str(repo.get("id") or "")
-    wt = _first_managed_worktree(repo)
-    wt_id = str((wt or {}).get("id") or "")
-    text = f"已经有叫「{repo_name}」的项目了，没有改动原来的文件，你可以直接打开它。"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="项目已存在",
-        text=text,
-        buttons=[
-            {
-                "label": "打开项目",
-                "action": "open_project",
-                "style": "primary",
-                "client_payload": {"view": "code", "repo_id": repo_id, "worktree_id": wt_id},
-                "server_payload": {"repo_id": repo_id, "worktree_id": wt_id},
-            },
-        ],
-    )
-    return text, card
 
 
-def _repo_has_validation(settings: Any, repo_id: str) -> bool:
-    if not repo_id:
-        return False
-    try:
-        info = supervisor_validation.get_repo_validation(settings, repo_id)
-    except svc.SupervisorServiceError:
-        return False
-    return str(info.get("source") or "none") != "none"
 
 
-def _duration_clamp_note(requested: int, applied: int) -> str:
-    """One sentence telling the user their requested duration was out of range."""
-    def label(minutes: int) -> str:
-        # 「半小时」 sits flush against Chinese; 「20 分钟」 gets a leading space.
-        text = _format_duration_zh(minutes)
-        return f" {text}" if text[:1].isdigit() else text
-    bound = "最短" if requested < applied else "最长"
-    return f"你说的是{label(requested)}，{bound}是{label(applied)}，所以按{label(applied)}安排。"
 
 
-def _build_timed_goal_confirmation_card(
-    settings: Any,
-    session_id: str,
-    repo: dict[str, Any],
-    duration_minutes: int,
-    original_duration_minutes: int | None,
-    goal_text: str,
-) -> tuple[str, dict[str, Any]]:
-    repo_id = str(repo.get("id") or "")
-    repo_name = str(repo.get("name") or "")
-    wt = _first_managed_worktree(repo)
-    wt_id = str((wt or {}).get("id") or "")
-    duration_label = _format_duration_zh(duration_minutes)
-    goal_display = goal_text.strip() or DEFAULT_TIMED_GOAL_OUTCOME
-
-    roles_summary, _, _ = _summarize_roles_and_overrides(settings)
-    has_validation = _repo_has_validation(settings, repo_id)
-    text = (
-        f"准备在 {repo_name} 上持续改进 {duration_label}：{goal_display}。"
-    )
-    if original_duration_minutes and original_duration_minutes != duration_minutes:
-        text += _duration_clamp_note(original_duration_minutes, duration_minutes)
-    text += f"{roles_summary}。时间到或者模型额度用完会自动停。"
-    if not has_validation:
-        text += (
-            "这个项目还没有自动检查：会让执行者先写一个 scripts/check.sh 跑真正的测试，"
-            "之后每一轮都用它来验证。"
-        )
-    buttons: list[dict[str, Any]] = [
-        {
-            "label": "开始",
-            "action": "confirm_start_timed_goal",
-            "style": "primary",
-            "client_payload": {},
-            "server_payload": {
-                "repo_id": repo_id,
-                "duration_minutes": int(duration_minutes),
-                "goal_text": goal_display,
-            },
-        },
-    ]
-    if not has_validation:
-        buttons.append({
-            "label": "每轮等我确认",
-            "action": "confirm_start_timed_goal_manual",
-            "style": "secondary",
-            "client_payload": {},
-            "server_payload": {
-                "repo_id": repo_id,
-                "duration_minutes": int(duration_minutes),
-                "goal_text": goal_display,
-            },
-        })
-    buttons.extend([
-        {
-            "label": "改一改",
-            "action": "edit_timed_goal",
-            "style": "secondary",
-            "client_payload": {
-                "view": "code",
-                "tab": "goals",
-                "repo_id": repo_id,
-                "worktree_id": wt_id,
-                "goal_outcome": goal_display,
-                "duration_minutes": int(duration_minutes),
-            },
-            "server_payload": {},
-        },
-        {
-            "label": "取消",
-            "action": "cancel_action",
-            "style": "secondary",
-            "client_payload": {},
-            "server_payload": {"outcome": "已取消这次定时任务"},
-        },
-    ])
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="确认开始持续改进",
-        text=text,
-        buttons=buttons,
-    )
-    return text, card
 
 
-def _build_pick_project_card(
-    settings: Any,
-    session_id: str,
-    repos: list[dict[str, Any]],
-    duration_minutes: int,
-    goal_text: str,
-    *,
-    prefix_text: str = "",
-    original_duration_minutes: int | None = None,
-) -> tuple[str, dict[str, Any]]:
-    prompt_text = prefix_text or "在哪个项目上干？"
-    buttons: list[dict[str, Any]] = []
-    for repo in repos[:6]:
-        buttons.append({
-            "label": str(repo["name"]),
-            "action": "pick_project",
-            "style": "secondary",
-            "client_payload": {},
-            "server_payload": {
-                "repo_id": str(repo["id"]),
-                "duration_minutes": int(duration_minutes),
-                "original_duration_minutes": (
-                    int(original_duration_minutes) if original_duration_minutes else None
-                ),
-                "goal_text": goal_text,
-            },
-        })
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="选择项目",
-        text=prompt_text,
-        buttons=buttons,
-    )
-    return prompt_text, card
 
 
 # ---------------------------------------------------------------------------
@@ -668,44 +378,6 @@ def _resolve_merge_branches(
     return source_branch or "当前工作分支", target_branch or "main"
 
 
-def _build_merge_confirmation_card(
-    settings: Any,
-    session_id: str,
-    *,
-    worktree_id: str,
-    repo_id: str,
-    source_branch: str,
-    target_branch: str,
-) -> tuple[str, dict[str, Any]]:
-    text = f"把 {source_branch} 合并到 {target_branch}？合并后不能自动撤销，确认要合并吗？"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="确认合并到主分支",
-        text=text,
-        buttons=[
-            {
-                "label": "确认合并",
-                "action": "confirm_merge_worktree",
-                "style": "primary",
-                "client_payload": {},
-                "server_payload": {
-                    "worktree_id": worktree_id,
-                    "repo_id": repo_id,
-                    "source_branch": source_branch,
-                    "target_branch": target_branch,
-                },
-            },
-            {
-                "label": "取消",
-                "action": "cancel_action",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"outcome": "已取消合并"},
-            },
-        ],
-    )
-    return text, card
 
 
 def post_goal_finish_report(
@@ -939,40 +611,8 @@ def _handle_start_timed_goal_intent(
     )
 
 
-def format_relative_deadline_zh(minutes: int) -> str:
-    """Format a positive minute duration as a timezone-independent relative end phrase."""
-    total = max(1, int(minutes))
-    if total < 60:
-        return f"大约 {total} 分钟后结束"
-    hours, rem = divmod(total, 60)
-    if rem == 0:
-        return f"大约 {hours} 小时后结束"
-    return f"大约 {hours} 小时 {rem} 分后结束"
 
 
-def _normalize_deadline_iso(deadline_at: Any) -> str | None:
-    if deadline_at is None or isinstance(deadline_at, bool):
-        return None
-    if isinstance(deadline_at, (int, float)):
-        try:
-            return datetime.fromtimestamp(float(deadline_at), tz=timezone.utc).isoformat(timespec="seconds")
-        except (ValueError, OverflowError, OSError):
-            return None
-    if isinstance(deadline_at, str):
-        raw = deadline_at.strip()
-        if not raw:
-            return None
-        iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-        try:
-            dt = datetime.fromisoformat(iso)
-        except ValueError:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
-        return dt.isoformat(timespec="seconds")
-    return None
 
 
 def _start_timed_goal_from_action(
@@ -1136,13 +776,6 @@ DECIDER_CONFIDENCE_CLARIFY = 0.5
 _DECIDER_QUESTION_END_RE = re.compile(r"(?:[?？]|[吗呢]\s*[?？。！!]?)\s*$")
 _DECIDER_QUESTION_START_RE = re.compile(r"^\s*(?:怎么|如何|为什么|什么是)")
 
-_CLARIFY_ACTION_TEXT: dict[str, str] = {
-    "progress": "查看项目进度",
-    "stop": "停止正在运行的目标",
-    "resume": "继续之前的项目目标",
-    "create_project": "创建一个新项目",
-    "timed_goal": "让助手持续改进项目",
-}
 
 _ACTIVE_GOAL_STATES = ("running", "waiting_user", "waiting_quota")
 
@@ -1154,107 +787,10 @@ def _is_question_for_decider(text: str) -> bool:
     return bool(_DECIDER_QUESTION_END_RE.search(raw) or _DECIDER_QUESTION_START_RE.search(raw))
 
 
-def _format_remaining_zh(remaining_seconds: int | None) -> str:
-    if remaining_seconds is None:
-        return ""
-    rem = max(0, int(remaining_seconds))
-    if rem == 0:
-        return "已到结束时间"
-    if rem < 60:
-        return "还剩不到 1 分钟"
-    total_mins = math.ceil(rem / 60)
-    if total_mins < 60:
-        return f"还剩 {total_mins} 分钟"
-    hours, mins = divmod(total_mins, 60)
-    if mins == 0:
-        return f"还剩 {hours} 小时"
-    return f"还剩 {hours} 小时 {mins} 分"
 
 
-def _build_clarifying_card(
-    settings: Any,
-    session_id: str,
-    choice: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any]]:
-    action_phrase = _CLARIFY_ACTION_TEXT.get(choice, "执行这个操作")
-    text = f"你是想{action_phrase}吗？"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="确认你的意思",
-        text=text,
-        buttons=[
-            {
-                "label": "是",
-                "action": "confirm_clarified_intent",
-                "style": "primary",
-                "client_payload": {},
-                "server_payload": {"intent_choice": choice, "raw_text": raw_text},
-            },
-            {
-                "label": "不是",
-                "action": "reject_clarified_intent",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"raw_text": raw_text},
-            },
-        ],
-    )
-    return text, card
 
 
-def _build_duration_picker_card(
-    settings: Any,
-    session_id: str,
-    repo: dict[str, Any],
-    goal_text: str,
-    *,
-    title: str = "选择持续时间",
-    text: str = "",
-    cancel_outcome: str = "已取消",
-) -> tuple[str, dict[str, Any]]:
-    repo_id = str(repo.get("id") or "")
-    repo_name = str(repo.get("name") or "")
-    goal_display = goal_text.strip() or DEFAULT_TIMED_GOAL_OUTCOME
-    prompt_text = text or f"在 {repo_name} 上持续改进多久？"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title=title,
-        text=prompt_text,
-        buttons=[
-            {
-                "label": "1 小时",
-                "action": "pick_timed_goal_duration",
-                "style": "primary",
-                "client_payload": {},
-                "server_payload": {"repo_id": repo_id, "duration_minutes": 60, "goal_text": goal_display},
-            },
-            {
-                "label": "3 小时",
-                "action": "pick_timed_goal_duration",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"repo_id": repo_id, "duration_minutes": 180, "goal_text": goal_display},
-            },
-            {
-                "label": "10 小时",
-                "action": "pick_timed_goal_duration",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"repo_id": repo_id, "duration_minutes": 600, "goal_text": goal_display},
-            },
-            {
-                "label": "取消",
-                "action": "cancel_action",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"outcome": cancel_outcome},
-            },
-        ],
-    )
-    return prompt_text, card
 
 
 def _handle_progress_intent(
