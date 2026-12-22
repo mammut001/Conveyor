@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import os
 import shutil
 import sqlite3
 import time
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,11 +21,17 @@ from conveyor.core.provider_config import (
 )
 from conveyor.web.control.approvals import ApprovalsMixin
 from conveyor.web.control.sessions import SessionViewsMixin
+from conveyor.web.control.computer import ComputerMixin
+from conveyor.web.control.agent_views import (
+    AgentViewsMixin,
+    _is_failure_row,
+    _hidden_from_preview,
+)
 
 logger = logging.getLogger("conveyor.web")
 
 
-class WebControl(SessionViewsMixin, ApprovalsMixin):
+class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMixin):
     def __init__(self, settings: Any, runner: Any, queue: JobQueue) -> None:
         self.settings = settings
         self.runner = runner
@@ -241,157 +245,6 @@ class WebControl(SessionViewsMixin, ApprovalsMixin):
         agent_delegation_worker.cancel_operator(self.settings, "web-console")
         return await exec_computer_stop(self.settings, "")
 
-    def request_host_screen(self) -> dict[str, Any]:
-        """Request one explicit, read-only host screenshot for the Web Console."""
-        if not getattr(self.settings, "conveyor_desktop_upload_enabled", False):
-            return {
-                "ok": False,
-                "error": "thumbnail_preview_disabled",
-                "message": "Host-screen thumbnail sharing is disabled; screenshots remain on the Mac.",
-            }
-
-        from channel.types import InboundMessage
-        from conveyor.desktop.desktop_observe_requests import create_observe_request, list_recent_observe_requests
-        from conveyor.desktop.desktop_upload_requests import list_recent_upload_requests
-
-        marker = "web-console-host-screen-preview"
-        uploads = list_recent_upload_requests(self.settings, limit=10)
-        for record in list_recent_observe_requests(self.settings, limit=10):
-            if record.get("created_by_channel") != "web" or record.get("user_request") != marker:
-                continue
-            upload = next(
-                (item for item in uploads if item.get("observe_request_id") == record.get("request_id")),
-                None,
-            )
-            pending_observe = record.get("status") in ("pending", "claimed")
-            pending_upload = isinstance(upload, dict) and upload.get("status") in ("pending", "claimed")
-            if pending_observe or pending_upload:
-                return {
-                    "ok": True,
-                    "request": {
-                        "request_id": record.get("request_id"),
-                        "status": record.get("status"),
-                        "created_at": record.get("created_at"),
-                    },
-                    "already_pending": True,
-                }
-
-        msg = InboundMessage(
-            channel="web",
-            operator_id="web-console",
-            chat_id="web-console",
-            message_id=f"web-screen-{uuid.uuid4().hex}",
-            text="Capture host screen for Web Console preview",
-            chat_type="p2p",
-        )
-        result = create_observe_request(
-            self.settings,
-            msg,
-            marker,
-            auto_upload_thumbnail=True,
-            auto_delivery=False,
-        )
-        if not result.get("ok"):
-            return result
-        record = result.get("request") or {}
-        return {
-            "ok": True,
-            "request": {
-                "request_id": record.get("request_id"),
-                "status": record.get("status"),
-                "created_at": record.get("created_at"),
-            },
-        }
-
-    def computer_status(self) -> dict[str, Any]:
-        from conveyor.desktop.desktop_computer_requests import get_active_task, arm_remaining_seconds, is_direct_mode_active
-        from conveyor.desktop.desktop_observe_requests import list_recent_observe_requests
-        from conveyor.desktop.desktop_upload_requests import (
-            ensure_upload_request_for_observe,
-            list_recent_upload_requests,
-        )
-        upload_records = list_recent_upload_requests(self.settings, limit=10)
-        screen_request = None
-        marker = "web-console-host-screen-preview"
-        observe_records = list_recent_observe_requests(self.settings, limit=10)
-        host_screen_records = [
-            record for record in observe_records
-            if record.get("created_by_channel") == "web" and record.get("user_request") == marker
-        ]
-        for record in host_screen_records:
-            if (
-                getattr(self.settings, "conveyor_desktop_upload_enabled", False)
-                and record.get("status") == "completed"
-                and record.get("auto_upload_thumbnail")
-            ):
-                ensure_upload_request_for_observe(
-                    self.settings,
-                    record,
-                    created_by_channel="web",
-                    created_by_chat_id="web-console",
-                    created_by_operator_id="web-console",
-                )
-                upload_records = list_recent_upload_requests(self.settings, limit=10)
-            upload = next(
-                (item for item in upload_records if item.get("observe_request_id") == record.get("request_id")),
-                None,
-            )
-            screen_request = {
-                "request_id": record.get("request_id"),
-                "status": record.get("status"),
-                "created_at": record.get("created_at"),
-                "error": record.get("error") if record.get("status") == "failed" else None,
-                "upload_status": upload.get("status") if isinstance(upload, dict) else None,
-            }
-            break
-
-        host_request_ids = {record.get("request_id") for record in host_screen_records}
-        screenshots: list[dict[str, Any]] = []
-        for record in upload_records:
-            result = record.get("result") if isinstance(record.get("result"), dict) else {}
-            if (
-                record.get("observe_request_id") not in host_request_ids
-                or record.get("status") != "completed"
-                or not result.get("thumbnail_path")
-            ):
-                continue
-            screenshots.append({
-                "artifact_id": record.get("upload_id"),
-                "created_at": result.get("created_at") or record.get("updated_at"),
-                "width": result.get("width"), "height": result.get("height"),
-                "bytes": result.get("bytes"), "node_id": result.get("node_id"),
-            })
-            if len(screenshots) == 5:
-                break
-
-        active = get_active_task(self.settings)
-        return {
-            "armed": is_direct_mode_active(self.settings),
-            "arm_remaining_seconds": arm_remaining_seconds(self.settings),
-            "active_task": active if isinstance(active, dict) else None,
-            "screenshots": screenshots,
-            "screen_preview_enabled": bool(
-                getattr(self.settings, "conveyor_desktop_upload_enabled", False)
-            ),
-            "screen_request": screen_request,
-        }
-
-    def artifact_path(self, artifact_id: str) -> Path | None:
-        if not artifact_id or not all(ch.isalnum() or ch in "-_" for ch in artifact_id):
-            return None
-        from conveyor.desktop.desktop_upload_requests import get_upload_request
-        from handlers.tools.observe_tools import resolve_upload_temp_dir
-        record = get_upload_request(self.settings, artifact_id)
-        result = record.get("result") if isinstance(record, dict) and isinstance(record.get("result"), dict) else {}
-        raw = result.get("thumbnail_path")
-        if not raw:
-            return None
-        path = Path(str(raw)).resolve()
-        root = resolve_upload_temp_dir(self.settings).resolve()
-        if root not in path.parents or path.suffix.lower() != ".png" or not path.is_file():
-            return None
-        return path
-
     def nodes(self) -> list[dict[str, Any]]:
         from nodes.registry import list_nodes
         result = []
@@ -515,181 +368,6 @@ class WebControl(SessionViewsMixin, ApprovalsMixin):
                 best = {**last, "session_id": session_id}
         return best
 
-    def _readable_message(self, session_id: str) -> dict[str, Any] | None:
-        """Newest message worth a preview line: not a failure, notice or status line."""
-        try:
-            recent = get_transcript_store(self.settings).recent_messages(session_id, limit=30)
-        except Exception:
-            return None
-        for row in reversed(recent):
-            if not _hidden_from_preview(row):
-                return row
-        return None
-
-    def _agent_view(self, agent: dict[str, Any], sessions: dict[str, dict[str, Any]], waiting: set[str]) -> dict[str, Any]:
-        """An agent plus what its row in the list shows: preview and status."""
-        from conveyor.core.redaction import redact_text
-
-        session_id = agent["session_id"]
-        session = sessions.get(session_id) or {}
-        last = self._agent_last_message(agent) or get_transcript_store(self.settings).last_message(session_id)
-        # A failed run or a notice is not a preview line: the row shows a red dot for a failure
-        # and keeps the newest real exchange as its text.
-        last_failed = bool(last) and _is_failure_row(last)
-        newest = last
-        if last and _hidden_from_preview(last):
-            last = self._readable_message(str(last.get("session_id") or session_id))
-        latest_job = session.get("latest_job") or {}
-        if session_id in waiting:
-            status = "waiting"
-        elif latest_job.get("state") in ("running", "queued"):
-            status = "working"
-        else:
-            status = "idle"
-        preview = " ".join(redact_text(str((last or {}).get("content") or "")).split())[:160]
-        # Jobs only run in a project folder that is the root of a git repository.
-        workspace_status = ""
-        if agent.get("workspace_path"):
-            folder = Path(agent["workspace_path"])
-            workspace_status = "ok" if (folder / ".git").exists() else ("not_git" if folder.is_dir() else "missing")
-        return {
-            **agent,
-            "workspace_status": workspace_status,
-            "status": status,
-            "last_message": preview,
-            "last_message_role": (last or {}).get("role"),
-            "last_failed": last_failed,
-            "last_activity": (newest or {}).get("created_at") or session.get("last_activity"),
-            "message_count": session.get("message_count") or 0,
-        }
-
-    def list_agents(self) -> dict[str, Any]:
-        from conveyor.agents import agents
-
-        with agents.lookup_cache():
-            if not agents.enabled(self.settings):
-                return {"enabled": False, "agents": []}
-            # Agent rows read latest_job, message_count and last_activity only.
-            sessions = {str(item.get("id")): item for item in self.list_sessions(200, with_refinements=False)}
-            waiting = {str(item.get("session_id") or "") for item in self.list_approvals()}
-            return {
-                "enabled": True,
-                "agents": [
-                    self._agent_view(agent, sessions, waiting)
-                    for agent in agents.AgentStore(self.settings).list()
-                ],
-            }
-
-    def save_agent(self, agent_id: str | None, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Create (agent_id None) or update an agent; None when it does not exist."""
-        from conveyor.agents import agents
-
-        store = agents.AgentStore(self.settings)
-        agent = store.create(payload) if agent_id is None else store.update(agent_id, payload)
-        return self._agent_view(agent, {}, set()) if agent else None
-
-    def archive_agent(self, agent_id: str) -> bool:
-        from conveyor.agents import agents
-
-        return agents.AgentStore(self.settings).archive(agent_id)
-
-    def _agent_screenshot_node(self, agent: dict[str, Any]) -> str:
-        """Node name recorded on screenshots taken on this agent's desktop."""
-        from conveyor.agents import agents
-        from conveyor.desktop.desktop_computer_requests import x11_node_id
-
-        if agent.get("display") is not None and agents.desktops_enabled(self.settings):
-            return x11_node_id(agents.takeover_scope(agent["id"]))
-        return str(getattr(self.settings, "conveyor_desktop_node_id", "") or "")
-
-    def _agent_screenshots(self, agent: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
-        from conveyor.desktop.desktop_screenshot import resolve_screenshot_dir
-
-        node = self._agent_screenshot_node(agent)
-        root = resolve_screenshot_dir(self.settings)
-        if not node or not root.is_dir():
-            return []
-        found: list[dict[str, Any]] = []
-        metas = sorted(root.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)[:400]
-        for meta in metas:
-            try:
-                data = json.loads(meta.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict) or data.get("node_id") != node or not meta.with_suffix(".png").is_file():
-                continue
-            found.append({
-                "id": meta.stem, "created_at": data.get("created_at"),
-                "width": data.get("width"), "height": data.get("height"),
-            })
-            if len(found) >= limit:
-                break
-        return found
-
-    def agent_screenshot_path(self, agent_id: str, screenshot_id: str) -> Path | None:
-        """PNG of one screenshot, only if it was taken on that agent's desktop."""
-        from conveyor.agents import agents
-        from conveyor.desktop.desktop_screenshot import resolve_screenshot_dir
-
-        if not agents.enabled(self.settings) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}", screenshot_id or ""):
-            return None
-        agent = agents.AgentStore(self.settings).get(agent_id)
-        if agent is None or agent["archived"]:
-            return None
-        root = resolve_screenshot_dir(self.settings).resolve()
-        png = (root / f"{screenshot_id}.png").resolve()
-        meta = png.with_suffix(".json")
-        if root not in png.parents or not png.is_file() or not meta.is_file():
-            return None
-        try:
-            data = json.loads(meta.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        node = self._agent_screenshot_node(agent)
-        return png if node and isinstance(data, dict) and data.get("node_id") == node else None
-
-    def agent_library(self, agent_id: str) -> dict[str, Any] | None:
-        """What an agent has accumulated: files it changed, its checks, memory, screenshots."""
-        from conveyor.agents import agents
-
-        if not agents.enabled(self.settings):
-            return None
-        agent = agents.AgentStore(self.settings).get(agent_id)
-        if agent is None or agent["archived"]:
-            return None
-        session = self.get_session(agent["session_id"]) or {}
-        jobs = [
-            {
-                "id": job.get("id"), "state": job.get("state"),
-                "prompt_preview": job.get("prompt_preview"), "updated_at": job.get("updated_at"),
-                "changed_files": job.get("changed_files"),
-            }
-            for job in (session.get("jobs") or [])[:30] if job.get("changed_files")
-        ]
-        routine_items: list[dict[str, Any]] = []
-        if getattr(self.settings, "routines_enabled", False):
-            from conveyor.automation import routines
-            routine_items = [
-                {key: item.get(key) for key in ("id", "name", "schedule", "enabled", "next_run_at", "last_run_at")}
-                for item in routines.list_routines(self.settings)
-                if item.get("agent_id") == agent_id
-            ]
-        memory = None
-        if getattr(self.settings, "long_term_memory_enabled", False) or getattr(self.settings, "memory_v2_enabled", False):
-            from personal_tools import long_term_memory as ltm
-            if getattr(self.settings, "memory_v2_enabled", False):
-                from personal_tools import memory_v2 as ltm
-            owner = ltm.WEB_OPERATOR if agent["is_default"] else ltm.agent_owner(agent_id)
-            rows = ltm.list_facts(self.settings, owner)
-            memory = {
-                "profile": sum(1 for row in rows if row["kind"] == "profile"),
-                "log": sum(1 for row in rows if row["kind"] == "log"),
-            }
-        return {
-            "agent_id": agent_id, "jobs": jobs, "routines": routine_items, "memory": memory,
-            "screenshots": self._agent_screenshots(agent),
-        }
-
     def teammate_status(self) -> dict[str, Any]:
         """Return structured Always-On Teammate sentry telemetry."""
         from personal_tools.sentry import SentryState, teammate_status_text
@@ -756,15 +434,3 @@ class WebControl(SessionViewsMixin, ApprovalsMixin):
                 state.save(self.settings)
             return {"ok": True, "action": "unmute", "muted_sources": state.muted_sources}
         return {"ok": False, "error": f"Unknown action '{action}'"}
-
-
-def _is_failure_row(row: dict[str, Any]) -> bool:
-    from conveyor.web.web_chat import is_failure_text
-
-    if row.get("role") != "assistant":
-        return False
-    return row.get("kind") == "error" or is_failure_text(str(row.get("content") or ""))
-
-
-def _hidden_from_preview(row: dict[str, Any]) -> bool:
-    return row.get("kind") in ("notice", "status", "change_card", "delegation_card") or _is_failure_row(row)
