@@ -11,7 +11,7 @@ import type {
 import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
 import { mapHistoryMessages } from '../chat/history';
 import { DiscoverControls } from '../chat/DiscoverControls';
-import { ChatMessageRow } from '../chat/ChatMessageRow';
+import { ChatMessageList } from '../chat/ChatMessageRow';
 import { ChatStatusRows } from '../chat/ChatStatusRows';
 import { ChatComposer } from '../chat/ChatComposer';
 import { useChatScroll } from '../chat/useChatScroll';
@@ -24,6 +24,8 @@ export type { TaskSuggestion };
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   // Reading a restored conversation must not flash the welcome state first.
   const [historyLoading, setHistoryLoading] = useState(false);
   const draftKey = `conveyor-chat-draft:v1:${agentSessionId || 'free-chat'}`;
@@ -706,6 +708,65 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   };
 
+  // Keep changing callbacks in one ref so the memoised message list stays stable.
+  const callbacksRef = useRef({
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  });
+  callbacksRef.current = {
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  };
+  const stableOnApprovalDecided = useCallback(() => {
+    callbacksRef.current.onApprovalDecided?.();
+  }, []);
+  const stableOnPrepareTask = useCallback((suggestion: TaskSuggestion) => {
+    callbacksRef.current.onPrepareTask?.(suggestion);
+  }, []);
+  const stableOnOpenModelSettings = useCallback(() => {
+    callbacksRef.current.onOpenModelSettings?.();
+  }, []);
+  const stableOnOpenIntentSettings = useCallback(() => {
+    callbacksRef.current.onOpenIntentSettings?.();
+  }, []);
+  const stableOnMakeGoal = useCallback((draft: string) => {
+    callbacksRef.current.onMakeGoal?.(draft);
+  }, []);
+  const stableHandleApprovalDecision = useCallback(
+    (approvalId: string, approve: boolean) => callbacksRef.current.handleApprovalDecision(approvalId, approve),
+    [],
+  );
+  const stableHandleCardAction = useCallback(
+    (card: ActionCard, btn: ActionCardButton) => callbacksRef.current.handleCardAction(card, btn),
+    [],
+  );
+  const stableOnContinueChangeCard = useCallback(() => {
+    setNotice('在下面接着说要怎么改。');
+    textareaRef.current?.focus();
+  }, []);
+  const findGoalRequest = useCallback((messageId: string) => {
+    const list = messagesRef.current;
+    const messageIndex = list.findIndex(m => m.id === messageId);
+    for (let i = messageIndex - 1; i >= 0; i -= 1) {
+      const prev = list[i];
+      if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
+        return prev.text;
+      }
+    }
+    return '';
+  }, []);
+
+  const dayKey = new Date().toDateString();
   const placeholder = `给 ${displayName} 发消息…`;
   const showWelcome = messages.length === 0 && !historyLoading && !streamingDelta && !busy && error?.action !== 'history';
   const showDiscover = !discussionOnly && !historyLoading && messages.length < 3 && error?.action !== 'history';
@@ -760,38 +821,30 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           </div>
         )}
 
-        {messages.map((message, messageIndex) => (
-          <ChatMessageRow
-            key={message.id}
-            message={message}
-            token={token}
-            displayName={displayName}
-            agentColor={agentColor}
-            busy={busy}
-            approvalsInProgress={approvalsInProgress}
-            actionsInProgress={actionsInProgress}
-            onApprovalDecided={onApprovalDecided}
-            onPrepareTask={onPrepareTask}
-            onOpenModelSettings={onOpenModelSettings}
-            onOpenIntentSettings={onOpenIntentSettings}
-            onMakeGoal={onMakeGoal}
-            makeGoalDisabledReason={makeGoalDisabledReason}
-            onContinueChangeCard={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
-            handleApprovalDecision={handleApprovalDecision}
-            handleCardAction={handleCardAction}
-            findGoalRequest={() => {
-              let request = '';
-              for (let i = messageIndex - 1; i >= 0; i -= 1) {
-                const prev = messages[i];
-                if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
-                  request = prev.text;
-                  break;
-                }
-              }
-              return request;
-            }}
-          />
-        ))}
+        <ChatMessageList
+          messages={messages}
+          token={token}
+          displayName={displayName}
+          agentColor={agentColor}
+          dayKey={dayKey}
+          busy={busy}
+          approvalsInProgress={approvalsInProgress}
+          actionsInProgress={actionsInProgress}
+          canPrepare={Boolean(onPrepareTask)}
+          canOpenIntent={Boolean(onOpenIntentSettings)}
+          canOpenModelSettings={Boolean(onOpenModelSettings)}
+          canMakeGoal={Boolean(onMakeGoal)}
+          makeGoalDisabledReason={makeGoalDisabledReason}
+          onApprovalDecided={stableOnApprovalDecided}
+          onPrepareTask={stableOnPrepareTask}
+          onOpenModelSettings={stableOnOpenModelSettings}
+          onOpenIntentSettings={stableOnOpenIntentSettings}
+          onMakeGoal={stableOnMakeGoal}
+          onContinueChangeCard={stableOnContinueChangeCard}
+          handleApprovalDecision={stableHandleApprovalDecision}
+          handleCardAction={stableHandleCardAction}
+          findGoalRequest={findGoalRequest}
+        />
 
         <ChatStatusRows
           subagents={subagents}
