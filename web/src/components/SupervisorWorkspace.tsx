@@ -26,6 +26,7 @@ import {
 } from '../supervisor/format'
 import { ROLE_META } from '../supervisor/labels'
 import { reconcileSelection } from '../supervisor/landing'
+import { mergeRepositories } from '../supervisor/mergeRepositories'
 import { ProjectIntro } from '../supervisor/ProjectIntro'
 import { SupervisorRepoSidebar } from '../supervisor/RepoSidebar'
 import { SupervisorRunHistory } from '../supervisor/RunHistory'
@@ -239,7 +240,7 @@ export function SupervisorWorkspace({
     if (repoRes.status === 'fulfilled') {
       const repos = Array.isArray(repoRes.value.repositories) ? repoRes.value.repositories : []
       const activeRepos = repos.filter(r => !r.archived_at)
-      setRepositories(repos)
+      setRepositories(prev => mergeRepositories(prev, repos))
       onRepositoriesChange?.(repos)
       setReposError('')
       // 保存的上下文还有效就别动它；失效（或从没保存过）时先读最近的活动，再决定落在哪。
@@ -267,14 +268,14 @@ export function SupervisorWorkspace({
       setReposError(repoRes.reason instanceof Error ? repoRes.reason.message : '无法读取仓库列表')
     }
     setInitialLoading(false)
-  }, [apiCall, loadActivitySnapshot, savedContext, selectedWorktreeId, token])
+  }, [apiCall, loadActivitySnapshot, savedContext, token])
 
   // Re-read the repository list so validation_source badges stay honest after a save.
   const refreshRepositories = useCallback(async () => {
     try {
       const repoRes = await apiCall<{ repositories: SupervisorRepo[] }>('/api/supervisor/repositories?include_archived=1')
       const repos = Array.isArray(repoRes.repositories) ? repoRes.repositories : []
-      setRepositories(repos)
+      setRepositories(prev => mergeRepositories(prev, repos))
       onRepositoriesChange?.(repos)
       setReposError('')
     } catch (err) {
@@ -420,6 +421,12 @@ export function SupervisorWorkspace({
     return () => window.clearInterval(timer)
   }, [active, loadContextData, selectedRepo, selectedWorktree])
 
+  const loadBootstrapRef = useRef(loadBootstrap)
+  loadBootstrapRef.current = loadBootstrap
+  // A failed first load used to retry because the worktree id rebuilt loadBootstrap.
+  const bootstrapFailedRef = useRef(false)
+  bootstrapFailedRef.current = Boolean(capabilitiesError || reposError)
+
   const selectWorktreeContext = useCallback((repoId: string, worktreeId: string) => {
     userPickedContextRef.current = true
     contextGenRef.current += 1
@@ -437,6 +444,7 @@ export function SupervisorWorkspace({
     setExpandedRepos(prev => ({ ...prev, [repoId]: true }))
     saveContext(repoId, worktreeId)
     setMobileRepoDrawerOpen(false)
+    if (bootstrapFailedRef.current) void loadBootstrapRef.current()
   }, [])
 
   const handledNavNonceRef = useRef(0)
@@ -526,6 +534,7 @@ export function SupervisorWorkspace({
       })
       const firstWt = (created.worktrees || []).find(w => w.managed && !w.is_main) || created.worktrees?.[0]
       selectWorktreeContext(created.id, firstWt?.id || '')
+      void refreshRepositories()
       return true
     } catch (err) {
       setRegisterError(err instanceof Error ? err.message : '注册仓库失败')
@@ -533,7 +542,7 @@ export function SupervisorWorkspace({
     } finally {
       setRegisterBusy(false)
     }
-  }, [apiCall, selectWorktreeContext])
+  }, [apiCall, refreshRepositories, selectWorktreeContext])
 
   const handleCreateProject = useCallback(async (name: string): Promise<boolean> => {
     setCreateProjectBusy(true)
@@ -564,6 +573,7 @@ export function SupervisorWorkspace({
         selectWorktreeContext(repo.id, wt.id)
         window.setTimeout(() => goalInputRef.current?.focus(), 50)
       }
+      void refreshRepositories()
       return true
     } catch (err) {
       setCreateProjectError(err instanceof Error ? err.message : '新建项目失败')
@@ -571,7 +581,7 @@ export function SupervisorWorkspace({
     } finally {
       setCreateProjectBusy(false)
     }
-  }, [apiCall, selectWorktreeContext])
+  }, [apiCall, refreshRepositories, selectWorktreeContext])
 
   const handleCreateWorktree = useCallback(async (repoId: string, branch?: string, baseRef?: string): Promise<boolean> => {
     setCreateWorktreeBusyRepoId(repoId)
@@ -599,6 +609,7 @@ export function SupervisorWorkspace({
         }),
       )
       selectWorktreeContext(repoId, createdWt.id)
+      void refreshRepositories()
       return true
     } catch (err) {
       setCreateWorktreeError(err instanceof Error ? err.message : '新建工作目录失败')
@@ -606,7 +617,7 @@ export function SupervisorWorkspace({
     } finally {
       setCreateWorktreeBusyRepoId('')
     }
-  }, [apiCall, selectWorktreeContext])
+  }, [apiCall, refreshRepositories, selectWorktreeContext])
 
   // 文件夹丢了：POST .../restore 让服务器在原来的路径上把它建回来（分支和提交都没动），
   // 成功后选中它——老板点这一下就是要回到这个工作目录继续干活。
@@ -672,6 +683,7 @@ export function SupervisorWorkspace({
           saveContext(next.repoId, next.worktreeId)
         }
       }
+      void refreshRepositories()
       return true
     } catch (err) {
       setArchiveError({
@@ -682,7 +694,7 @@ export function SupervisorWorkspace({
     } finally {
       setArchiveBusyRepoId('')
     }
-  }, [apiCall, archiveBusyRepoId, repositories, selectWorktreeContext, selectedRepoId])
+  }, [apiCall, archiveBusyRepoId, refreshRepositories, repositories, selectWorktreeContext, selectedRepoId])
 
   const handleUnarchiveRepo = useCallback(async (repoId: string) => {
     if (!repoId || unarchiveBusyRepoId) return
@@ -710,12 +722,13 @@ export function SupervisorWorkspace({
           selectWorktreeContext(updated.id, preferred.id)
         }
       }
+      void refreshRepositories()
     } catch (err) {
       setUnarchiveError(err instanceof Error ? err.message : '恢复项目失败，请稍后再试')
     } finally {
       setUnarchiveBusyRepoId('')
     }
-  }, [apiCall, selectWorktreeContext, selectedRepoId, unarchiveBusyRepoId])
+  }, [apiCall, refreshRepositories, selectWorktreeContext, selectedRepoId, unarchiveBusyRepoId])
 
   const { setDraftsByContext, currentDraft, updateCurrentDraft } = useDispatchDrafts(contextKey)
 
