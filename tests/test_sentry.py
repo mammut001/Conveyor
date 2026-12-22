@@ -156,7 +156,7 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(17.63, 12.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)) as mock_run:
             alerts = check_cpu_and_load(self.settings)
 
@@ -184,8 +184,8 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(13.15, 10.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=fake_program), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=fake_program), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn("占用最多：node（ghrunner，297%）、python（ubuntu，14%）。", alerts[0].summary)
@@ -203,8 +203,8 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(9.0, 8.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=lambda pid: names.get(pid, "")), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=lambda pid: names.get(pid, "")), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn(
@@ -212,8 +212,8 @@ class TestSentryEngine(unittest.TestCase):
             alerts[0].summary,
         )
         with patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=lambda pid: names.get(pid, "")), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=lambda pid: names.get(pid, "")), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             from personal_tools.sentry import _top_cpu_processes
             groups = {name for name, _user, _cpu in _top_cpu_processes(limit=5)}
@@ -223,7 +223,7 @@ class TestSentryEngine(unittest.TestCase):
 
     def test_program_name_prefers_exe_and_handles_rewritten_cmdlines(self):
         import tempfile
-        from personal_tools import sentry as sentry_mod
+        from personal_tools import sentry_checks as sentry_mod
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "41").mkdir()
@@ -251,7 +251,7 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(9.0, 8.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=sample) as sampler, \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=sample) as sampler, \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn("占用最多：node（ghrunner，95%）、firefox（ubuntu，0%）。", alerts[0].summary)
@@ -259,7 +259,7 @@ class TestSentryEngine(unittest.TestCase):
 
     def test_sample_cpu_percent_reads_proc_stat_deltas(self):
         import tempfile
-        from personal_tools import sentry as sentry_mod
+        from personal_tools import sentry_checks as sentry_mod
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "self").mkdir()
