@@ -98,12 +98,18 @@ def managed_roots(settings: Any, repo_path: str | None = None) -> list[Path]:
     return out
 
 
-def validate_worktree(settings: Any, repo_path: str, worktree_path: str) -> tuple[bool, str]:
+def validate_worktree(
+    settings: Any,
+    repo_path: str,
+    worktree_path: str,
+    *,
+    registered_paths: frozenset[str] | None = None,
+) -> tuple[bool, str]:
     """Reject arbitrary external cwd write paths; only managed git worktrees
     bound to this task's repo are accepted."""
     canon_repo = _canonical_path(repo_path)
     repo = Path(canon_repo) if canon_repo else Path("")
-    if not canon_repo or not repo.is_dir() or not repo_is_git_dir(canon_repo):
+    if not canon_repo or not repo.is_dir() or (registered_paths is None and not repo_is_git_dir(canon_repo)):
         return False, "这个仓库不是有效的 Git 仓库"
     canon_wt = _canonical_path(worktree_path)
     if not canon_wt:
@@ -122,7 +128,12 @@ def validate_worktree(settings: Any, repo_path: str, worktree_path: str) -> tupl
             break
     if not inside:
         return False, "这个工作目录不在 Conveyor 管理的位置里，请用在项目页新建的工作目录"
-    if not registered_worktree_of(canon_repo, canon_wt):
+    is_registered = (
+        canon_wt in registered_paths
+        if registered_paths is not None
+        else registered_worktree_of(canon_repo, canon_wt)
+    )
+    if not is_registered:
         return False, "这个工作目录不属于所选仓库，换一个再试"
     return True, "ok"
 

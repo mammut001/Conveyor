@@ -134,6 +134,7 @@ from conveyor.agents.supervisor.runtime.locks import (
     _clear_lock_writer_if_matches,
     _clear_lock_writer_spawning,
     acquire_worktree_lock,
+    active_worktree_paths,
     has_active_task_for_worktree,
     lock_release_safe,
     record_lock_writer_pgid,

@@ -211,6 +211,7 @@ AGENT_SUPERVISOR_NAMES = (
     '_without_git_credentials',
     '_writer_liveness',
     'acquire_worktree_lock',
+    'active_worktree_paths',
     'analysis_model',
     'annotations',
     'ast',

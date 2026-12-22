@@ -333,6 +333,23 @@ def release_worktree_lock(settings: Any, worktree_path: str, task_id: str | None
         conn.close()
 
 
+def active_worktree_paths(settings: Any) -> set[str]:
+    conn = _connect_ro(settings)
+    try:
+        rows = conn.execute(
+            "SELECT worktree_path FROM supervisor_tasks WHERE state IN ("
+            "'queued','dispatching','analyzing','implementing','reviewing','repair_pending','waiting_user')",
+        ).fetchall()
+        paths: set[str] = set()
+        for r in rows:
+            wp = _canonical_path(r["worktree_path"])
+            if wp:
+                paths.add(wp)
+        return paths
+    finally:
+        conn.close()
+
+
 def has_active_task_for_worktree(settings: Any, worktree_path: str, exclude_task_id: str | None = None) -> bool:
     canonical_wp = _canonical_path(worktree_path)
     if not canonical_wp:

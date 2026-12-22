@@ -314,6 +314,10 @@ class TranscriptStore:
         do_touch = bool(touch and not create_only and not insert_if_absent)
         conn = self._connect()
         try:
+            if not do_touch:
+                row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+                if row is not None:
+                    return dict(row)
             with conn:
                 if do_touch:
                     conn.execute(

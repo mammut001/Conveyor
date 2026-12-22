@@ -244,6 +244,7 @@ def _sync_repo_worktrees(
     git_wts = _enumerate_git_worktrees(settings, canon_repo)
     # Only worktrees whose folder is really there may be (re)registered: a
     # prunable entry is not a worktree, and an external one was never ours.
+    registered = frozenset(gw["path"] for gw in git_wts)
     live_wts = [gw for gw in git_wts if not gw.get("missing")]
     absent_git_wts = {str(gw["path"]): gw for gw in git_wts if gw.get("missing")}
     active_map = active_by_wt if active_by_wt is not None else _active_tasks_by_worktree(settings)
@@ -283,7 +284,12 @@ def _sync_repo_worktrees(
                     )
                     valid_wt = False
                     if in_managed_root:
-                        valid_wt, _ = ags.validate_worktree(settings, canon_repo, wt_path)
+                        valid_wt, _ = ags.validate_worktree(
+                            settings,
+                            canon_repo,
+                            wt_path,
+                            registered_paths=registered,
+                        )
                     managed_int = 1 if (in_managed_root and valid_wt) else 0
                     conn.execute(
                         """INSERT INTO supervisor_worktrees
@@ -310,6 +316,7 @@ def _sync_repo_worktrees(
 
     results: list[dict[str, Any]] = []
     live_paths: set[str] = set()
+    active_wt_paths: set[str] | None = None
     for gw in live_wts:
         wt_path = gw["path"]
         live_paths.add(wt_path)
@@ -330,13 +337,23 @@ def _sync_repo_worktrees(
         if not is_main and bool(row.get("managed")):
             wt_p = Path(wt_path)
             if wt_p == managed_root or managed_root in wt_p.parents:
-                valid_ok, _ = ags.validate_worktree(settings, canon_repo, wt_path)
+                valid_ok, _ = ags.validate_worktree(
+                    settings,
+                    canon_repo,
+                    wt_path,
+                    registered_paths=registered,
+                )
                 is_managed = bool(valid_ok)
 
         active_task = active_map.get(wt_path)
         active_task_id = str(active_task["id"]) if active_task else None
         active_task_state = str(active_task.get("state") or "").strip().lower() if active_task else ""
-        has_runtime_lock = bool(active_task_id) or ags.has_active_task_for_worktree(settings, wt_path)
+        if active_task_id:
+            has_runtime_lock = True
+        else:
+            if active_wt_paths is None:
+                active_wt_paths = ags.active_worktree_paths(settings)
+            has_runtime_lock = ags._canonical_path(wt_path) in active_wt_paths
         # ``waiting_user`` (e.g. needs_validation) still owns the worktree for redispatch, but the
         # owner must be able to configure checks and dispatch again — do not show as inflight-locked.
         if active_task_state in ("waiting_user", "waiting_for_user", "waiting_for_human"):
