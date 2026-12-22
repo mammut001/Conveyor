@@ -305,7 +305,7 @@ class HttpComputerBackend:
     VPS executor only needs to poll the local store for completion.
     """
 
-    def __init__(self, settings: Settings, *, poll_interval: float = 2.0) -> None:
+    def __init__(self, settings: Settings, *, poll_interval: float = 0.5) -> None:
         self.settings = settings
         self.poll_interval = poll_interval
 

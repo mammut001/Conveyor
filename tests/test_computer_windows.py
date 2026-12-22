@@ -933,5 +933,12 @@ class DirectModeDisarmTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(checks["count"], 2)
 
 
+class HostDesktopPollIntervalTest(unittest.TestCase):
+    def test_default_poll_interval_is_at_most_half_a_second(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = _settings(Path(tmp))
+            self.assertLessEqual(HttpComputerBackend(settings).poll_interval, 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()
