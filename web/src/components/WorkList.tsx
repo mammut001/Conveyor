@@ -5,8 +5,6 @@ import {
   type WorkRow,
 } from '../work/rows'
 
-type Flags = { supervisor: boolean; workflows: boolean }
-
 type Problem = { text: string; detail?: string }
 
 function authHeaders(token: string) {

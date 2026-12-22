@@ -305,10 +305,3 @@ export function defaultWorkKey(view: string, rows: WorkRow[], sessionId?: string
   if (view === 'code') return rows.find(row => row.kind === 'goal')?.key || rows.find(row => row.kind === 'task')?.key || ''
   return ''
 }
-
-export function workKindForView(view: string): WorkKind | null {
-  if (view === 'code') return 'goal'
-  if (view === 'tasks') return 'job'
-  if (view === 'workflows') return 'workflow'
-  return null
-}
