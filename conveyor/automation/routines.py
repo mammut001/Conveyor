@@ -9,25 +9,48 @@ Features:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
-import hashlib
-import hmac
-import json
-import logging
+from datetime import datetime, timezone
 import os
-import re
-import secrets
 from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
 
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.redaction import redact_text, truncate
+from conveyor.automation.routines_approvals import (
+    DECISION_LABELS,
+    approval_ttl_seconds,
+    expire_routine_approvals,
+    logger,
+    persist_routine_approval,
+    record_approval_decision,
+    restore_routine_approvals,
+    update_routine_approval_arg,
+)
 from conveyor.automation.routines_cron import (
     _parse_cron_field,
     next_fire,
     parse_cron,
     validate_cron,
+)
+from conveyor.automation.routines_hooks import (
+    create_or_rotate_hook,
+    delete_hook,
+    delivery_seen,
+    format_webhook_payload,
+    get_hook_by_id,
+    record_delivery,
+    record_hook_fired,
+    verify_signature,
+)
+from conveyor.automation.routines_runs import (
+    MAX_CONSECUTIVE_FAILURES,
+    MAX_RUNS_PER_ROUTINE,
+    list_inbox,
+    mark_inbox_read,
+    mark_inbox_read_all,
+    record_run,
+    unread_inbox_count,
 )
 from conveyor.automation.routines_store import (
     ALLOWED_DELIVERY,
@@ -51,341 +74,8 @@ from conveyor.automation.routines_store import (
     resume_routine,
 )
 
-logger = logging.getLogger("conveyor.routines")
-
-MAX_RUNS_PER_ROUTINE = 20
-MAX_CONSECUTIVE_FAILURES = 3
 PER_RUN_TIMEOUT_SECONDS = 120.0
 WORKER_INTERVAL_SECONDS = 30
-
-
-
-# -----------------------------------------------------------------------------
-# 2. SQLite Database & Storage
-# -----------------------------------------------------------------------------
-
-def create_or_rotate_hook(settings: Any, routine_id: int) -> dict[str, Any]:
-    """Create or rotate a webhook for a routine. Returns {hook_id, secret, path, ...}."""
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        with conn:
-            row = conn.execute("SELECT id FROM routines WHERE id = ?", (routine_id,)).fetchone()
-            if row is None:
-                raise KeyError(f"routine #{routine_id} not found")
-            hook_id = secrets.token_urlsafe(18)
-            secret = secrets.token_urlsafe(32)
-            created_at = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                """
-                INSERT INTO routine_hooks (routine_id, hook_id, secret, created_at, last_fired_at, fire_count)
-                VALUES (?, ?, ?, ?, NULL, 0)
-                ON CONFLICT(routine_id) DO UPDATE SET
-                    hook_id = excluded.hook_id,
-                    secret = excluded.secret,
-                    created_at = excluded.created_at,
-                    last_fired_at = NULL,
-                    fire_count = 0
-                """,
-                (routine_id, hook_id, secret, created_at),
-            )
-            return {
-                "routine_id": routine_id,
-                "hook_id": hook_id,
-                "secret": secret,
-                "created_at": created_at,
-                "last_fired_at": None,
-                "fire_count": 0,
-                "path": f"/hooks/{hook_id}",
-            }
-    finally:
-        conn.close()
-
-
-def delete_hook(settings: Any, routine_id: int) -> bool:
-    """Delete webhook for a routine. Returns True if deleted, False if not found."""
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        with conn:
-            cur = conn.execute("DELETE FROM routine_hooks WHERE routine_id = ?", (routine_id,))
-            return cur.rowcount > 0
-    finally:
-        conn.close()
-
-
-def get_hook_by_id(settings: Any, hook_id: str) -> dict[str, Any] | None:
-    """Retrieve hook by hook_id."""
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        row = conn.execute(
-            "SELECT routine_id, hook_id, secret, created_at, last_fired_at, fire_count FROM routine_hooks WHERE hook_id = ?",
-            (hook_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(row)
-    finally:
-        conn.close()
-
-
-def record_hook_fired(settings: Any, hook_id: str, now_iso: str | None = None) -> None:
-    """Update last_fired_at and increment fire_count for a hook."""
-    init_db(settings)
-    now_ts = now_iso or datetime.now(timezone.utc).isoformat()
-    conn = _connect(settings)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE routine_hooks SET last_fired_at = ?, fire_count = fire_count + 1 WHERE hook_id = ?",
-                (now_ts, hook_id),
-            )
-    finally:
-        conn.close()
-
-
-def verify_signature(secret: str, body: bytes, header_value: str) -> bool:
-    """Verify HMAC-SHA256 signature from X-Conveyor-Signature or X-Hub-Signature-256."""
-    if not header_value or not isinstance(header_value, str):
-        return False
-    header_val = header_value.strip()
-    prefix = "sha256="
-    if not header_val.lower().startswith(prefix):
-        return False
-    sig_hex = header_val[len(prefix):].strip()
-    expected = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig_hex.lower(), expected.lower())
-
-
-def delivery_seen(settings: Any, hook_id: str, delivery_id: str) -> bool:
-    """True when this delivery id was already accepted for the hook (read-only)."""
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        row = conn.execute(
-            "SELECT 1 FROM routine_hook_deliveries WHERE hook_id = ? AND delivery_id = ?",
-            (hook_id, delivery_id),
-        ).fetchone()
-        return row is not None
-    finally:
-        conn.close()
-
-
-def record_delivery(settings: Any, hook_id: str, delivery_id: str) -> bool:
-    """Record webhook delivery id for replay protection. Prunes >7 days old. Returns False if already seen."""
-    init_db(settings)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-    conn = _connect(settings)
-    try:
-        with conn:
-            existing = conn.execute(
-                "SELECT 1 FROM routine_hook_deliveries WHERE hook_id = ? AND delivery_id = ?",
-                (hook_id, delivery_id),
-            ).fetchone()
-            if existing is not None:
-                return False
-            conn.execute(
-                "INSERT INTO routine_hook_deliveries (hook_id, delivery_id, received_at) VALUES (?, ?, ?)",
-                (hook_id, delivery_id, now_iso),
-            )
-            conn.execute("DELETE FROM routine_hook_deliveries WHERE received_at < ?", (cutoff_iso,))
-            return True
-    finally:
-        conn.close()
-
-
-def format_webhook_payload(raw_body: bytes) -> str:
-    """Format webhook payload: UTF-8, pretty-printed JSON if applicable, capped at 4000, secrets redacted, </webhook-event neutralized."""
-    text = raw_body.decode("utf-8", errors="replace")
-    try:
-        parsed = json.loads(text)
-        text = json.dumps(parsed, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
-    text = redact_text(text)  # redact before truncating so a cut secret cannot survive
-    text = truncate(text, 4000)
-    text = re.sub(r"<\s*/\s*webhook-event", "&lt;/webhook-event", text, flags=re.IGNORECASE)
-    return text
-
-
-def record_run(
-    settings: Any,
-    routine_id: int,
-    started_at: str,
-    finished_at: str,
-    status: str,
-    output: str,
-    approval_id: str | None = None,
-    delivery: dict | None = None,
-    approval_status: str | None = None,
-    trigger: str = "schedule",
-) -> dict[str, Any]:
-    """Record a routine run, auto-pause on 3 consecutive errors, and prune runs beyond 20."""
-    init_db(settings)
-    safe_output = truncate(redact_text(output or ""), 4_000)
-    del_json = json.dumps(delivery or {})
-
-    conn = _connect(settings)
-    try:
-        with conn:
-            cur = conn.execute(
-                """
-                INSERT INTO routine_runs (
-                    routine_id, started_at, finished_at, status, output,
-                    approval_id, delivery_json, approval_status, trigger
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    routine_id,
-                    started_at,
-                    finished_at,
-                    status,
-                    safe_output,
-                    approval_id,
-                    del_json,
-                    approval_status,
-                    trigger,
-                ),
-            )
-            run_id = cur.lastrowid
-
-            # Update failure counts and auto-pause
-            row = conn.execute(
-                "SELECT consecutive_failures, enabled FROM routines WHERE id = ?",
-                (routine_id,),
-            ).fetchone()
-            if row:
-                failures = row["consecutive_failures"]
-                enabled = row["enabled"]
-                if status == "error":
-                    failures += 1
-                    if failures >= MAX_CONSECUTIVE_FAILURES:
-                        enabled = 0
-                else:
-                    failures = 0
-                conn.execute(
-                    """
-                    UPDATE routines
-                    SET last_run_at = ?, consecutive_failures = ?, enabled = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (finished_at, failures, enabled, finished_at, routine_id),
-                )
-
-            # Prune runs beyond MAX_RUNS_PER_ROUTINE
-            conn.execute(
-                """
-                DELETE FROM routine_runs
-                WHERE routine_id = ?
-                  AND id NOT IN (
-                    SELECT id FROM routine_runs
-                    WHERE routine_id = ?
-                    ORDER BY started_at DESC, id DESC
-                    LIMIT ?
-                  )
-                """,
-                (routine_id, routine_id, MAX_RUNS_PER_ROUTINE),
-            )
-
-            run_row = conn.execute("SELECT * FROM routine_runs WHERE id = ?", (run_id,)).fetchone()
-            return _row_to_run(run_row)
-    finally:
-        conn.close()
-
-
-def list_inbox(settings: Any, limit: int = 50) -> tuple[list[dict[str, Any]], int]:
-    """Return inbox items across routines with resolved approval status and unread count."""
-    init_db(settings)
-    from handlers.tools.confirm import get_pending
-
-    conn = _connect(settings)
-    try:
-        rows = conn.execute(
-            """
-            SELECT rr.*, r.name as routine_name
-            FROM routine_runs rr
-            JOIN routines r ON rr.routine_id = r.id
-            ORDER BY rr.started_at DESC, rr.id DESC
-            LIMIT ?
-            """,
-            (max(1, min(200, limit)),),
-        ).fetchall()
-
-        unread = conn.execute(
-            "SELECT count(*) FROM routine_runs WHERE read_at IS NULL"
-        ).fetchone()[0]
-
-        items: list[dict[str, Any]] = []
-        for r in rows:
-            item = _row_to_run(r)
-            item["routine_name"] = r["routine_name"]
-            approval_id = item.get("approval_id")
-            if approval_id:
-                recorded_status = item.get("approval_status")
-                if recorded_status and recorded_status != "pending":
-                    item["approval"] = {"id": approval_id, "status": recorded_status}
-                else:
-                    # Only decidable while it is live in this process's store.
-                    pending = get_pending(approval_id)
-                    if pending is not None:
-                        item["approval"] = {
-                            "id": approval_id,
-                            "status": "pending",
-                            "expires_at": datetime.fromtimestamp(pending.expires_at, timezone.utc).isoformat(),
-                        }
-                    else:
-                        item["approval"] = {"id": approval_id, "status": "expired"}
-                        item["approval_status"] = "expired"
-            else:
-                item["approval"] = None
-            items.append(item)
-
-        return items, int(unread)
-    finally:
-        conn.close()
-
-
-def mark_inbox_read(settings: Any, run_id: int, now: datetime | None = None) -> bool:
-    init_db(settings)
-    now_iso = (now or datetime.now(timezone.utc)).isoformat()
-    conn = _connect(settings)
-    try:
-        with conn:
-            cur = conn.execute(
-                "UPDATE routine_runs SET read_at = ? WHERE id = ? AND read_at IS NULL",
-                (now_iso, run_id),
-            )
-            return cur.rowcount > 0
-    finally:
-        conn.close()
-
-
-def mark_inbox_read_all(settings: Any, now: datetime | None = None) -> int:
-    init_db(settings)
-    now_iso = (now or datetime.now(timezone.utc)).isoformat()
-    conn = _connect(settings)
-    try:
-        with conn:
-            cur = conn.execute(
-                "UPDATE routine_runs SET read_at = ? WHERE read_at IS NULL",
-                (now_iso,),
-            )
-            return cur.rowcount
-    finally:
-        conn.close()
-
-
-def unread_inbox_count(settings: Any) -> int:
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        row = conn.execute("SELECT count(*) FROM routine_runs WHERE read_at IS NULL").fetchone()
-        return int(row[0]) if row else 0
-    finally:
-        conn.close()
-
 
 # What the owner reads for a run status in Telegram / Feishu / agent
 # conversations; same wording as the web console's inbox.
@@ -401,194 +91,10 @@ STATUS_LABELS = {
     "cancelled": "已取消",
 }
 
-# Appended to a run's output once its approval is decided, e.g. "[已拒绝]".
-DECISION_LABELS = {
-    "approved": "已批准",
-    "denied": "已拒绝",
-    "expired": "批准已过期",
-    "cancelled": "已取消",
-}
-
-
-def record_approval_decision(
-    settings: Any,
-    approval_id: str,
-    decision: str,
-    result_text: str = "",
-) -> bool:
-    """Record the decision on a routine run row when its pending approval is decided."""
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE routine_approvals SET status = ? WHERE token = ?",
-                (decision, approval_id),
-            )
-            row = conn.execute(
-                "SELECT id, output FROM routine_runs WHERE approval_id = ?",
-                (approval_id,),
-            ).fetchone()
-            if not row:
-                return False
-
-            label = DECISION_LABELS.get(decision, decision.capitalize())
-            extra = f"\n\n[{label}：{truncate(result_text, 1000)}]" if result_text else f"\n\n[{label}]"
-            new_output = truncate(row["output"] + extra, 4_000)
-            conn.execute(
-                "UPDATE routine_runs SET approval_status = ?, output = ?, "
-                "status = CASE WHEN status = 'approval_pending' THEN ? ELSE status END "
-                "WHERE id = ?",
-                (decision, new_output, _run_status_for_decision(decision), row["id"]),
-            )
-            try:
-                from conveyor.channels import approval_relay
-                approval_relay.mark_local(settings, approval_id, decision, result_preview=result_text)
-            except Exception:
-                pass
-            return True
-    finally:
-        conn.close()
-
 
 # -----------------------------------------------------------------------------
 # 3. Runner & Execution Engine
 # -----------------------------------------------------------------------------
-
-def approval_ttl_seconds(settings: Any) -> int:
-    try:
-        value = int(getattr(settings, "routines_approval_ttl_seconds", 86_400) or 86_400)
-    except (TypeError, ValueError):
-        value = 86_400
-    return max(300, min(7 * 86_400, value))
-
-
-def persist_routine_approval(settings: Any, token: str, routine_id: int) -> bool:
-    """Extend a routine-generated pending approval's TTL and persist it to SQLite."""
-    from handlers.tools.confirm import set_pending_ttl
-
-    action = set_pending_ttl(token, approval_ttl_seconds(settings))
-    if action is None:
-        return False
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        with conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO routine_approvals (
-                    token, routine_id, tool_name, arg, operator_id, chat_id,
-                    channel, created_at, expires_at, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-                """,
-                (
-                    action.token, int(routine_id), action.tool_name, action.arg,
-                    action.operator_id, action.chat_id, action.channel,
-                    float(action.created_at), float(action.expires_at),
-                ),
-            )
-        return True
-    finally:
-        conn.close()
-
-
-def update_routine_approval_arg(settings: Any, token: str, new_arg: str) -> bool:
-    """Update the arg of a persisted pending routine approval."""
-    try:
-        init_db(settings)
-        conn = _connect(settings)
-        try:
-            with conn:
-                cursor = conn.execute(
-                    "UPDATE routine_approvals SET arg = ? WHERE token = ? AND status = 'pending'",
-                    (new_arg, token),
-                )
-                if cursor.rowcount > 0:
-                    try:
-                        from conveyor.channels import approval_relay
-                        approval_relay.update_arg(settings, token, new_arg)
-                    except Exception:
-                        pass
-                    return True
-                return False
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("Failed to update routine approval arg in DB", exc_info=True)
-        return False
-
-
-def expire_routine_approvals(settings: Any, now: float | None = None) -> int:
-    """Mark persisted routine approvals past their TTL as expired (DB + inbox)."""
-    import time as _time
-    from handlers.tools.confirm import pop_pending
-
-    now_ts = _time.time() if now is None else now
-    init_db(settings)
-    conn = _connect(settings)
-    try:
-        with conn:
-            rows = conn.execute(
-                "SELECT token FROM routine_approvals WHERE status = 'pending' AND expires_at <= ?",
-                (now_ts,),
-            ).fetchall()
-            tokens = [r["token"] for r in rows]
-            for token in tokens:
-                pop_pending(token)
-                conn.execute("UPDATE routine_approvals SET status = 'expired' WHERE token = ?", (token,))
-                conn.execute(
-                    "UPDATE routine_runs SET approval_status = 'expired', "
-                    "status = CASE WHEN status = 'approval_pending' THEN 'expired' ELSE status END, "
-                    "output = substr(output || char(10) || char(10) || ?, 1, 4000) "
-                    "WHERE approval_id = ? AND (approval_status IS NULL OR approval_status = 'pending')",
-                    (f"[{DECISION_LABELS['expired']}]", token),
-                )
-        try:
-            from conveyor.channels import approval_relay
-            for token in tokens:
-                approval_relay.mark_local(settings, token, "expired")
-        except Exception:
-            pass
-        return len(tokens)
-    finally:
-        conn.close()
-
-
-def restore_routine_approvals(settings: Any, now: float | None = None) -> int:
-    """Re-load pending routine approvals into the in-memory store after a restart."""
-    from handlers.tools.confirm import PendingToolAction, restore_pending
-
-    expire_routine_approvals(settings, now=now)
-    conn = _connect(settings)
-    try:
-        rows = conn.execute(
-            "SELECT * FROM routine_approvals WHERE status = 'pending' ORDER BY created_at"
-        ).fetchall()
-    finally:
-        conn.close()
-    restored = 0
-    for r in rows:
-        action = PendingToolAction(
-            token=r["token"], tool_name=r["tool_name"], arg=r["arg"],
-            operator_id=r["operator_id"], chat_id=r["chat_id"], channel=r["channel"],
-            created_at=float(r["created_at"]),
-            ttl_seconds=float(r["expires_at"]) - float(r["created_at"]),
-        )
-        if restore_pending(action):
-            restored += 1
-            try:
-                from conveyor.channels import approval_relay
-                approval_relay.publish(
-                    settings,
-                    action,
-                    summary=r["tool_name"],
-                    danger="write",
-                    source="routine",
-                )
-            except Exception:
-                pass
-    return restored
-
 
 class RoutinePort(OutboundPort):
     """Collecting OutboundPort that captures inline button approvals and output messages."""
