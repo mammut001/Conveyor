@@ -14,7 +14,7 @@ from conveyor.core.redaction import redact_text, truncate
 from conveyor.core.transcript_store import TranscriptStore
 from conveyor.web.web_control import WebControl
 from handlers.job_queue import JobQueue
-import handlers.job_queue as job_queue
+import handlers.queueing.preview as preview
 
 # Same statement TranscriptStore.list_sessions runs for the per-session job count.
 _LIST_SESSIONS_SQL = """SELECT s.*,
@@ -75,12 +75,12 @@ def _old_preview(prompt: str | None) -> str:
 
 class PromptPreviewCacheTests(unittest.TestCase):
     def setUp(self) -> None:
-        job_queue._PREVIEW_CACHE.clear()
+        preview._PREVIEW_CACHE.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.queue = _queue(Path(self.tmp.name))
 
     def tearDown(self) -> None:
-        job_queue._PREVIEW_CACHE.clear()
+        preview._PREVIEW_CACHE.clear()
         self.tmp.cleanup()
 
     def test_cold_and_warm_previews_match_the_old_expression(self) -> None:
@@ -99,8 +99,8 @@ class PromptPreviewCacheTests(unittest.TestCase):
         expected = {job_id: _old_preview(prompt) for job_id, prompt in prompts.items()}
         non_str = sum(not isinstance(prompt, str) for prompt in prompts.values())
         counts = {"redact": 0, "truncate": 0}
-        real_redact = job_queue.redact_text
-        real_truncate = job_queue.truncate
+        real_redact = preview.redact_text
+        real_truncate = preview.truncate
 
         def counting_redact(text: str) -> str:
             counts["redact"] += 1
@@ -110,8 +110,8 @@ class PromptPreviewCacheTests(unittest.TestCase):
             counts["truncate"] += 1
             return real_truncate(text, limit)
 
-        with patch.object(job_queue, "redact_text", counting_redact), \
-             patch.object(job_queue, "truncate", counting_truncate):
+        with patch.object(preview, "redact_text", counting_redact), \
+             patch.object(preview, "truncate", counting_truncate):
             cold = self.queue.list_jobs()
             after_cold = dict(counts)
             warm = self.queue.list_jobs()
@@ -124,10 +124,10 @@ class PromptPreviewCacheTests(unittest.TestCase):
             self.assertNotIn("prompt", by_id[job_id])
             if isinstance(prompt, str):
                 key = hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).digest()
-                self.assertEqual(job_queue._PREVIEW_CACHE[key], expected[job_id])
-        self.assertNotIn(secret_sk, " ".join(job_queue._PREVIEW_CACHE.values()))
-        self.assertNotIn(secret_gh, " ".join(job_queue._PREVIEW_CACHE.values()))
-        for key in job_queue._PREVIEW_CACHE:
+                self.assertEqual(preview._PREVIEW_CACHE[key], expected[job_id])
+        self.assertNotIn(secret_sk, " ".join(preview._PREVIEW_CACHE.values()))
+        self.assertNotIn(secret_gh, " ".join(preview._PREVIEW_CACHE.values()))
+        for key in preview._PREVIEW_CACHE:
             self.assertIsInstance(key, bytes)
             self.assertEqual(len(key), 32)
         # None is not cached; every str prompt, including '', is.
@@ -141,32 +141,32 @@ class PromptPreviewCacheTests(unittest.TestCase):
 
         # SQLite refuses a lone surrogate, so the digest path is checked directly.
         surrogate = "前缀\ud800后缀"
-        with patch.object(job_queue, "redact_text", counting_redact), \
-             patch.object(job_queue, "truncate", counting_truncate):
+        with patch.object(preview, "redact_text", counting_redact), \
+             patch.object(preview, "truncate", counting_truncate):
             before = counts["redact"]
-            first = job_queue._prompt_preview(surrogate)
-            second = job_queue._prompt_preview(surrogate)
+            first = preview._prompt_preview(surrogate)
+            second = preview._prompt_preview(surrogate)
         self.assertEqual(first, _old_preview(surrogate))
         self.assertEqual(second, first)
         self.assertEqual(counts["redact"], before + 1)
 
     def test_preview_cache_keeps_at_most_2048_entries(self) -> None:
         first = "first-unique-prompt"
-        job_queue._prompt_preview(first)
+        preview._prompt_preview(first)
         for index in range(2048):
-            job_queue._prompt_preview(f"other-{index}")
-        self.assertEqual(len(job_queue._PREVIEW_CACHE), 2048)
+            preview._prompt_preview(f"other-{index}")
+        self.assertEqual(len(preview._PREVIEW_CACHE), 2048)
         self.assertNotIn(
             hashlib.sha256(first.encode("utf-8", "surrogatepass")).digest(),
-            job_queue._PREVIEW_CACHE,
+            preview._PREVIEW_CACHE,
         )
         recent = "other-2047"
         recent_key = hashlib.sha256(recent.encode("utf-8", "surrogatepass")).digest()
-        self.assertIn(recent_key, job_queue._PREVIEW_CACHE)
-        with patch.object(job_queue, "redact_text", side_effect=AssertionError("cached")):
-            self.assertEqual(job_queue._prompt_preview(recent), _old_preview(recent))
-        with patch.object(job_queue, "redact_text", side_effect=lambda text: text) as redacted:
-            self.assertEqual(job_queue._prompt_preview(first), _old_preview(first))
+        self.assertIn(recent_key, preview._PREVIEW_CACHE)
+        with patch.object(preview, "redact_text", side_effect=AssertionError("cached")):
+            self.assertEqual(preview._prompt_preview(recent), _old_preview(recent))
+        with patch.object(preview, "redact_text", side_effect=lambda text: text) as redacted:
+            self.assertEqual(preview._prompt_preview(first), _old_preview(first))
             self.assertGreaterEqual(redacted.call_count, 1)
 
 

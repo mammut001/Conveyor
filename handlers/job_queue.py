@@ -11,20 +11,14 @@ turn to create its worktree.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
-import threading
-from collections import OrderedDict
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable, Any
 
-from conveyor.core.redaction import redact_text, truncate
-from conveyor.core.refinement_store import RefinementStore, stable_session_id
+from conveyor.core.redaction import redact_text
 from handlers.queueing import ownership
 from handlers.queueing.models import (
     DEFAULT_MAX_QUEUE_LENGTH,
@@ -39,7 +33,16 @@ from handlers.queueing.ownership import (
     _worktree_dir_exists,
     _worktree_in_use,
 )
+from handlers.queueing.preview import (
+    _PREVIEW_CACHE,
+    _PREVIEW_CACHE_LOCK,
+    _PREVIEW_CACHE_MAX,
+    _prompt_preview,
+)
+from handlers.queueing.recovery import QueueRecoveryMixin
+from handlers.queueing.refinement import QueueRefinementMixin
 from handlers.queueing.store import QueueStoreMixin
+from handlers.queueing.views import QueueViewsMixin
 
 if TYPE_CHECKING:
     from channel.types import InboundMessage, OutboundPort
@@ -48,32 +51,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Digests only: the raw prompt is never stored. Values are the redacted preview.
-_PREVIEW_CACHE: OrderedDict[bytes, str] = OrderedDict()
-_PREVIEW_CACHE_LOCK = threading.Lock()
-_PREVIEW_CACHE_MAX = 2048
 
-
-def _prompt_preview(prompt: Any) -> str:
-    """truncate(redact_text(prompt or ""), 500), memoized for str prompts."""
-    if not isinstance(prompt, str):
-        return truncate(redact_text(prompt or ""), 500)
-    key = hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).digest()
-    with _PREVIEW_CACHE_LOCK:
-        cached = _PREVIEW_CACHE.get(key)
-        if cached is not None:
-            _PREVIEW_CACHE.move_to_end(key)
-            return cached
-    preview = truncate(redact_text(prompt or ""), 500)
-    with _PREVIEW_CACHE_LOCK:
-        _PREVIEW_CACHE[key] = preview
-        _PREVIEW_CACHE.move_to_end(key)
-        while len(_PREVIEW_CACHE) > _PREVIEW_CACHE_MAX:
-            _PREVIEW_CACHE.popitem(last=False)
-    return preview
-
-
-class JobQueue(QueueStoreMixin):
+class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueViewsMixin):
     """Persistent FIFO queue for Codex jobs using SQLite."""
 
     def __init__(self, max_length: int = DEFAULT_MAX_QUEUE_LENGTH) -> None:
@@ -176,40 +155,6 @@ class JobQueue(QueueStoreMixin):
         if hasattr(settings, "conveyor_max_pending_jobs"):
             self._max_length = settings.conveyor_max_pending_jobs
         self.recover_and_load(mark_interrupted=recover)
-
-    def recover_and_load(self, *, mark_interrupted: bool = True) -> None:
-        conn = self._get_conn()
-        now_str = datetime.now(timezone.utc).isoformat()
-        try:
-            with conn:
-                if mark_interrupted:
-                    # A Telegram/Feishu/Web process shares the same DB. Only
-                    # reclaim jobs whose recorded OS owner is verifiably dead.
-                    # Legacy/unknown owners remain running (manual recovery),
-                    # rather than killing another live process's queue lease.
-                    for row in conn.execute(
-                        "SELECT id, owner_pid, owner_identity, metadata_json "
-                        "FROM queued_jobs WHERE state = 'running'"
-                    ).fetchall():
-                        if ownership._orphaned(row):
-                            conn.execute(
-                                "UPDATE queued_jobs SET state = 'interrupted', "
-                                "finished_at = ?, updated_at = ?, position = 0 "
-                                "WHERE id = ? AND state = 'running'",
-                                (now_str, now_str, row["id"]),
-                            )
-                            self._close_runtime_record(row["metadata_json"], now_str)
-                row = conn.execute(
-                    "SELECT value FROM queue_metadata WHERE key = 'paused'"
-                ).fetchone()
-                self._paused = bool(row and row[0] == "true")
-                row = conn.execute(
-                    "SELECT value FROM queue_metadata WHERE key = 'counter'"
-                ).fetchone()
-                self._counter = int(row[0]) if row else 0
-        finally:
-            conn.close()
-        logger.info("JobQueue recovered and loaded (paused=%s, counter=%d)", self._paused, self._counter)
 
     def _lane_for(self, msg: Any, runner: Any) -> str:
         """Lane of a new job. A conversation only gets its own lane when a
@@ -339,27 +284,6 @@ class JobQueue(QueueStoreMixin):
                 f"提示: {queued_job.prompt_preview}"
             ), queued_job
 
-    def _reclaim_orphans(self) -> None:
-        """Interrupt RUNNING jobs that nothing runs any more.
-
-        Startup recovery can run while the killed process's children are
-        still exiting, so it may leave such a job RUNNING. Checking again
-        whenever the next job is picked keeps it from blocking its lane.
-        """
-        conn = self._get_conn()
-        try:
-            rows = conn.execute(
-                "SELECT id, owner_pid, owner_identity FROM queued_jobs WHERE state = 'running'"
-            ).fetchall()
-        finally:
-            conn.close()
-        for row in rows:
-            # Cheap test first: a live owner (this or another process) is skipped
-            # before any /proc scan.
-            if ownership._owner_alive(row["owner_pid"], row["owner_identity"]) is True:
-                continue
-            self.reclaim_orphaned(row["id"])
-
     async def dequeue(self, *, require_idle: bool = False) -> QueuedJob | None:
         try:
             self._reclaim_orphans()
@@ -451,209 +375,6 @@ class JobQueue(QueueStoreMixin):
             self._emit("task.cancelled", job_id, {})
             return True, f"已取消队列任务 {job_id}"
 
-    def _close_runtime_record(self, metadata_json: str | None, now_str: str) -> None:
-        """Close the runner's own record of an interrupted job.
-
-        The runner refuses to start a job while any record in its lane says
-        ``running``, so a record left behind by a killed process would block
-        that agent's lane for good. Marked failed with a plain reason.
-        """
-        try:
-            runtime_id = str(json.loads(metadata_json or "{}").get("runtime_job_id") or "")
-        except (TypeError, ValueError, AttributeError):
-            return
-        root = getattr(self._settings, "codex_task_root", None)
-        if not runtime_id or root is None or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", runtime_id):
-            return
-        path = Path(root) / "logs" / runtime_id / "job.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("state") != "running":
-                return
-            data.update(
-                state="failed",
-                finished_at=now_str,
-                last_event="interrupted",
-                error="服务重启时中断，任务没有完成。",
-            )
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
-        except (OSError, ValueError):
-            logger.warning("Could not close runtime record %s", runtime_id, exc_info=True)
-
-    def reclaim_orphaned(self, job_id: str) -> bool:
-        """Mark a RUNNING job interrupted if nothing is running it any more."""
-        conn = self._get_conn()
-        try:
-            with conn:
-                row = conn.execute(
-                    "SELECT owner_pid, owner_identity, metadata_json FROM queued_jobs "
-                    "WHERE id = ? AND state = 'running'",
-                    (job_id,),
-                ).fetchone()
-                if row is None or not ownership._orphaned(row):
-                    return False
-                now_str = datetime.now(timezone.utc).isoformat()
-                cursor = conn.execute(
-                    "UPDATE queued_jobs SET state = 'interrupted', finished_at = ?, updated_at = ?, "
-                    "position = 0 WHERE id = ? AND state = 'running'",
-                    (now_str, now_str, job_id),
-                )
-                if cursor.rowcount == 0:
-                    return False
-        finally:
-            conn.close()
-        self._close_runtime_record(row["metadata_json"], now_str)
-        logger.info("Job %s had no live process left; marked interrupted", job_id)
-        self._emit("task.interrupted", job_id, {"reason": "orphaned"})
-        return True
-
-    def bind_runtime_job(self, queue_job_id: str, runtime_job: Any) -> None:
-        """Bind queue/runtime identity and resolve refinement reuse at start time."""
-        conn = self._get_conn()
-        try:
-            row = conn.execute("SELECT * FROM queued_jobs WHERE id = ?", (queue_job_id,)).fetchone()
-            if row is None:
-                return
-            try:
-                metadata = json.loads(row["metadata_json"] or "{}")
-            except Exception:
-                metadata = {}
-
-            session_id = str(row["session_id"] or "")
-            refinement_intent = bool(row["refinement_intent"])
-            runtime_job.external_id = queue_job_id
-            runtime_job.refinement_session_id = session_id
-            runtime_job.refinement_intent = refinement_intent
-            runtime_job.refinement_channel = str(row["channel"] or "")
-            runtime_job.refinement_operator_id = str(row["operator_id"] or "")
-            runtime_job.refinement_source_chat_id = str(row["chat_id"] or "")
-            runtime_job.refinement_queue_job_id = queue_job_id
-
-            refs = self._memory_references.get(queue_job_id, {})
-            settings = self._settings or getattr(refs.get("runner"), "settings", None) or getattr(self._runner, "settings", None)
-            if settings is not None and session_id and not getattr(runtime_job, "refinement_bound", False):
-                # The queue DB is authoritative. In normal production this path
-                # equals settings.codex_memory_root; direct tests/utilities may
-                # intentionally use a fake runner with different settings.
-                store = RefinementStore(settings)
-                if store.db_path.resolve() != self._db_path().resolve():
-                    store.db_path = self._db_path()
-                    store._init_db()
-                active = store.active(session_id)
-                missing_worktree = active is not None and not ownership._worktree_dir_exists(active.get("worktree_path"))
-                if missing_worktree:
-                    # The isolated copy was cleaned up (or removed by hand) while the chain
-                    # still said "active". Close the chain so this message and every later
-                    # one stop trying to reuse a folder that is gone.
-                    try:
-                        store.mark_stale(str(active["id"]), "worktree missing at start")
-                    except Exception:
-                        logger.exception("Could not mark refinement chain %s stale", active.get("id"))
-                    active = None
-                if active is not None:
-                    runtime_job.reuse_worktree_path = Path(active["worktree_path"])
-                    runtime_job.refinement_chain_id = str(active["id"])
-                    runtime_job.refinement_owner_job_id = str(active["owner_runtime_job_id"])
-                    runtime_job.refinement_root_queue_job_id = active["root_queue_job_id"]
-                    runtime_job.refinement_parent_queue_job_id = active["latest_queue_job_id"]
-                    runtime_job.refinement_turn = int(active["turn_count"] or 0) + 1
-                    runtime_job.reused_worktree = True
-                elif refinement_intent and missing_worktree:
-                    # Same fail-closed rule as below, said so the owner knows what to do.
-                    runtime_job.refinement_resolution_error = (
-                        "之前那份改动副本已经被清理，这条接着改的消息没有运行。"
-                        "请把要做的事完整说一遍，会在新的副本里重新开始。"
-                        "\n原始信息：Active refinement chain is no longer available "
-                        "(worktree missing); the queued follow-up was not run in a new worktree."
-                    )
-                elif refinement_intent:
-                    runtime_job.refinement_resolution_error = (
-                        "Active refinement chain is no longer available; "
-                        "the queued follow-up was not run in a new worktree."
-                    )
-                else:
-                    runtime_job.reused_worktree = False
-                    runtime_job.refinement_turn = 1
-
-            metadata["runtime_job_id"] = str(getattr(runtime_job, "id", ""))
-            metadata["session_id"] = session_id
-            metadata["refinement_intent"] = refinement_intent
-            for key in (
-                "refinement_chain_id", "refinement_owner_job_id",
-                "refinement_root_queue_job_id", "refinement_parent_queue_job_id",
-                "refinement_turn", "reused_worktree",
-            ):
-                value = getattr(runtime_job, key, None)
-                if value is not None:
-                    metadata[key] = value
-            worktree = getattr(runtime_job, "worktree_path", None)
-            if worktree:
-                metadata["worktree_path"] = str(worktree)
-            with conn:
-                conn.execute(
-                    "UPDATE queued_jobs SET metadata_json = ?, updated_at = ? WHERE id = ?",
-                    (json.dumps(metadata), datetime.now(timezone.utc).isoformat(), queue_job_id),
-                )
-        finally:
-            conn.close()
-
-    def list_jobs(
-        self, limit: int = 100, *, session_id: str | None = None,
-        channel: str | None = None, operator_id: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """List runs within the requested identity before applying LIMIT.
-
-        session_id is the legacy source chat ID. Scope filters ensure another
-        channel with the same upstream ID cannot crowd out this session.
-        """
-        conn = self._get_conn()
-        try:
-            sql = "SELECT * FROM queued_jobs"
-            where: list[str] = []
-            params: list[Any] = []
-            for column, value in (
-                ("chat_id", session_id), ("channel", channel), ("operator_id", operator_id),
-            ):
-                if value is not None:
-                    where.append(f"{column} = ?")
-                    params.append(value)
-            if where:
-                sql += " WHERE " + " AND ".join(where)
-            sql += " ORDER BY created_at DESC LIMIT ?"
-            params.append(min(max(1, int(limit)), 500))
-            rows = conn.execute(sql, params).fetchall()
-            return [self._job_view(row) for row in rows]
-        finally:
-            conn.close()
-
-    @staticmethod
-    def _job_view(row: sqlite3.Row) -> dict[str, Any]:
-        item = {key: row[key] for key in row.keys() if key != "prompt"}
-        try:
-            metadata = json.loads(row["metadata_json"] or "{}")
-        except Exception:
-            metadata = {}
-        item["metadata"] = metadata
-        item.pop("metadata_json", None)
-        item["refinement_intent"] = bool(item.get("refinement_intent"))
-        item["prompt_preview"] = _prompt_preview(row["prompt"])
-        return item
-
-    def job_snapshot(self, job_id: str) -> dict[str, Any] | None:
-        conn = self._get_conn()
-        try:
-            row = conn.execute(
-                """SELECT * FROM queued_jobs WHERE id = ? AND id IN (
-                       SELECT id FROM queued_jobs ORDER BY created_at DESC LIMIT 500
-                   )""",
-                (job_id,),
-            ).fetchone()
-            return self._job_view(row) if row is not None else None
-        finally:
-            conn.close()
-
     async def clear(self) -> int:
         async with self._lock:
             conn = self._get_conn()
@@ -702,65 +423,6 @@ class JobQueue(QueueStoreMixin):
             finally:
                 conn.close()
             logger.info("Queue resumed")
-
-    async def get_queue_status(self) -> str:
-        async with self._lock:
-            conn = self._get_conn()
-            try:
-                rows = conn.execute("SELECT state, COUNT(*) FROM queued_jobs GROUP BY state").fetchall()
-                counts = {state: 0 for state in (
-                    "queued", "running", "interrupted", "completed", "failed", "cancelled"
-                )}
-                for row in rows:
-                    if row[0] in counts:
-                        counts[row[0]] = row[1]
-                queued_rows = conn.execute(
-                    "SELECT * FROM queued_jobs WHERE state = 'queued' "
-                    "ORDER BY position ASC, created_at ASC"
-                ).fetchall()
-            finally:
-                conn.close()
-
-            lines = [
-                "📋 任务队列状态",
-                f"运行状态: {'已暂停' if self._paused else '运行中'}",
-                f"排队中 (queued): {counts['queued']}/{self._max_length}",
-                f"正在运行 (running): {counts['running']}",
-                f"已中断 (interrupted): {counts['interrupted']}",
-                f"已完成 (completed): {counts['completed']}",
-                f"已失败 (failed): {counts['failed']}",
-                f"已取消 (cancelled): {counts['cancelled']}",
-            ]
-            if queued_rows:
-                lines.extend(["", "排队中的任务:"])
-                for row in queued_rows:
-                    job = self._row_to_job(row)
-                    lines.append(
-                        f"  #{job.position} [{job.id}] {job.mode}\n"
-                        f"    提示: {job.prompt_preview}\n"
-                        f"    来源: {job.channel}/{job.chat_id[:8]}...\n"
-                        f"    创建: {job.created_at.strftime('%H:%M:%S')}"
-                    )
-            else:
-                lines.extend(["", "📋 任务队列为空"])
-            return "\n".join(lines)
-
-    async def get_job(self, job_id: str) -> QueuedJob | None:
-        async with self._lock:
-            conn = self._get_conn()
-            try:
-                row = conn.execute("SELECT * FROM queued_jobs WHERE id = ?", (job_id,)).fetchone()
-                if row is None:
-                    return None
-            finally:
-                conn.close()
-            refs = self._memory_references.get(job_id, {})
-            return self._row_to_job(
-                row,
-                msg=refs.get("msg"),
-                port=refs.get("port"),
-                runner=refs.get("runner") or self._runner,
-            )
 
     async def mark_running_failed(self, error_message: str, queue_job_id: str | None = None) -> None:
         conn = self._get_conn()
@@ -858,33 +520,6 @@ class JobQueue(QueueStoreMixin):
                 {"error": redact_text(error_msg or "")} if error_msg else {},
             )
         await self._start_next_if_owned(now_str)
-
-    _MEMORY_REFERENCE_PRUNE_AT = 64
-
-    def _prune_memory_references(self) -> None:
-        """Drop in-memory msg/port/runner handles of jobs that already ended.
-
-        Only the process that closes a job removes its entry, so jobs finished
-        by another process (or recovered after a restart) leaked them.
-        """
-        if len(self._memory_references) < self._MEMORY_REFERENCE_PRUNE_AT:
-            return
-        ids = list(self._memory_references)
-        conn = self._get_conn()
-        try:
-            live = {
-                str(row[0]) for row in conn.execute(
-                    f"SELECT id FROM queued_jobs WHERE state IN ('queued', 'running') "
-                    f"AND id IN ({','.join('?' * len(ids))})", ids,
-                ).fetchall()
-            }
-        except sqlite3.Error:
-            return
-        finally:
-            conn.close()
-        for job_id in ids:
-            if job_id not in live:
-                self._memory_references.pop(job_id, None)
 
     async def start_next(self) -> None:
         """Start queued work if a lane is free (e.g. after /queue resume)."""
