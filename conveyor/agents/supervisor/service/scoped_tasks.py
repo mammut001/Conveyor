@@ -182,16 +182,18 @@ def _enrich_task_dict(
     *,
     path_maps: tuple[dict[str, str], dict[str, tuple[str, str]]] | None = None,
     include_changed_files: bool = False,
+    canon: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     out = dict(task)
     meta = dict(out.get("metadata") or {})
     if out.get("error"):
         out["error"] = redact_text(str(out["error"]))
+    canon_fn = _canonical_internal_path if canon is None else canon
 
     if not meta.get("repo_id") or not meta.get("worktree_id"):
         repo_map, wt_map = path_maps or _lookup_scope_ids_by_paths(settings)
-        canon_rp = _canonical_internal_path(str(out.get("repo_path") or ""))
-        canon_wp = _canonical_internal_path(str(out.get("worktree_path") or ""))
+        canon_rp = canon_fn(str(out.get("repo_path") or ""))
+        canon_wp = canon_fn(str(out.get("worktree_path") or ""))
         if not meta.get("repo_id") and canon_rp in repo_map:
             meta["repo_id"] = repo_map[canon_rp]
         if not meta.get("worktree_id") and canon_wp in wt_map:
@@ -691,25 +693,32 @@ def list_scoped_tasks(
 
     raw_tasks = ags.list_tasks(settings, state=clean_state, limit=200)
     path_maps = _lookup_scope_ids_by_paths(settings)
+    canon_cache: dict[str, str] = {}
+
+    def _canon(raw: str) -> str:
+        cached = canon_cache.get(raw)
+        if cached is None:
+            cached = _canonical_internal_path(raw)
+            canon_cache[raw] = cached
+        return cached
+
     filtered: list[dict[str, Any]] = []
     for t in raw_tasks:
-        enriched = _enrich_task_dict(settings, t, path_maps=path_maps)
+        enriched = _enrich_task_dict(settings, t, path_maps=path_maps, canon=_canon)
         meta = enriched.get("metadata") or {}
         if repo_filter is not None:
             t_repo_id = meta.get("repo_id")
-            t_repo_path = _canonical_internal_path(str(enriched.get("repo_path") or ""))
             if t_repo_id:
                 if t_repo_id != str(repo_filter["id"]):
                     continue
-            elif t_repo_path != str(repo_filter["canonical_path"]):
+            elif _canon(str(enriched.get("repo_path") or "")) != str(repo_filter["canonical_path"]):
                 continue
         if wt_filter is not None:
             t_wt_id = meta.get("worktree_id")
-            t_wt_path = _canonical_internal_path(str(enriched.get("worktree_path") or ""))
             if t_wt_id:
                 if t_wt_id != str(wt_filter["id"]):
                     continue
-            elif t_wt_path != str(wt_filter["canonical_path"]):
+            elif _canon(str(enriched.get("worktree_path") or "")) != str(wt_filter["canonical_path"]):
                 continue
         filtered.append(enriched)
     return filtered

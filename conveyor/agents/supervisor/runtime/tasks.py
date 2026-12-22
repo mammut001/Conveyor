@@ -436,12 +436,17 @@ def claim_task(settings: Any) -> dict[str, Any] | None:
     """Atomically claim one queued task for execution (compare-and-set)."""
     conn = _connect(settings)
     task_id = ""
-    now_ts = time.time()
-    now_iso = _utc_now()
-    owner_id = runtime_owner_id()
-    owner_pid = os.getpid()
-    owner_proc_ident = _process_identity(owner_pid) or ""
     try:
+        # Skip the write lock when nothing is queued so idle polls never block on writers.
+        if conn.execute(
+            "SELECT 1 FROM supervisor_tasks WHERE state='queued' LIMIT 1"
+        ).fetchone() is None:
+            return None
+        now_ts = time.time()
+        now_iso = _utc_now()
+        owner_id = runtime_owner_id()
+        owner_pid = os.getpid()
+        owner_proc_ident = _process_identity(owner_pid) or ""
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT id, worktree_path, metadata_json FROM supervisor_tasks WHERE state='queued' ORDER BY created_at ASC"
