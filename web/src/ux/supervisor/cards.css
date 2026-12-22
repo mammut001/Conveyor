@@ -1,0 +1,238 @@
+/* ---- Cards, Banners & Controls ---- */
+.sup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.sup-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sup-card-head h4 {
+  margin: 0;
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sup-card-hint {
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-suggestion-notice {
+  padding: 8px 10px;
+  border: 1px solid #ebd0c5;
+  border-radius: 8px;
+  background: #fbede7;
+  color: #8e4632;
+  font-size: 12px;
+}
+
+/* N25: a small line saying the typed draft is kept on this device. */
+.sup-draft-hint {
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-retry-prep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.sup-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.sup-banner strong {
+  font-weight: 600;
+}
+
+.sup-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.sup-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-banner--readonly {
+  border: 1px solid #d0d5dd;
+  background: #fff;
+  color: #344054;
+}
+
+/* 只读工作目录（主分支 / 未托管目录）：一句话 + 一个主按钮 + 已有的工作目录。 */
+.sup-readonly-card {
+  gap: 12px;
+}
+
+.sup-readonly-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sup-readonly-card-text strong {
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sup-readonly-card-text span {
+  color: #667085;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.sup-readonly-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-readonly-card-actions .shell-button {
+  min-height: 40px;
+}
+
+.sup-banner--locked,
+.sup-banner--warning {
+  border: 1px solid #fedf89;
+  background: #fffcf5;
+  color: #93370d;
+}
+
+.sup-banner--muted {
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  color: #4b5563;
+}
+
+.sup-banner--error {
+  border: 1px solid #f3d0cc;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.sup-banner--info {
+  border: 1px solid #d0d5dd;
+  background: #fdfdfd;
+  color: #1f2328;
+}
+
+.primary-interface .composer.sup-goal-composer,
+.primary-interface .mobile-ui .composer.sup-goal-composer,
+.primary-interface .sup-goal-composer {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #dfe1e5;
+  border-radius: 10px;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.primary-interface .composer.sup-goal-composer::after,
+.primary-interface .sup-goal-composer::after {
+  content: none;
+  display: none;
+}
+
+.primary-interface .composer.sup-goal-composer > textarea,
+.primary-interface .sup-goal-composer > textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: stretch;
+  min-height: 76px;
+  padding: 8px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.primary-interface .composer.sup-goal-composer > textarea:focus,
+.primary-interface .sup-goal-composer > textarea:focus {
+  border-color: #b45539;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(189, 92, 64, 0.12);
+}
+
+.sup-criteria-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  gap: 4px;
+}
+
+.sup-criteria-row label {
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sup-criteria-row input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: stretch;
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.sup-criteria-row input:focus {
+  border-color: #b45539;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(189, 92, 64, 0.12);
+}

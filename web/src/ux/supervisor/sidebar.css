@@ -1,0 +1,567 @@
+/* UX layer (Code / Supervisor workspace).
+ * Uses existing light surfaces (#fff, #f5f6f7, #f6f7f8), pale gray borders (#e5e7eb, #d0d5dd),
+ * and terracotta accent tokens (#b45539, #a94c34, #fbede7).
+ */
+
+.primary-interface .app-shell[data-view="code"] > .workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.primary-interface .app-shell[data-view="code"] > .workspace > .sessions-panel {
+  display: none;
+}
+
+.primary-interface .stream-panel > .sup-workspace,
+.primary-interface .work-page > .sup-workspace {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #f5f6f7;
+}
+/* Inside the work list column, fill the space under the list instead of 100% of the page. */
+.primary-interface .work-page > .sup-workspace {
+  height: auto;
+  overflow: hidden;
+}
+
+/* ---- Left Repository & Worktree Tree Sidebar ---- */
+.sup-repo-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  border-right: 1px solid #e5e7eb;
+  background: #f6f7f8;
+}
+
+.sup-sidebar-inner {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.sup-sidebar-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 12px 8px 14px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.sup-sidebar-header h2 {
+  margin: 0;
+  color: #1f2328;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sup-sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.sup-search-box {
+  flex: none;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eceef0;
+}
+
+.sup-search-box input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+}
+
+.sup-search-box input:focus-visible {
+  outline: 2px solid #b45539;
+  outline-offset: 1px;
+}
+
+.sup-repo-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sup-repo-node {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.sup-repo-node.is-selected-repo {
+  border-color: #e4c4b8;
+}
+
+.sup-repo-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sup-repo-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 9px 6px 9px 10px;
+  border: 0;
+  background: transparent;
+  color: #1f2328;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-repo-archive-btn {
+  flex: none;
+  margin-right: 8px;
+  padding: 2px 7px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #fff;
+  color: #646b78;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.sup-repo-archive-btn:hover:not(:disabled) {
+  border-color: #d0d5dd;
+  background: #f9fafb;
+  color: #1f2328;
+}
+
+.sup-repo-archive-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.sup-repo-archive-confirm {
+  padding: 8px 10px;
+  border-top: 1px solid #f0f1f3;
+  background: #fdfbfa;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sup-repo-archive-confirm p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #4b5563;
+}
+
+.sup-archived-section {
+  margin-top: 6px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+  overflow: hidden;
+}
+
+.sup-archived-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #646b78;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.sup-archived-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sup-archived-summary::before {
+  content: "▸";
+  width: 10px;
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-archived-section[open] > .sup-archived-summary::before {
+  content: "▾";
+}
+
+.sup-archived-summary:hover {
+  color: #1f2328;
+}
+
+.sup-archived-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid #eceef0;
+}
+
+.sup-archived-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #eceef0;
+  min-width: 0;
+}
+
+.sup-repo-unarchive-btn {
+  flex: none;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.sup-repo-toggle:hover {
+  background: #f9fafb;
+}
+
+.sup-tree-chevron {
+  flex: none;
+  width: 12px;
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-repo-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sup-repo-info strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2328;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-repo-info small {
+  font-size: 11px;
+  color: #646b78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-worktree-count {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sup-worktree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px 8px 18px;
+  border-top: 1px solid #f0f1f3;
+  background: #fafbfc;
+}
+
+.sup-worktree-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #1f2328;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-worktree-item:hover {
+  background: #f3f4f6;
+}
+
+.sup-worktree-item.active {
+  border-color: #ebd0c5;
+  background: #fbede7;
+}
+
+.sup-worktree-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sup-worktree-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sup-worktree-branch strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-branch-glyph {
+  flex: none;
+  color: #a94c34;
+  font-size: 12px;
+}
+
+.sup-worktree-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #646b78;
+  font-size: 11px;
+}
+
+.sup-worktree-item-meta code {
+  flex: none;
+  font-size: 11px;
+  color: #4b5563;
+}
+
+.sup-worktree-item-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 文件夹丢了的工作目录：整行是一个容器（选中 + 恢复两个按钮），不是一个大按钮。 */
+.sup-worktree-item--missing {
+  cursor: default;
+  border-color: #f3d0a8;
+  background: #fffaf2;
+}
+
+.sup-worktree-item--missing:hover {
+  background: #fff6e9;
+}
+
+.sup-worktree-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-worktree-item-note {
+  margin: 2px 0 0;
+  color: #b54708;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.sup-worktree-restore {
+  align-self: flex-start;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.sup-context-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid #f3d0a8;
+  border-radius: 8px;
+  background: #fffaf2;
+  color: #b54708;
+  font-size: 12px;
+}
+
+.sup-context-archived {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid #f3d0a8;
+  border-radius: 8px;
+  background: #fffaf2;
+  color: #b54708;
+  font-size: 12px;
+}
+
+.sup-missing-card {
+  border-color: #f3d0a8;
+  background: #fffaf2;
+}
+
+.sup-wt-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.sup-wt-badge--ready {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.sup-wt-badge--readonly {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.sup-wt-badge--locked {
+  background: #fffaeb;
+  color: #b54708;
+}
+
+/* 文件夹丢了：分支还在，恢复之后就能继续。 */
+.sup-wt-badge--missing {
+  background: #fffaeb;
+  color: #b54708;
+}
+
+.sup-create-wt-btn {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px dashed #d0d5dd;
+  border-radius: 7px;
+  background: #fff;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-create-wt-btn:hover {
+  border-color: #b45539;
+  color: #a94c34;
+}
+
+.sup-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px;
+  padding: 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.sup-worktree-create-form {
+  margin: 4px 0 0;
+}
+
+.sup-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sup-form-field label {
+  color: #344054;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sup-form-help {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-form-field input,
+.sup-form-field select {
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid #d0d5dd;
+  border-radius: 7px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+}
+
+.sup-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.sup-inline-error {
+  margin: 0;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sup-empty-tree {
+  padding: 18px 12px;
+  color: #646b78;
+  font-size: 13px;
+  line-height: 1.55;
+}

@@ -1,0 +1,364 @@
+/* ---- Collapsible Run Records (One Row by Default) ---- */
+.sup-run-history {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.sup-run-history-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 0;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-run-history-bar:hover {
+  background: #f9fafb;
+}
+
+.sup-run-history-chevron {
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-run-history-latest {
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.sup-run-history-hint {
+  margin-left: auto;
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-run-history-alert {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sup-run-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid #eceef0;
+  background: #fafbfc;
+}
+
+.sup-run-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  text-align: left;
+}
+
+/* 行本身是可点的按钮；失败原因的「技术详情」在按钮外面，点它不会顺手选中这一行。 */
+.sup-run-row-button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-run-row.selected {
+  border-color: #d9b0a1;
+  background: #fff9f6;
+}
+
+.sup-run-row.is-attention {
+  border-color: #f3d0cc;
+}
+
+.sup-run-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sup-run-row-main strong {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-run-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #646b78;
+  font-size: 11px;
+}
+
+.sup-run-row-error {
+  padding: 0 10px 8px;
+  color: #b42318;
+  font-size: 12px;
+}
+
+.sup-run-row-note {
+  padding: 0 10px 8px;
+  color: #646b78;
+  font-size: 12px;
+}
+
+/* 运行记录里的失败原因：看得见的一句中文，英文原文收在「技术详情」里。 */
+.sup-run-row-error span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.sup-run-row-raw-error {
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+
+.sup-run-row-raw-error summary {
+  cursor: pointer;
+}
+
+.sup-run-row-raw-error pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #1f2328;
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Optional Collapsed Technical Details ---- */
+.sup-tech-details {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.sup-deploy-tech-details {
+  width: 100%;
+  flex: 1 1 100%;
+  margin-top: 4px;
+  background: #fff;
+}
+
+.sup-deploy-tech-details code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: #374151;
+}
+
+.sup-tech-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sup-tech-meta {
+  color: #646b78;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sup-tech-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid #eceef0;
+  background: #fafbfc;
+}
+
+.sup-tech-kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.sup-tech-block h4 {
+  margin: 0 0 6px;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sup-handoff-list,
+.sup-stage-log-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sup-handoff-item,
+.sup-stage-log-item {
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+}
+
+.sup-handoff-item p {
+  margin: 4px 0 0;
+  color: #4b5563;
+}
+
+.sup-execution-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sup-execution-item {
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+}
+
+.sup-execution-item > summary {
+  cursor: pointer;
+}
+
+.sup-exec-switch-note,
+.sup-task-switch-note {
+  margin: 2px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid #d97706;
+  border-radius: 6px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sup-exec-switch-note time {
+  margin-right: 8px;
+  color: #646b78;
+  font-variant-numeric: tabular-nums;
+}
+
+.sup-exec-raw-error {
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+
+.sup-exec-raw-error pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #1f2328;
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sup-task-executors {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  color: #344054;
+  font-size: 13px;
+}
+
+.sup-task-executors-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.sup-task-switch-note {
+  margin: 0;
+}
+
+.sup-task-raw-error {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.sup-task-raw-error summary {
+  cursor: pointer;
+}
+
+.sup-task-raw-error pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #1f2328;
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sup-exec-output {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #1f2328;
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sup-muted-note {
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+}
