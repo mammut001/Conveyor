@@ -227,6 +227,68 @@ class SupervisorPollDbErrorTests(unittest.TestCase):
         self.assertEqual(ags._LIVE, {})
         self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
 
+    def test_single_sqlite_error_on_spawn_oserror_retries_to_failed(self) -> None:
+        task = self._new_dispatched_task("spawn-oserror-db-err")
+        real_update_execution = spawn_mod._update_execution
+        calls = {"n": 0}
+
+        def flaky_update_execution(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real_update_execution(*args, **kwargs)
+
+        with (
+            patch.object(
+                spawn_mod.asyncio,
+                "create_subprocess_exec",
+                side_effect=OSError("exec failed"),
+            ),
+            patch.object(spawn_mod, "_update_execution", side_effect=flaky_update_execution),
+        ):
+            res = self._run_spawn(task["id"], "print('ok')")
+
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertFalse(res.success)
+        self.assertFalse(res.cancelled)
+        self.assertEqual(res.evidence.get("meta", {}).get("error_kind"), "executor_unavailable")
+        execs = list_executions(self.settings, task_id=task["id"])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["status"], "failed")
+        self.assertEqual(ags._LIVE, {})
+        self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
+
+    def test_single_sqlite_error_on_startup_timeout_retries_to_timeout(self) -> None:
+        task = self._new_dispatched_task("startup-timeout-db-err")
+        real_update_execution = spawn_mod._update_execution
+        calls = {"n": 0}
+
+        def flaky_update_execution(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real_update_execution(*args, **kwargs)
+
+        with (
+            patch.object(
+                spawn_mod.asyncio,
+                "create_subprocess_exec",
+                side_effect=asyncio.TimeoutError(),
+            ),
+            patch.object(spawn_mod, "_update_execution", side_effect=flaky_update_execution),
+        ):
+            res = self._run_spawn(task["id"], "print('ok')")
+
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertFalse(res.success)
+        self.assertFalse(res.cancelled)
+        self.assertEqual(res.evidence.get("meta", {}).get("error_kind"), "executor_timeout")
+        execs = list_executions(self.settings, task_id=task["id"])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["status"], "timeout")
+        self.assertEqual(ags._LIVE, {})
+        self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()
