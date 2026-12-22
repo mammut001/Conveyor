@@ -3,26 +3,11 @@ import type { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent } f
 import '../ux/workers.css'
 
 import {
-  CHAT_BRIDGE_PROVIDER,
-  MODEL_SEARCH_MIN,
   describeServerError,
-  describeSwitch,
   findScroller,
-  formatAgo,
-  formatBridgeProviderLabel,
-  formatCheckAgo,
-  formatCoolingChip,
-  formatLogTime,
-  formatRelativeTime,
-  formatResetIn,
-  formatWorkerCheckTarget,
   guideText,
-  humanCoolingReason,
   mergePending,
-  overThresholdResetAt,
   readError,
-  trimLabel,
-  windowName,
 } from '../workers/format'
 import type {
   LoginSessionState,
@@ -37,96 +22,9 @@ import type {
 
 export type { WorkerQuota, UsageWindow, WorkerUsage, SwitchLogEntry, Worker, WorkerCheck, WorkersPayload } from '../workers/types'
 
-function ThresholdControl({ worker, saving, onSave }: {
-  worker: Worker
-  saving: boolean
-  onSave: (id: string, percent: number) => Promise<void>
-}) {
-  const saved = worker.threshold_percent ?? 95
-  const [value, setValue] = useState(String(saved))
-  const [error, setError] = useState('')
-  useEffect(() => { setValue(String(saved)); setError('') }, [saved])
-  const changed = value.trim() !== String(saved)
-  return (
-    <form
-      className="worker-threshold"
-      noValidate
-      onSubmit={event => {
-        event.preventDefault()
-        const n = Number(value)
-        if (!Number.isInteger(n) || n < 50 || n > 100) {
-          setError('请填 50 到 100 之间的整数。')
-          return
-        }
-        setError('')
-        void onSave(worker.id, n)
-      }}
-    >
-      <label className="worker-threshold-line">
-        <span>到</span>
-        <input
-          type="number"
-          inputMode="numeric"
-          min={50}
-          max={100}
-          step={1}
-          className="guard-input worker-threshold-input"
-          aria-label={`${worker.label} 换班线百分比`}
-          value={value}
-          disabled={saving}
-          onChange={e => { setValue(e.target.value); setError('') }}
-        />
-        <span>% 时换下一个</span>
-      </label>
-      {changed && (
-        <button type="submit" className="guard-btn guard-btn-small guard-btn-primary" disabled={saving} aria-label={`保存 ${worker.label} 的换班线`}>
-          {saving ? '保存中…' : '保存'}
-        </button>
-      )}
-      {error && <span className="field-error worker-threshold-error" role="alert">{error}</span>}
-    </form>
-  )
-}
-
-function UsageBlock({ worker }: { worker: Worker }) {
-  const usage = worker.usage
-  if (!usage) return null
-  const limit = worker.threshold_percent ?? 95
-  if (!usage.available || usage.windows.length === 0) {
-    return <p className="worker-usage-unavailable guard-sub">实时用量不可用，额度用完时自动切换</p>
-  }
-  return (
-    <div className="worker-usage" role="group" aria-label={`${worker.label} 用量`}>
-      {usage.windows.map(w => {
-        const pct = Math.max(0, Math.min(100, Math.round(w.used_percent)))
-        const tone = w.used_percent >= limit ? 'is-over' : w.used_percent >= limit - 15 ? 'is-warn' : 'is-ok'
-        const reset = formatResetIn(w.resets_at)
-        return (
-          <div className="usage-row" key={w.name}>
-            <span className="usage-label">{windowName(w.name)} <b>{pct}%</b></span>
-            <div
-              className={`usage-bar ${tone}`}
-              role="progressbar"
-              aria-label={`${windowName(w.name)}用量`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={pct}
-            >
-              <span className="usage-fill" style={{ width: `${pct}%` }} />
-              <i className="usage-limit" style={{ left: `${Math.min(100, limit)}%` }} aria-hidden="true" />
-            </div>
-            <span className="usage-reset">{reset}</span>
-          </div>
-        )
-      })}
-      <p className="worker-usage-meta guard-sub">
-        {usage.plan ? `套餐：${usage.plan}` : ''}
-        {usage.plan && usage.fetched_at ? ' · ' : ''}
-        {formatAgo(usage.fetched_at)}
-      </p>
-    </div>
-  )
-}
+import { WorkerCard } from '../workers/WorkerCard'
+import { TechDetail } from '../workers/WorkerChips'
+import { WorkersSummary } from '../workers/WorkersSummary'
 
 export function WorkersPanel({ token }: { token: string }) {
   const [workers, setWorkers] = useState<Worker[]>([])
@@ -772,163 +670,6 @@ export function WorkersPanel({ token }: { token: string }) {
     setTimeout(() => setCopiedCommand(cur => cur === text ? '' : cur), 2000)
   }
 
-  /** One state chip per worker: what is wrong with it (or "可用"). */
-  function renderStatusChip(worker: Worker) {
-    if (!worker.installed) {
-      return <span className="guard-badge guard-badge-muted">未安装</span>
-    }
-    if (worker.quota?.state === 'cooling') {
-      return <span className="guard-badge guard-badge-danger">{formatCoolingChip(worker.quota.reset_at)}</span>
-    }
-    if (worker.over_threshold) {
-      const at = overThresholdResetAt(worker)
-      return <span className="guard-badge guard-sev-warning">已达上限{at ? ` · ${formatRelativeTime(at)}` : ''}</span>
-    }
-    if (worker.auth === 'needs_login') {
-      return <span className="guard-badge guard-sev-warning">{worker.id === 'pi' ? '未配置服务商' : '需要登录'}</span>
-    }
-    if (worker.auth === 'unknown') {
-      return <span className="guard-badge guard-badge-muted">登录状态未知</span>
-    }
-    return <span className="guard-badge guard-badge-ok">可用</span>
-  }
-
-  /** One role chip per worker: how rotation treats it. Hidden when the state chip already says "can't use". */
-  function renderRoleChip(worker: Worker) {
-    if (!worker.installed || worker.auth === 'needs_login') return null
-    if (activeWorkerId === worker.id) return <span className="worker-role is-active">当前使用</span>
-    if (!worker.runnable) return <span className="worker-role is-off">暂不支持轮换</span>
-    if (!worker.enabled) return <span className="worker-role is-off">已停用</span>
-    // Over the threshold or out of quota right now: rotation skips it until it recovers.
-    if (worker.over_threshold || worker.quota?.state === 'cooling') return <span className="worker-role is-off">暂时跳过</span>
-    return <span className="worker-role">参与轮换</span>
-  }
-
-  /** The built-in Pi has no login of its own: it uses the provider saved in 模型设置. */
-  function openModelSettings() {
-    window.dispatchEvent(new Event('conveyor:open-model-settings'))
-  }
-
-  function renderPiProviderBox(worker: Worker) {
-    if (worker.id !== 'pi') return null
-    const provider = worker.provider
-    const configured = Boolean(provider?.configured)
-    let detail = ''
-    if (provider?.provider_name) {
-      if (provider.provider_name === CHAT_BRIDGE_PROVIDER) {
-        detail = formatBridgeProviderLabel(provider.model)
-      } else if (
-        provider.provider_name.startsWith('和对话')
-        || (provider.model && provider.provider_name.includes(`（${provider.model}）`))
-      ) {
-        detail = provider.provider_name
-      } else {
-        detail = `${provider.provider_name}${provider.model ? ` / ${provider.model}` : ''}`
-      }
-    }
-    return (
-      <div className="worker-login-box" data-testid="pi-provider-box">
-        {configured ? (
-          <p className="guard-sub">
-            内置 · 使用「模型设置」里的服务商：{detail || '已通过服务器环境变量配置'}
-          </p>
-        ) : (
-          <>
-            <p className="guard-sub">内置 · 使用「模型设置」里的服务商：未配置。{worker.auth_hint || '先在「设置 → 模型设置」里填服务商'}</p>
-            <button type="button" className="guard-btn guard-btn-small" onClick={openModelSettings}>去模型设置</button>
-          </>
-        )}
-      </div>
-    )
-  }
-
-  function renderModelBox(worker: Worker) {
-    if (worker.id === 'pi') return null
-    if (!worker.installed || !worker.models_supported) return null
-    if (!worker.runnable) {
-      return (
-        <div className="worker-model-box">
-          <p className="guard-sub">这个执行者暂时不参与轮换，所以现在不能选模型。</p>
-        </div>
-      )
-    }
-    const data = workerModels[worker.id]
-    const status = modelStatus[worker.id]
-    const all = (data?.models || []).filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i)
-    const filter = (modelFilter[worker.id] || '').trim().toLowerCase()
-    const shown = filter
-      ? all.filter(m => m.id.toLowerCase().includes(filter) || (m.label || '').toLowerCase().includes(filter))
-      : all
-    const searchable = all.length > MODEL_SEARCH_MIN
-    const current = worker.model || ''
-    return (
-      <div className="worker-model-box">
-        <div className="worker-model-row">
-          <label htmlFor={`worker-model-${worker.id}`} className="guard-sub worker-model-label">
-            模型：
-          </label>
-          {searchable && (
-            <input
-              type="search"
-              className="guard-input worker-model-search"
-              aria-label={`搜索 ${worker.label} 的模型`}
-              placeholder={`搜索模型（共 ${all.length} 个）`}
-              value={modelFilter[worker.id] || ''}
-              onChange={e => setModelFilter(prev => ({ ...prev, [worker.id]: e.target.value }))}
-            />
-          )}
-          <select
-            id={`worker-model-${worker.id}`}
-            aria-label={`${worker.label} 模型选择`}
-            className="guard-select worker-model-select"
-            value={current}
-            onFocus={() => { void loadModels(worker.id) }}
-            onClick={() => { void loadModels(worker.id) }}
-            onChange={e => {
-              const val = e.target.value === '' ? null : e.target.value
-              void setWorkerModel(worker.id, val)
-            }}
-            disabled={savingModelId === worker.id}
-          >
-            <option value="">使用默认</option>
-            {shown.map(m => (
-              <option key={m.id} value={m.id}>
-                {m.label && m.label !== m.id ? `${trimLabel(m.label, 70)} · ${m.id}` : m.id}
-              </option>
-            ))}
-            {worker.model && !shown.some(m => m.id === worker.model) && (
-              <option value={worker.model}>{worker.model}</option>
-            )}
-          </select>
-          {savedModelTickId === worker.id && <span className="worker-saved-tick" role="status">✓ 已保存</span>}
-        </div>
-        {status === 'loading' && <p className="guard-sub worker-model-state" role="status">正在读取模型列表…</p>}
-        {status === 'failed' && (
-          <p className="worker-model-state worker-model-failed" role="alert">
-            <span>读取模型列表失败。</span>
-            <button type="button" className="guard-btn guard-btn-small" onClick={() => { void loadModels(worker.id, true) }}>重试</button>
-          </p>
-        )}
-        {!status && data && (
-          <p className="guard-sub worker-model-state">
-            {filter ? `找到 ${shown.length} 个，共 ${all.length} 个模型` : `共 ${all.length} 个模型`}
-          </p>
-        )}
-        {!status && !data && <p className="guard-sub worker-model-state">点一下选择框，读取可选的模型。</p>}
-      </div>
-    )
-  }
-
-  function renderTechDetail(problem: Problem) {
-    if (!problem.detail) return null
-    return (
-      <details className="guard-tech-details">
-        <summary>技术详情</summary>
-        <span className="guard-tech">{problem.detail}</span>
-      </details>
-    )
-  }
-
   if (featureOff) {
     return (
       <div className="guard-page guard-workers">
@@ -950,27 +691,12 @@ export function WorkersPanel({ token }: { token: string }) {
     <div className="guard-page guard-workers">
       <div className="guard-stack workers-stack">
         {loaded && !loadProblem && workers.length > 0 && (
-          <section className="workers-summary" aria-label="当前使用情况">
-            <p className="workers-active" role="status">
-              <span>当前使用：{activeWorker ? activeWorker.label : '暂时没有可用的执行者'}</span>
-            </p>
-            {guide && <p className={`workers-guide ${guide.startsWith('第一步') ? 'is-first-step' : ''}`}>{guide}</p>}
-            <details className="workers-switch-log">
-              <summary>切换记录{logEntries.length ? `（${logEntries.length}）` : ''}</summary>
-              {logEntries.length === 0 ? (
-                <p className="guard-sub">还没有换过执行者。</p>
-              ) : (
-                <ul>
-                  {logEntries.map((entry, i) => (
-                    <li key={`${entry.at}-${i}`}>
-                      <span className="switch-time">{formatLogTime(entry.at)}</span>{' '}
-                      <span>{describeSwitch(entry, labelOf)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </details>
-          </section>
+          <WorkersSummary
+            activeWorker={activeWorker}
+            guide={guide}
+            logEntries={logEntries}
+            labelOf={labelOf}
+          />
         )}
 
         <div className="workers-actions-row" role="toolbar" aria-label="执行者操作">
@@ -1015,7 +741,7 @@ export function WorkersPanel({ token }: { token: string }) {
             {actionProblem && (
               <div role="alert" className="guard-feedback guard-feedback-error">
                 {actionProblem.message}
-                {renderTechDetail(actionProblem)}
+                <TechDetail problem={actionProblem} />
               </div>
             )}
           </div>
@@ -1037,7 +763,7 @@ export function WorkersPanel({ token }: { token: string }) {
         ) : loadProblem ? (
           <div className="guard-empty" role="alert">
             <p>{loadProblem.message}</p>
-            {renderTechDetail(loadProblem)}
+            <TechDetail problem={loadProblem} />
             <button type="button" className="guard-btn" onClick={() => { setLoaded(false); void load() }}>重试</button>
           </div>
         ) : workers.length === 0 ? (
@@ -1049,428 +775,54 @@ export function WorkersPanel({ token }: { token: string }) {
             onDragOver={onListDragOver}
             onDrop={onListDrop}
           >
-            {workers.map((worker, index) => {
-              const pv = [worker.version, worker.path].filter(Boolean).join(' · ')
-              const isConfirmingInstall = confirmInstallId === worker.id
-              const isInstalling = installingId === worker.id
-              const isResetting = resettingId === worker.id
-              const out = installOutput[worker.id]
-              const session = loginSessions[worker.id]
-              const cooling = worker.quota?.state === 'cooling'
-              const coolingReason = humanCoolingReason(worker.quota?.reason ?? null)
-              const showUsage = worker.installed && Boolean(worker.usage)
-              const showThreshold = worker.installed && typeof worker.threshold_percent === 'number' && worker.usage?.available === true && (worker.usage?.windows?.length ?? 0) > 0
-              // 测试：装好的执行者都能测；测不了的（kind: unsupported）不显示按钮。
-              const check = worker.last_check ?? null
-              const isChecking = checkingId === worker.id
-              const showCheckButton = worker.installed && check?.kind !== 'unsupported'
-              const hasBody =
-                !worker.installed ||
-                Boolean(worker.installed && worker.models_supported) ||
-                (Boolean(worker.login_supported) && (worker.auth === 'needs_login' || worker.auth === 'unknown')) ||
-                Boolean(session) ||
-                worker.auth === 'needs_login' ||
-                worker.id === 'pi' ||
-                cooling ||
-                showUsage ||
-                showThreshold ||
-                Boolean(out)
-              const dropClass =
-                showDrop && dropIndex === index ? 'drop-before'
-                  : showDrop && dropIndex === workers.length && index === workers.length - 1 ? 'drop-after' : ''
-
-              return (
-                <li
-                  key={worker.id}
-                  ref={el => { if (el) cardRefs.current.set(worker.id, el); else cardRefs.current.delete(worker.id) }}
-                  className={`worker-card ${activeWorkerId === worker.id ? 'is-active' : ''} ${dragId === worker.id ? 'is-dragged' : ''} ${dropClass}`}
-                  style={dragId === worker.id && dragDy ? { transform: `translateY(${dragDy}px)` } : undefined}
-                  aria-label={worker.label}
-                >
-                  <div className="worker-card-head">
-                    <div className="worker-meta">
-                      <span
-                        className="worker-drag-handle"
-                        draggable
-                        role="img"
-                        aria-label={`拖动调整 ${worker.label} 的顺序`}
-                        title="按住拖动，调整优先级"
-                        onDragStart={event => onHandleDragStart(event, worker.id)}
-                        onDragEnd={endDrag}
-                        onPointerDown={event => onHandlePointerDown(event, worker.id)}
-                      >
-                        ⠿
-                      </span>
-                      <span className="worker-priority" title={`优先级第 ${index + 1}`}>#{index + 1}</span>
-                      <strong className="worker-label">{worker.label}</strong>
-                      {renderStatusChip(worker)}
-                      {renderRoleChip(worker)}
-                    </div>
-                    <div className="worker-controls">
-                      <label className="worker-toggle" title={worker.enabled ? '已启用，参与轮换' : '已停用，不参与轮换'}>
-                        <input
-                          type="checkbox"
-                          checked={worker.enabled}
-                          onChange={() => toggleWorker(worker.id)}
-                          aria-label={`启用 ${worker.label}`}
-                        />
-                        <span className="worker-toggle-slider" aria-hidden="true" />
-                        <span className="worker-toggle-text">{worker.enabled ? '已启用' : '已停用'}</span>
-                      </label>
-                      <div className="worker-order-btns" role="group" aria-label={`${worker.label} 顺序调整`}>
-                        <button
-                          type="button"
-                          className="guard-btn guard-btn-small worker-order-btn"
-                          disabled={index === 0}
-                          aria-label={`上移 ${worker.label}`}
-                          onClick={() => moveWorker(index, -1)}
-                        >
-                          <span aria-hidden="true">↑</span> 上移
-                        </button>
-                        <button
-                          type="button"
-                          className="guard-btn guard-btn-small worker-order-btn"
-                          disabled={index === workers.length - 1}
-                          aria-label={`下移 ${worker.label}`}
-                          onClick={() => moveWorker(index, 1)}
-                        >
-                          <span aria-hidden="true">↓</span> 下移
-                        </button>
-                      </div>
-                      {worker.installed && (
-                        <div className="worker-check-action">
-                          {isChecking && <span className="guard-sub worker-check-running" role="status">正在测试…</span>}
-                          {!isChecking && check === null && <span className="guard-sub worker-check-none">还没测试过</span>}
-                          {!isChecking && check !== null && check.ok === true && (
-                            <span className="worker-check-ok" role="status" title={formatCheckAgo(check.checked_at) || undefined}>
-                              可以用 · {formatWorkerCheckTarget(check, worker.provider)}
-                            </span>
-                          )}
-                          {!isChecking && check !== null && check.ok === null && (
-                            <span className="guard-sub worker-check-none">{check.message || '这个执行者暂时不能测试。'}</span>
-                          )}
-                          {showCheckButton && (
-                            <button
-                              type="button"
-                              className="guard-btn guard-btn-small worker-check-btn"
-                              disabled={isChecking}
-                              aria-busy={isChecking || undefined}
-                              title={isChecking ? '最多等 45 秒' : undefined}
-                              onClick={() => { void runCheck(worker.id) }}
-                            >
-                              {isChecking ? '正在测试…' : '测试'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {worker.installed && check !== null && check.ok === false && (
-                    <div className="worker-check-result">
-                      <div className="worker-check-failed" role="alert">
-                        <span className="worker-check-failed-msg">{check.message || '这次测试没有通过。'}</span>
-                        {check.detail && (
-                          <details className="guard-tech-details">
-                            <summary>技术细节</summary>
-                            <span className="guard-tech">{check.detail}</span>
-                          </details>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {pv && (
-                    <details className="guard-tech-details worker-tech">
-                      <summary>技术详情</summary>
-                      <span className="guard-tech worker-path-version">{pv}</span>
-                    </details>
-                  )}
-
-                  {hasBody && (
-                    <div className="worker-body">
-                      {(showUsage || showThreshold) && (
-                        <div className="worker-usage-section">
-                          <UsageBlock worker={worker} />
-                          {showThreshold && (
-                            <ThresholdControl
-                              worker={worker}
-                              saving={savingThresholdId === worker.id}
-                              onSave={saveThreshold}
-                            />
-                          )}
-                        </div>
-                      )}
-
-                      {!worker.installed && (
-                        <>
-                          {worker.install_supported && installEnabled && worker.install_command ? (
-                            <div className="worker-install-section">
-                              {!isConfirmingInstall ? (
-                                <div className="worker-install-action">
-                                  <button
-                                    type="button"
-                                    className="guard-btn guard-btn-small"
-                                    onClick={() => { setConfirmInstallId(worker.id); setActionProblem(null) }}
-                                  >
-                                    安装
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="guard-inline-confirm" role="group" aria-label={`确认安装 ${worker.label}`}>
-                                  <div className="worker-install-confirm-text">
-                                    <p>将从官方渠道下载并安装 {worker.label}，大约需要几分钟，期间请保持页面打开。</p>
-                                    <details className="worker-command-details">
-                                      <summary>查看将运行的命令</summary>
-                                      <code className="worker-code">{worker.install_command}</code>
-                                    </details>
-                                  </div>
-                                  <div className="guard-inline-confirm-actions">
-                                    <button
-                                      type="button"
-                                      className="guard-btn guard-btn-small"
-                                      disabled={isInstalling}
-                                      onClick={() => setConfirmInstallId('')}
-                                    >
-                                      取消
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="guard-btn guard-btn-small guard-btn-primary"
-                                      disabled={isInstalling}
-                                      onClick={() => { void installWorker(worker) }}
-                                    >
-                                      {isInstalling ? '安装中…' : '确认安装'}
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          ) : worker.install_command ? (
-                            <div className="worker-command-box">
-                              <p className="guard-sub">在运行 Conveyor 的电脑上打开终端，运行下面这条命令安装：</p>
-                              <div className="worker-command-row">
-                                <code className="worker-code">{worker.install_command}</code>
-                                <button
-                                  type="button"
-                                  className="guard-btn guard-btn-small"
-                                  onClick={() => { void copyCommand(worker.install_command!) }}
-                                >
-                                  {copiedCommand === worker.install_command ? '已复制' : '复制'}
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="worker-manual-hint">
-                              <p className="guard-sub">{worker.id === 'agy' ? '请从 Antigravity 官方渠道安装' : '需要手动安装，暂时没有一键安装'}</p>
-                            </div>
-                          )}
-                        </>
-                      )}
-
-                      {out && (
-                        <details className="worker-details" open>
-                          <summary>详情</summary>
-                          <pre className="worker-pre">{out.output}</pre>
-                        </details>
-                      )}
-
-                      {worker.installed && (worker.login_supported || session) && (worker.auth === 'needs_login' || worker.auth === 'unknown' || session) && (
-                        <div className="worker-login-box">
-                          {!session ? (
-                            <div className="worker-login-action">
-                              <button
-                                type="button"
-                                className="guard-btn guard-btn-small guard-btn-primary"
-                                disabled={startingLoginId === worker.id}
-                                onClick={() => { void startLogin(worker.id) }}
-                              >
-                                {startingLoginId === worker.id ? '正在准备登录…' : '登录'}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="worker-login-flow" role="group" aria-label={`${worker.label} 登录流程`}>
-                              {(session.state === 'waiting_url' || (startingLoginId === worker.id && !session.url)) && (
-                                <div className="worker-login-waiting">
-                                  <span className="guard-muted">正在准备登录…</span>
-                                  <button
-                                    type="button"
-                                    className="guard-btn guard-btn-small"
-                                    disabled={session.canceling}
-                                    onClick={() => { void cancelLogin(worker.id) }}
-                                  >
-                                    取消
-                                  </button>
-                                </div>
-                              )}
-
-                              {(session.state === 'open_url' || (session.state === 'needs_code' && session.url)) && (
-                                <div className="worker-login-open-section">
-                                  <div className="worker-login-url-row">
-                                    {session.url && (
-                                      <a
-                                        href={session.url}
-                                        target="_blank"
-                                        rel="noopener"
-                                        role="button"
-                                        className="guard-btn guard-btn-small guard-btn-primary"
-                                      >
-                                        打开登录页面
-                                      </a>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className="guard-btn guard-btn-small"
-                                      disabled={session.canceling}
-                                      onClick={() => { void cancelLogin(worker.id) }}
-                                    >
-                                      取消
-                                    </button>
-                                  </div>
-                                  <p className="guard-sub worker-login-hint">在浏览器打开的页面完成授权后返回此处</p>
-                                </div>
-                              )}
-
-                              {session.state === 'needs_code' && (
-                                <form
-                                  className="worker-login-code-form"
-                                  onSubmit={e => {
-                                    e.preventDefault()
-                                    void submitCode(worker.id)
-                                  }}
-                                >
-                                  <input
-                                    type="text"
-                                    className="guard-input worker-login-code-input"
-                                    placeholder="把登录页面显示的登录码粘贴到这里"
-                                    aria-label="把登录页面显示的登录码粘贴到这里"
-                                    aria-invalid={Boolean(session.codeError)}
-                                    value={session.codeDraft}
-                                    disabled={session.submittingCode}
-                                    onChange={e => {
-                                      const val = e.target.value
-                                      setLoginSessions(prev => ({
-                                        ...prev,
-                                        [worker.id]: { ...prev[worker.id], codeDraft: val, codeError: '' },
-                                      }))
-                                    }}
-                                    autoFocus
-                                  />
-                                  <div className="worker-login-code-actions">
-                                    <button
-                                      type="submit"
-                                      className="guard-btn guard-btn-small guard-btn-primary"
-                                      disabled={!session.codeDraft.trim() || session.submittingCode}
-                                    >
-                                      {session.submittingCode ? '提交中…' : '提交'}
-                                    </button>
-                                    {!session.url && (
-                                      <button
-                                        type="button"
-                                        className="guard-btn guard-btn-small"
-                                        disabled={session.canceling}
-                                        onClick={() => { void cancelLogin(worker.id) }}
-                                      >
-                                        取消
-                                      </button>
-                                    )}
-                                  </div>
-                                  {session.codeError && <p className="field-error worker-code-error" role="alert">{session.codeError}</p>}
-                                </form>
-                              )}
-
-                              {session.state === 'done' && (
-                                <p className="guard-feedback guard-feedback-ok" role="status">
-                                  {session.message || '登录成功。'}
-                                </p>
-                              )}
-
-                              {session.state === 'cancelled' && (
-                                <div className="worker-login-failed-row">
-                                  <span className="guard-sub worker-login-cancelled">已取消。</span>
-                                  <button
-                                    type="button"
-                                    className="guard-btn guard-btn-small"
-                                    onClick={() => { void startLogin(worker.id) }}
-                                  >
-                                    重新开始登录
-                                  </button>
-                                </div>
-                              )}
-
-                              {session.state === 'failed' && (
-                                <div className="worker-login-failed-row" role="alert">
-                                  <span className="guard-feedback guard-feedback-error">
-                                    {session.message || '登录失败，请重试。'}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="guard-btn guard-btn-small"
-                                    onClick={() => { void startLogin(worker.id) }}
-                                  >
-                                    重试
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {worker.installed && worker.id !== 'pi' && !worker.login_supported && !session && worker.auth === 'needs_login' && (
-                        <div className="worker-login-box">
-                          <p className="guard-sub">在运行 Conveyor 的电脑上打开终端，运行下面这条命令并按提示在浏览器登录，完成后点「重新检测」：</p>
-                          {worker.login_command && (
-                            <div className="worker-command-row">
-                              <code className="worker-code">{worker.login_command}</code>
-                              <button
-                                type="button"
-                                className="guard-btn guard-btn-small"
-                                onClick={() => { void copyCommand(worker.login_command!) }}
-                              >
-                                {copiedCommand === worker.login_command ? '已复制' : '复制'}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {worker.installed && renderPiProviderBox(worker)}
-
-                      {renderModelBox(worker)}
-
-                      {worker.installed && cooling && (
-                        <div className="worker-cooling-box">
-                          <div className="worker-cooling-row">
-                            <div className="worker-cooling-info">
-                              <span className="guard-sub">预计恢复时间：{formatRelativeTime(worker.quota.reset_at)}</span>
-                              {coolingReason.text && <span className="guard-sub worker-cooling-reason">{coolingReason.text}</span>}
-                              {coolingReason.raw && (
-                                <details className="guard-tech-details">
-                                  <summary>技术详情</summary>
-                                  <span className="guard-tech">{coolingReason.raw}</span>
-                                </details>
-                              )}
-                            </div>
-                            <div className="worker-cooling-action">
-                              <button
-                                type="button"
-                                className="guard-btn guard-btn-small guard-btn-quiet worker-reset-btn"
-                                disabled={isResetting}
-                                onClick={() => { void resetQuota(worker.id) }}
-                              >
-                                {isResetting ? '处理中…' : '我已处理，立即重试'}
-                              </button>
-                              <span className="guard-sub">只会清掉这里的冷却标记；如果额度还没恢复，下一个任务还会失败。</span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </li>
-              )
-            })}
+            {workers.map((worker, index) => (
+              <WorkerCard
+                key={worker.id}
+                worker={worker}
+                index={index}
+                workers={workers}
+                activeWorkerId={activeWorkerId}
+                installEnabled={installEnabled}
+                dragId={dragId}
+                showDrop={showDrop}
+                dropIndex={dropIndex}
+                dragDy={dragDy}
+                cardRef={el => { if (el) cardRefs.current.set(worker.id, el); else cardRefs.current.delete(worker.id) }}
+                confirmInstallId={confirmInstallId}
+                installingId={installingId}
+                resettingId={resettingId}
+                installOutput={installOutput}
+                loginSessions={loginSessions}
+                checkingId={checkingId}
+                savingThresholdId={savingThresholdId}
+                copiedCommand={copiedCommand}
+                startingLoginId={startingLoginId}
+                workerModels={workerModels}
+                modelStatus={modelStatus}
+                modelFilter={modelFilter}
+                savingModelId={savingModelId}
+                savedModelTickId={savedModelTickId}
+                onHandleDragStart={onHandleDragStart}
+                endDrag={endDrag}
+                onHandlePointerDown={onHandlePointerDown}
+                toggleWorker={toggleWorker}
+                moveWorker={moveWorker}
+                runCheck={runCheck}
+                saveThreshold={saveThreshold}
+                setConfirmInstallId={setConfirmInstallId}
+                setActionProblem={setActionProblem}
+                installWorker={installWorker}
+                copyCommand={copyCommand}
+                startLogin={startLogin}
+                cancelLogin={cancelLogin}
+                submitCode={submitCode}
+                setLoginSessions={setLoginSessions}
+                setModelFilter={setModelFilter}
+                loadModels={loadModels}
+                setWorkerModel={setWorkerModel}
+                resetQuota={resetQuota}
+              />
+            ))}
           </ul>
         )}
       </div>
