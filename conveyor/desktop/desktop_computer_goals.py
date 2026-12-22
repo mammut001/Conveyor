@@ -61,20 +61,61 @@ def maybe_observe_only_action(
     return {"action": "observe"}
 
 
+# A dot joins a domain ("finder.com", "gmail.com"), so those letters are not
+# an app name. Schemes and www. are the same kind of token.
+_URL_OR_DOMAIN = re.compile(
+    r"https?://[^\s\u4e00-\u9fff，。,；;]+"
+    r"|www\.[^\s\u4e00-\u9fff，。,；;]+"
+    r"|(?<![A-Za-z0-9])[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+",
+    re.IGNORECASE,
+)
+_APP_NAMES = (
+    "calculator", "safari", "chrome", "google chrome", "firefox",
+    "finder", "notes", "textedit", "calendar", "mail", "slack",
+    "chatgpt", "preview", "music", "spotify",
+)
+# These names are also ordinary English words. "release notes" is not the
+# Notes app; "打开Notes" and "open Notes" are.
+_PLAIN_APP_WORDS = frozenset({
+    "finder", "notes", "calendar", "mail", "preview", "music",
+})
+_APP_NAME_LEAD = frozenset({
+    "a", "an", "the", "app", "application", "my", "your", "current",
+    "open", "launch", "start", "run", "use", "using", "check", "read",
+    "show", "focus", "switch", "play", "please", "in", "on", "to",
+    "with", "and", "or", "via", "from", "into", "up", "for",
+})
+
+
+def _app_label(app: str) -> str:
+    if app == "textedit":
+        return "TextEdit"
+    return app.title()
+
+
 def infer_target_app(goal: str) -> str | None:
-    """Infer only an explicitly named common desktop app from a goal."""
+    """Infer only an explicitly named common desktop app from a goal.
+
+    The name has to be a whole Latin word, not a piece of a longer word
+    ("musical") and not a piece of a URL or domain ("gmail.com",
+    "finder.com"). Chinese text around the name still counts ("打开Notes").
+    """
     raw = goal or ""
     if "计算器" in raw:
         return "Calculator"
-    text = raw.lower()
-    apps = (
-        "calculator", "safari", "chrome", "google chrome", "firefox",
-        "finder", "notes", "textedit", "calendar", "mail", "slack",
-        "chatgpt", "preview", "music", "spotify",
-    )
-    for app in sorted(apps, key=len, reverse=True):
-        if app in text:
-            return app.title() if app != "textedit" else "TextEdit"
+    masked = _URL_OR_DOMAIN.sub(" ", raw)
+    for app in sorted(_APP_NAMES, key=len, reverse=True):
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(app)}(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+        for match in pattern.finditer(masked):
+            if app in _PLAIN_APP_WORDS:
+                lead = re.search(r"([A-Za-z0-9]+)\s*$", masked[:match.start()])
+                if lead and lead.group(1).lower() not in _APP_NAME_LEAD:
+                    continue
+            return _app_label(app)
     return None
 
 
@@ -104,36 +145,51 @@ def goal_needs_browser(goal: str) -> bool:
     ))
 
 
+# The digit is one key, not the start of 12 and not "3 times".
+_DIGIT_CLICK = re.compile(
+    r"点击数字\s*([0-9])(?![0-9])"
+    r"|点\s*数字\s*([0-9])(?![0-9])"
+    r"|(?:点击|点|按)\s*([0-9])(?![0-9])"
+    r"|click\s+(?:the\s+)?(?:digit\s+|number\s+)?([0-9])(?![0-9])"
+    r"|press\s+(?:the\s+)?(?:digit\s+|number\s+)?([0-9])(?![0-9])",
+    re.IGNORECASE,
+)
+# Anything left after the one click is a second instruction.
+_EXTRA_DIGIT_GOAL = re.compile(
+    r"点击|输入|键入|滚动|打开|加号|减号|乘号|除号|等号|[点按]"
+    r"|\b(?:times|plus|minus|add|equals|type|click|press|tap|scroll|open|enter)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_single_digit_click_goal(goal: str) -> str | None:
-    """If goal asks to click exactly one digit 0-9, return that digit, else None."""
+    """Return the digit only when the whole goal is to click that one digit."""
     g = (goal or "").strip()
     if not g:
         return None
     found: list[str] = []
-    patterns = (
-        r"点击数字\s*([0-9])",
-        r"点(?:击)?\s*数字\s*([0-9])",
-        r"(?:点|按)\s*([0-9])(?:\s|$|，|,|。|然后|并|完成)",
-        r"click\s+(?:the\s+)?(?:digit\s+|number\s+)?([0-9])\b",
-        r"press\s+(?:the\s+)?(?:digit\s+|number\s+)?([0-9])\b",
-    )
-    for pat in patterns:
-        found.extend(re.findall(pat, g, flags=re.IGNORECASE))
-    # De-dupe preserving order.
+    spans: list[tuple[int, int]] = []
+    for match in _DIGIT_CLICK.finditer(g):
+        digit = next(group for group in match.groups() if group is not None)
+        found.append(digit)
+        spans.append(match.span())
     unique = list(dict.fromkeys(found))
     if len(unique) != 1:
         return None
-    # Reject multi-digit arithmetic goals ("1+2", "11") when extra digits appear.
-    other_digits = re.findall(r"[0-9]", g)
-    if len(other_digits) > 1 and not re.search(
-        r"(?:点击数字|数字|digit|number)\s*" + re.escape(unique[0]),
-        g,
+    # "12" and "点击 1 然后点击 2" are not a single key.
+    if re.findall(r"[0-9]+", g) != [unique[0]]:
+        return None
+    rest = g
+    for start, end in reversed(spans):
+        rest = rest[:start] + " " + rest[end:]
+    rest = re.sub(r"(?:然后|并|接着)?完成", " ", rest)
+    rest = re.sub(
+        r"\b(?:and\s+then|then|and)\s+(?:done|finish|complete|stop)\b",
+        " ",
+        rest,
         flags=re.IGNORECASE,
-    ):
-        # Goal text may include step numbers; only allow if the sole
-        # "click target" pattern matched once and other digits are not
-        # also click targets. Conservative: if >1 digit chars and more
-        # than one unique digit, refuse.
-        if len(set(other_digits)) > 1:
-            return None
+    )
+    rest = re.sub(r"\b(?:done|finish|complete)\b", " ", rest, flags=re.IGNORECASE)
+    if _EXTRA_DIGIT_GOAL.search(rest):
+        return None
     return unique[0]

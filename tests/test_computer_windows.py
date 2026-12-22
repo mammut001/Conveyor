@@ -940,5 +940,191 @@ class HostDesktopPollIntervalTest(unittest.TestCase):
             self.assertLessEqual(HttpComputerBackend(settings).poll_interval, 0.5)
 
 
+class SingleDigitGoalTest(unittest.TestCase):
+    def test_shortcut_clicks_one_digit_and_leaves_the_rest_to_the_planner(self) -> None:
+        from conveyor.desktop.desktop_computer_goals import extract_single_digit_click_goal
+        from conveyor.desktop.desktop_computer_shortcuts import maybe_simple_digit_action
+
+        obs = {
+            "pid": 1,
+            "window_id": 2,
+            "element_hints": [
+                {"element_index": 1, "label": "1"},
+                {"element_index": 5, "label": "5"},
+            ],
+        }
+        clicked = [{"action_type": "click", "result_ok": True, "clicked_label": "1"}]
+        for goal in (
+            "点击数字 12",
+            "点击 1 然后点击 2",
+            "点击数字 1，然后点击 2",
+            "点击 5 然后按加号",
+            "点击数字 5 然后按加号",
+            "click 5 then click plus",
+            "press 7 and then type hello in Notes",
+            "click 3 times on the OK button",
+        ):
+            with self.subTest(goal=goal):
+                self.assertIsNone(extract_single_digit_click_goal(goal))
+                self.assertIsNone(maybe_simple_digit_action(
+                    goal=goal, observation=obs, trajectory=clicked,
+                ))
+
+        pure = "在当前 Calculator 窗口里点击数字 1，然后完成"
+        self.assertEqual(extract_single_digit_click_goal(pure), "1")
+        self.assertEqual(
+            maybe_simple_digit_action(goal=pure, observation=obs, trajectory=clicked),
+            {"action": "done", "summary": "clicked digit 1"},
+        )
+
+
+class TargetAppMatchTest(unittest.TestCase):
+    def test_whole_app_names_do_not_open_mail_from_a_url(self) -> None:
+        from conveyor.desktop.desktop_computer_goals import infer_target_app
+
+        self.assertIsNone(infer_target_app("打开网页 gmail.com"))
+        self.assertIsNone(infer_target_app("打开网页 release notes"))
+        self.assertIsNone(infer_target_app("open website finder.com"))
+        self.assertIsNone(infer_target_app("musical"))
+        self.assertEqual(infer_target_app("打开Notes"), "Notes")
+        self.assertEqual(infer_target_app("open Notes"), "Notes")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            transport = LocalCuaTransport("cua-driver", settings=_settings(Path(tmp)))
+            calls: list[tuple[str, dict | None]] = []
+
+            def fake_call(name, args=None, timeout=None):
+                calls.append((name, args))
+                if name == "list_apps":
+                    return {"ok": True, "data": {"apps": [
+                        {"name": "Mail", "running": False, "launch_path": "/Applications/Mail.app"},
+                        {"name": "Notes", "running": True, "pid": 11},
+                    ]}}
+                if name == "launch_app":
+                    return {"ok": True, "data": {"pid": 7}}
+                if name == "bring_to_front":
+                    return {"ok": True, "data": {}}
+                return {"ok": False, "error": "unexpected_tool"}
+
+            transport._call_tool = fake_call  # type: ignore[method-assign]
+            action = {"action": "observe"}
+            target = infer_target_app("打开网页 gmail.com")
+            if target:
+                action["target_app"] = target
+            with patch("conveyor.desktop.desktop_cua.sys.platform", "darwin"):
+                if action.get("target_app"):
+                    transport._prepare_target_app(action)
+            self.assertEqual(calls, [])
+
+            named = {"action": "observe", "target_app": infer_target_app("打开Notes")}
+            with patch("conveyor.desktop.desktop_cua.sys.platform", "darwin"):
+                error = transport._prepare_target_app(named)
+            self.assertIsNone(error)
+            self.assertEqual(named.get("pid"), 11)
+            self.assertEqual([name for name, _args in calls], ["list_apps", "bring_to_front"])
+
+    def test_chrome_uses_the_one_app_whose_name_ends_with_that_word(self) -> None:
+        from conveyor.desktop.desktop_computer_goals import infer_target_app
+
+        goal = "用 Chrome 打开网页 conveyor.dev"
+        self.assertEqual(infer_target_app(goal), "Chrome")
+        with tempfile.TemporaryDirectory() as tmp:
+            transport = LocalCuaTransport("cua-driver", settings=_settings(Path(tmp)))
+            calls: list[str] = []
+
+            def bind(rows):
+                def fake_call(name, args=None, timeout=None):
+                    calls.append(name)
+                    if name == "list_apps":
+                        return {"ok": True, "data": {"apps": rows}}
+                    if name == "bring_to_front":
+                        self.assertEqual((args or {}).get("pid"), 42)
+                        return {"ok": True, "data": {}}
+                    if name == "launch_app":
+                        return {"ok": True, "data": {"pid": 99}}
+                    return {"ok": False, "error": "unexpected_tool"}
+                return fake_call
+
+            transport._call_tool = bind([
+                {"name": "Google Chrome", "running": True, "pid": 42},
+                {"name": "Notes", "running": True, "pid": 7},
+            ])  # type: ignore[method-assign]
+            action = {"action": "observe", "target_app": infer_target_app(goal)}
+            with patch("conveyor.desktop.desktop_cua.sys.platform", "darwin"):
+                error = transport._prepare_target_app(action)
+            self.assertIsNone(error)
+            self.assertEqual(action.get("pid"), 42)
+            self.assertEqual(calls, ["list_apps", "bring_to_front"])
+
+            calls.clear()
+            transport._call_tool = bind([
+                {"name": "Google Chrome", "running": True, "pid": 42},
+                {"name": "Beta Chrome", "running": True, "pid": 43},
+            ])  # type: ignore[method-assign]
+            ambiguous = {"action": "observe", "target_app": "Chrome"}
+            with patch("conveyor.desktop.desktop_cua.sys.platform", "darwin"):
+                error = transport._prepare_target_app(ambiguous)
+            self.assertEqual(error, "target_app_not_found")
+            self.assertNotIn("pid", ambiguous)
+            self.assertEqual(calls, ["list_apps"])
+
+
+class ScrollPromptSignTest(unittest.TestCase):
+    def test_scroll_example_says_down_for_the_direction_the_driver_uses(self) -> None:
+        import json
+        from types import SimpleNamespace
+
+        from conveyor.desktop.desktop_x11 import X11Desktop
+
+        def scroll_example(prompt: str) -> dict:
+            found = []
+            for line in prompt.splitlines():
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("action") == "scroll":
+                    found.append(obj)
+            self.assertEqual(len(found), 1)
+            return found[0]
+
+        fields = dict(goal="看看页面下方", observation={}, trajectory=[], steps_used=0, max_steps=4)
+        host = scroll_example(CodexPlanner(SimpleNamespace())._build_prompt(**fields))
+        own = scroll_example(
+            CodexPlanner(SimpleNamespace(), screen_coordinates=True)._build_prompt(**fields)
+        )
+        for example in (host, own):
+            self.assertIn("结果在下方", example["thought"])
+            self.assertIn("向下滚动", example["thought"])
+            self.assertNotIn("向上", example["thought"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = _settings(Path(tmp))
+            transport = LocalCuaTransport("cua-driver", settings=settings)
+            seen: dict = {}
+
+            def fake_call(name, args=None, timeout=None):
+                seen["name"] = name
+                seen["args"] = args
+                return {"ok": True, "data": {}}
+
+            transport._call_tool = fake_call  # type: ignore[method-assign]
+            transport._scroll(
+                {"action": "scroll", "pid": 1, "dx": host["dx"], "dy": host["dy"]},
+                "node",
+            )
+            self.assertEqual(seen["args"]["direction"], "down")
+
+            desktop = X11Desktop(settings, agent_id="agent", display=2)
+            pressed: list[tuple] = []
+            desktop._xdotool = lambda *args: pressed.append(args)  # type: ignore[method-assign]
+            desktop.scroll({"dx": own["dx"], "dy": own["dy"]})
+            # X11 button 5 is down; button 4 is up.
+            self.assertEqual(pressed[-1][-1], "5")
+
+
 if __name__ == "__main__":
     unittest.main()

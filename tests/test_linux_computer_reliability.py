@@ -1181,6 +1181,31 @@ class BrowserSubmissionTest(unittest.IsolatedAsyncioTestCase):
         form.note_success({"action": "type", "text": "https://example.org"}, frame)
         self.assertTrue(form.pending)
 
+    def test_form_is_a_whole_word_so_information_stays_an_address(self) -> None:
+        from conveyor.desktop.desktop_computer_loop import _BrowserSubmission
+
+        frame = {"active_app": "Firefox", "pid": 4, "window_id": 8}
+        goal = "open website https://a.com and find contact information"
+        gate = _BrowserSubmission(goal)
+        self.assertTrue(gate.url_entry)
+        gate.note_success({"action": "type", "text": "https://a.com"}, frame)
+        self.assertTrue(gate.pending)
+        for text in (
+            "open the platform at https://a.com",
+            "check performance at https://a.com",
+        ):
+            self.assertTrue(_BrowserSubmission(text).url_entry, text)
+        for text in (
+            "Fill the form at https://a.com",
+            "Fill forms at https://a.com",
+            "填写表单 https://a.com",
+            "在输入框填写 https://a.com",
+        ):
+            form = _BrowserSubmission(text)
+            self.assertFalse(form.url_entry, text)
+            form.note_success({"action": "type", "text": "https://a.com"}, frame)
+            self.assertFalse(form.pending, text)
+
 
 
 class LateNavigationTest(unittest.IsolatedAsyncioTestCase):

@@ -244,14 +244,26 @@ class LocalCuaTransport(CuaObserveMixin, CuaClickMixin, CuaTransport):
         apps = data.get("apps") if isinstance(data, dict) else None
         if not isinstance(apps, list):
             return "target_app_list_invalid"
-        matches = []
+        exact = []
+        suffix = []
         for app in apps:
             if not isinstance(app, dict):
                 continue
             name = str(app.get("name") or app.get("app_name") or "").strip()
-            if name.lower() == wanted:
-                matches.append(app)
-        if not matches:
+            lowered = name.lower()
+            if not lowered:
+                continue
+            if lowered == wanted:
+                exact.append(app)
+            elif lowered.endswith(" " + wanted):
+                # "Chrome" is the whole last word of "Google Chrome".
+                suffix.append(app)
+        if exact:
+            matches = exact
+        elif len(suffix) == 1:
+            matches = suffix
+        else:
+            # Several vendor-prefixed apps, or none: do not guess.
             return "target_app_not_found"
         app = next((item for item in matches if item.get("running")), matches[0])
         if not app.get("running") or not app.get("pid"):
