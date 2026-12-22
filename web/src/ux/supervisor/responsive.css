@@ -1,0 +1,109 @@
+/* ---- Responsive Layout (<= 1180px and <= 900px / Mobile) ---- */
+@media (max-width: 1180px) {
+  .sup-workbench-split {
+    grid-template-columns: minmax(0, 1fr) 330px;
+  }
+  .sup-roles-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .primary-interface .context-panel.shell-context-hidden:not(.drawer-open) {
+    display: none;
+  }
+
+  .primary-interface .stream-panel > .sup-workspace,
+  .primary-interface .work-page > .sup-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    position: relative;
+  }
+
+  .sup-repo-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1050;
+    width: min(86vw, 320px);
+    background: #fff;
+    box-shadow: 0 0 28px rgba(17, 24, 39, .2);
+    display: none;
+  }
+
+  .sup-repo-sidebar.is-drawer-open {
+    display: flex;
+  }
+
+  .sup-mobile-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1040;
+    background: rgba(17, 24, 39, .38);
+  }
+
+  .sup-workbench-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sup-chat-pane {
+    border-left: 0;
+  }
+
+  .sup-roles-grid,
+  .sup-model-overrides-grid,
+  .sup-deploy-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sup-topology-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sup-topology-connector {
+    display: none;
+  }
+
+  .sup-stage-stepper {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Four sub-tabs must wrap instead of pushing the page wide on phones. */
+  .sup-subnav {
+    flex-wrap: wrap;
+  }
+
+  .sup-goals-scroll {
+    padding: 12px 12px 24px;
+  }
+
+  /* Touch targets: every button in the 目标 tab stays at least 40px tall. */
+  .sup-goals-scroll .shell-button,
+  .sup-goals-scroll .sup-goal-link-button,
+  .sup-goals-scroll .sup-goal-segment-btn,
+  .sup-goals-scroll .sup-goal-preset-btn,
+  .sup-goals-scroll .sup-goal-history-row {
+    min-height: 40px;
+  }
+
+  .sup-goals-scroll .sup-goal-expand-button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 2px;
+  }
+
+  .sup-goal-rounds {
+    white-space: normal;
+  }
+
+  /* The collapsed 自动检查 bar keeps only its state word on phones. */
+  .sup-checks-summary-hint {
+    display: none;
+  }
+
+  .sup-checks-reason,
+  .sup-checks-unavailable {
+    margin-left: 24px;
+  }
+}

@@ -1,0 +1,196 @@
+/* ---- Roles Grid ---- */
+.sup-roles-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #f0f1f3;
+}
+
+.sup-roles-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sup-role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+
+.sup-role-card.is-unavailable {
+  border-color: #f3d0cc;
+  background: #fef3f2;
+}
+
+.sup-role-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.sup-role-title {
+  color: #344054;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* One plain line under each role name (N20: 分析 / 动手改 / 检查 explain themselves). */
+.sup-role-hint {
+  color: #646b78;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.sup-role-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sup-role-badge.is-ok {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.sup-role-badge.is-err {
+  background: #fef3f2;
+  color: #b42318;
+}
+
+/* 已就绪 badge with an inline 测试一下 link: keep them on one line. */
+.sup-role-badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sup-role-test-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #a94c34;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sup-role-test-link:hover {
+  color: #7a3a28;
+}
+
+.sup-role-test-link:disabled {
+  color: #9ca3af;
+  cursor: default;
+}
+
+/* Link-style action inside an error banner (e.g. 去执行者页面测试). */
+.sup-banner--error .sup-role-guidance-link {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #b42318;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sup-role-Static {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sup-role-Static strong {
+  font-size: 13px;
+  color: #1f2328;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-role-Static small {
+  font-size: 11px;
+  color: #646b78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sup-role-card select {
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 12px;
+}
+
+.sup-role-reason {
+  color: #b42318;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.sup-role-advanced {
+  border: 1px solid #eceef0;
+  border-radius: 8px;
+  background: #fafbfc;
+  padding: 6px 10px;
+}
+
+.sup-role-advanced > summary {
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sup-role-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.sup-quota-disclaimer {
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sup-model-overrides-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sup-dispatch-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.sup-dispatch-context-tag {
+  color: #646b78;
+  font-size: 12px;
+}
