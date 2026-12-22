@@ -571,3 +571,52 @@ test.describe('resume long-running jobs', () => {
         await expect(page.getByText('还在回复，好了会自动显示…')).toHaveCount(0)
     })
 })
+
+test('footnote in a long conversation does not create hidden overflow or move the composer', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 })
+  const sessionId = 'web:web-console:webchat-footnote'
+  const filler = '这是一段很长的回复内容，用来把对话撑出滚动条。'.repeat(8)
+  const messages = [
+    ...Array.from({ length: 12 }, (_, i) => [
+      { role: 'user', text: `第 ${i + 1} 轮问题：请概述一下最近的变更和风险点。`, origin_channel: 'web', created_at: iso(120 - i * 4) },
+      { role: 'assistant', text: filler, origin_channel: 'web', created_at: iso(119 - i * 4) },
+    ]).flat(),
+    { role: 'user', text: '给个出处', origin_channel: 'web', created_at: iso(2) },
+    { role: 'assistant', text: '结论在这里[^1]。\n\n[^1]: 出处说明。', origin_channel: 'web', created_at: iso(1) },
+  ]
+  await fixture(page, {
+    agentsOff: true,
+    history: route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      session_id: sessionId,
+      messages,
+    }) }),
+  })
+  await page.route('**/api/sessions', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ sessions: [{
+      id: sessionId,
+      channel: 'web',
+      title: '出处',
+      operator_id: 'web-console',
+      created_at: iso(120),
+      last_activity: iso(1),
+      message_count: messages.length,
+      job_count: 0,
+    }] }),
+  }))
+  await page.goto('/#chat')
+  await page.getByText('出处', { exact: true }).first().click()
+  const composerBox = page.locator('.chat-composer-box, .composer').first()
+  await expect(composerBox).toBeVisible()
+  await expect(page.locator('#footnote-label')).toBeAttached()
+  const ref = page.locator('a[data-footnote-ref], sup a').last()
+  const stream = page.locator('.chat-panel-container .event-stream')
+  expect(await stream.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0)
+  const column = page.locator('.stream-chat-column')
+  expect(await column.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0)
+  const composerTopBefore = await composerBox.evaluate(el => el.getBoundingClientRect().top)
+  await ref.click()
+  expect(await column.evaluate(el => el.scrollTop)).toBe(0)
+  expect(await composerBox.evaluate(el => el.getBoundingClientRect().top)).toBe(composerTopBefore)
+})

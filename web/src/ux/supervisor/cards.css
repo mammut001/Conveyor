@@ -85,12 +85,6 @@
   gap: 8px;
 }
 
-.sup-banner--readonly {
-  border: 1px solid #d0d5dd;
-  background: #fff;
-  color: #344054;
-}
-
 /* 只读工作目录（主分支 / 未托管目录）：一句话 + 一个主按钮 + 已有的工作目录。 */
 .sup-readonly-card {
   gap: 12px;
