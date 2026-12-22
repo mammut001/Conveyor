@@ -35,6 +35,7 @@ jobs:
       options: --init
       volumes:
         - /home/ci/.cache/conveyor-pip-py311:/pip-cache
+        - /home/ci/.cache/conveyor-venv-py311:/venv-cache
     # One unit-test pass plus smokes (~9 min); the all-flags pass is the backend-flags job.
     timeout-minutes: 25
     env:
@@ -55,11 +56,8 @@ jobs:
       - name: Create isolated test directories
         run: mkdir -p "$CODEX_WORKSPACE_ROOT" "$CODEX_TASK_ROOT" "$CODEX_MEMORY_ROOT"
 
-      - name: Create virtual environment
-        run: python -m venv .venv
-
-      - name: Install dependencies
-        run: .venv/bin/python -m pip install -r requirements.txt
+      - name: Set up virtual environment
+        run: bash scripts/ci_venv.sh
 
       - name: Set up Node.js for bundled Pi
         uses: actions/setup-node@v6
@@ -73,7 +71,7 @@ jobs:
         run: cd web && npm ci --no-audit --no-fund && npm run build
 
       - name: Compile Python
-        run: .venv/bin/python -m compileall -q .
+        run: .venv/bin/python -m compileall -q -x '(^|/)(\.venv|node_modules)/' .
 
       - name: Run unit tests
         run: .venv/bin/python scripts/run_unit_tests_parallel.py --workers 3
@@ -95,6 +93,7 @@ jobs:
       options: --init
       volumes:
         - /home/ci/.cache/conveyor-pip-py311:/pip-cache
+        - /home/ci/.cache/conveyor-venv-py311:/venv-cache
     # The all-flags unit-test pass runs in parallel with Backend (~8 min each).
     timeout-minutes: 25
     env:
@@ -115,11 +114,8 @@ jobs:
       - name: Create isolated test directories
         run: mkdir -p "$CODEX_WORKSPACE_ROOT" "$CODEX_TASK_ROOT" "$CODEX_MEMORY_ROOT"
 
-      - name: Create virtual environment
-        run: python -m venv .venv
-
-      - name: Install dependencies
-        run: .venv/bin/python -m pip install -r requirements.txt
+      - name: Set up virtual environment
+        run: bash scripts/ci_venv.sh
 
       - name: Set up Node.js for bundled Pi
         uses: actions/setup-node@v6
@@ -133,7 +129,7 @@ jobs:
         run: cd web && npm ci --no-audit --no-fund && npm run build
 
       - name: Compile Python
-        run: .venv/bin/python -m compileall -q .
+        run: .venv/bin/python -m compileall -q -x '(^|/)(\.venv|node_modules)/' .
 
       - name: Run unit tests with all CONVEYOR feature flags on
         # Only boolean feature switches: never set numeric limits, API keys,
