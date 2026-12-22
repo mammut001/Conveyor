@@ -174,6 +174,82 @@ def _make_msg(text: str = "test task"):
     )
 
 
+class _WaitLock:
+    """Counts threads inside the context, including one blocked on acquire."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._meta = threading.Lock()
+        self.inside = 0
+        self.second_inside = threading.Event()
+
+    def __enter__(self) -> "_WaitLock":
+        with self._meta:
+            self.inside += 1
+            if self.inside >= 2:
+                self.second_inside.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._lock.release()
+        finally:
+            with self._meta:
+                self.inside -= 1
+
+
+def _detection_row(auth: str = "ok") -> dict:
+    return {"installed": True, "version": "1", "path": "/bin/x", "auth": auth}
+
+
+def _overlapping_detect(force_second: bool) -> tuple[list[str], dict, dict]:
+    """Two detect_all_workers calls that overlap. The first holds the probe lock."""
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+    errors: list[str] = []
+    results: dict[str, dict] = {}
+    in_probe = threading.Event()
+    proxy = _WaitLock()
+    original_lock = workers._detection_lock
+    workers._detection_lock = proxy
+
+    def fake(worker_def: dict) -> dict:
+        in_probe.set()
+        if not proxy.second_inside.wait(2):
+            errors.append("second caller did not wait for the in-flight probe")
+        with calls_lock:
+            calls.append(worker_def["id"])
+        return _detection_row()
+
+    def run(slot: str, force: bool) -> None:
+        try:
+            results[slot] = workers.detect_all_workers(force=force)
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    first = threading.Thread(target=run, args=("first", False), daemon=True)
+    second = threading.Thread(target=run, args=("second", force_second), daemon=True)
+    try:
+        with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+            first.start()
+            if not in_probe.wait(2):
+                errors.append("first probe did not start")
+            second.start()
+            first.join(2)
+            second.join(2)
+            if first.is_alive() or second.is_alive():
+                errors.append("detect_all_workers did not finish")
+    finally:
+        proxy.second_inside.set()
+        first.join(2)
+        second.join(2)
+        workers._detection_lock = original_lock
+    if errors:
+        raise AssertionError("; ".join(errors))
+    return calls, results["first"], results["second"]
+
+
 class WorkerUnitTests(unittest.TestCase):
     def setUp(self) -> None:
         workers.clear_detection_cache()
@@ -399,6 +475,129 @@ class WorkerUnitTests(unittest.TestCase):
         # Force bypasses cache
         workers.detect_all_workers(force=True)
         self.assertGreater(mock_run.call_count, initial_calls)
+
+    def test_detect_all_workers_probes_in_parallel_and_keeps_catalog_order(self) -> None:
+        ids = [item["id"] for item in workers.CATALOG]
+        started = {wid: threading.Event() for wid in ids}
+        go = {wid: threading.Event() for wid in ids}
+        finished = {wid: threading.Event() for wid in ids}
+        errors: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            wid = worker_def["id"]
+            started[wid].set()
+            if not go[wid].wait(2):
+                errors.append(f"not released: {wid}")
+            finished[wid].set()
+            return {"installed": False, "version": None, "path": None, "auth": "unknown"}
+
+        def release() -> None:
+            # Finish last-to-first so completion order is not catalog order.
+            for wid in reversed(ids):
+                if not started[wid].wait(2):
+                    errors.append(f"did not start: {wid}")
+                    for event in go.values():
+                        event.set()
+                    return
+                go[wid].set()
+                if not finished[wid].wait(2):
+                    errors.append(f"did not finish: {wid}")
+                    for event in go.values():
+                        event.set()
+                    return
+
+        releaser = threading.Thread(target=release, daemon=True)
+        releaser.start()
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                result = workers.detect_all_workers()
+        finally:
+            for event in go.values():
+                event.set()
+            releaser.join(2)
+        self.assertFalse(releaser.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(list(result), ids)
+
+    def test_concurrent_callers_share_one_probe(self) -> None:
+        calls, first, second = _overlapping_detect(force_second=False)
+        ids = [item["id"] for item in workers.CATALOG]
+        self.assertEqual(len(calls), len(ids))
+        self.assertEqual(list(first), ids)
+        self.assertEqual(first, second)
+
+    def test_force_probes_again_after_waiting_for_the_lock(self) -> None:
+        calls, first, second = _overlapping_detect(force_second=True)
+        ids = [item["id"] for item in workers.CATALOG]
+        self.assertEqual(len(calls), 2 * len(ids))
+        self.assertEqual(list(first), ids)
+        self.assertEqual(list(second), ids)
+
+    def test_clear_during_probe_does_not_cache_needs_login(self) -> None:
+        ids = [item["id"] for item in workers.CATALOG]
+        entered = 0
+        entered_lock = threading.Lock()
+        all_in = threading.Event()
+        release = threading.Event()
+        errors: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                current = entered
+                if current == len(ids):
+                    all_in.set()
+            if current <= len(ids):
+                if not release.wait(2):
+                    errors.append("probe was not released")
+                auth = "needs_login"
+            else:
+                auth = "ok"
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": auth}
+
+        holder: dict = {}
+
+        def poll() -> None:
+            try:
+                holder["first"] = workers.detect_all_workers()
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        poller = threading.Thread(target=poll, daemon=True)
+        clearer: threading.Thread | None = None
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                poller.start()
+                self.assertTrue(all_in.wait(2), "probe did not start")
+                clear_done = threading.Event()
+
+                def do_clear() -> None:
+                    workers.clear_detection_cache()
+                    clear_done.set()
+
+                clearer = threading.Thread(target=do_clear, daemon=True)
+                clearer.start()
+                self.assertTrue(
+                    clear_done.wait(2),
+                    "clear_detection_cache blocked on the in-flight probe",
+                )
+                release.set()
+                poller.join(2)
+                self.assertFalse(poller.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(holder["first"][ids[0]]["auth"], "needs_login")
+                self.assertEqual(workers._detection_cache, {})
+                second = workers.detect_all_workers()
+                self.assertEqual([second[wid]["auth"] for wid in ids], ["ok"] * len(ids))
+                cached_calls = entered
+                self.assertEqual(workers.detect_all_workers(), second)
+                self.assertEqual(entered, cached_calls)
+        finally:
+            release.set()
+            poller.join(2)
+            if clearer is not None:
+                clearer.join(2)
 
     def test_real_agy_quota_message(self) -> None:
         # Captured from a real agy run that ran out of quota (2026-11-08).

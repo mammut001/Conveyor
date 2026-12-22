@@ -6,7 +6,9 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -57,21 +59,55 @@ SWITCH_REASONS = ("threshold", "quota_error", "unavailable")
 
 _detection_cache: dict[str, dict[str, Any]] = {}
 _detection_cached_at: float = 0.0
+# Bumped on clear so a probe that already started cannot store its result.
+_detection_generation: int = 0
+# Held for the whole probe so concurrent callers share one run.
+_detection_lock = threading.Lock()
+# Cache publish only. clear_detection_cache must not wait out the CLI probes.
+_detection_cache_lock = threading.Lock()
+
+
+def _fresh_detections(now: float) -> dict[str, dict[str, Any]] | None:
+    with _detection_cache_lock:
+        if _detection_cache and (now - _detection_cached_at < 60.0):
+            return _detection_cache
+    return None
 
 
 def detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
     global _detection_cache, _detection_cached_at
-    now = time.time()
-    if not force and _detection_cache and (now - _detection_cached_at < 60.0):
-        return _detection_cache
+    if not force:
+        cached = _fresh_detections(time.time())
+        if cached is not None:
+            return cached
 
-    results: dict[str, dict[str, Any]] = {}
-    for worker_def in CATALOG:
-        results[worker_def["id"]] = detect_worker(worker_def)
+    with _detection_lock:
+        now = time.time()
+        # Re-check after taking the lock. force=True probes again either way.
+        if not force:
+            cached = _fresh_detections(now)
+            if cached is not None:
+                return cached
+        with _detection_cache_lock:
+            generation = _detection_generation
 
-    _detection_cache = results
-    _detection_cached_at = now
-    return _detection_cache
+        catalog = list(CATALOG)
+        results: dict[str, dict[str, Any]] = {}
+        if catalog:
+            def _probe(worker_def: dict[str, Any]) -> dict[str, Any]:
+                # Module global, resolved when the worker runs, so patches apply.
+                return detect_worker(worker_def)
+
+            with ThreadPoolExecutor(max_workers=len(catalog)) as pool:
+                probed = list(pool.map(_probe, catalog))
+            for worker_def, result in zip(catalog, probed):
+                results[worker_def["id"]] = result
+
+        with _detection_cache_lock:
+            if generation == _detection_generation:
+                _detection_cache = results
+                _detection_cached_at = now
+        return results
 
 
 async def async_detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
@@ -79,9 +115,11 @@ async def async_detect_all_workers(force: bool = False) -> dict[str, dict[str, A
 
 
 def clear_detection_cache() -> None:
-    global _detection_cache, _detection_cached_at
-    _detection_cache = {}
-    _detection_cached_at = 0.0
+    global _detection_cache, _detection_cached_at, _detection_generation
+    with _detection_cache_lock:
+        _detection_cache = {}
+        _detection_cached_at = 0.0
+        _detection_generation += 1
 
 
 def mark_cooling(
