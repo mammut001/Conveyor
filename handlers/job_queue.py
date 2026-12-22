@@ -11,11 +11,14 @@ turn to create its worktree.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -43,6 +46,31 @@ def _worktree_dir_exists(path: Any) -> bool:
         return Path(str(path)).is_dir()
     except OSError:
         return False
+
+
+# Digests only: the raw prompt is never stored. Values are the redacted preview.
+_PREVIEW_CACHE: OrderedDict[bytes, str] = OrderedDict()
+_PREVIEW_CACHE_LOCK = threading.Lock()
+_PREVIEW_CACHE_MAX = 2048
+
+
+def _prompt_preview(prompt: Any) -> str:
+    """truncate(redact_text(prompt or ""), 500), memoized for str prompts."""
+    if not isinstance(prompt, str):
+        return truncate(redact_text(prompt or ""), 500)
+    key = hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).digest()
+    with _PREVIEW_CACHE_LOCK:
+        cached = _PREVIEW_CACHE.get(key)
+        if cached is not None:
+            _PREVIEW_CACHE.move_to_end(key)
+            return cached
+    preview = truncate(redact_text(prompt or ""), 500)
+    with _PREVIEW_CACHE_LOCK:
+        _PREVIEW_CACHE[key] = preview
+        _PREVIEW_CACHE.move_to_end(key)
+        while len(_PREVIEW_CACHE) > _PREVIEW_CACHE_MAX:
+            _PREVIEW_CACHE.popitem(last=False)
+    return preview
 
 
 def _process_identity(pid: int) -> str | None:
@@ -385,6 +413,10 @@ class JobQueue:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_queued_jobs_session_state "
                 "ON queued_jobs(session_id, state, created_at)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_queued_jobs_chat "
+                "ON queued_jobs(chat_id, channel, operator_id)"
             )
 
     def recover_and_load(self, *, mark_interrupted: bool = True) -> None:
@@ -896,24 +928,35 @@ class JobQueue:
             sql += " ORDER BY created_at DESC LIMIT ?"
             params.append(min(max(1, int(limit)), 500))
             rows = conn.execute(sql, params).fetchall()
-            result: list[dict[str, Any]] = []
-            for row in rows:
-                item = {key: row[key] for key in row.keys() if key != "prompt"}
-                try:
-                    metadata = json.loads(row["metadata_json"] or "{}")
-                except Exception:
-                    metadata = {}
-                item["metadata"] = metadata
-                item.pop("metadata_json", None)
-                item["refinement_intent"] = bool(item.get("refinement_intent"))
-                item["prompt_preview"] = truncate(redact_text(row["prompt"] or ""), 500)
-                result.append(item)
-            return result
+            return [self._job_view(row) for row in rows]
         finally:
             conn.close()
 
+    @staticmethod
+    def _job_view(row: sqlite3.Row) -> dict[str, Any]:
+        item = {key: row[key] for key in row.keys() if key != "prompt"}
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except Exception:
+            metadata = {}
+        item["metadata"] = metadata
+        item.pop("metadata_json", None)
+        item["refinement_intent"] = bool(item.get("refinement_intent"))
+        item["prompt_preview"] = _prompt_preview(row["prompt"])
+        return item
+
     def job_snapshot(self, job_id: str) -> dict[str, Any] | None:
-        return next((item for item in self.list_jobs(500) if item["id"] == job_id), None)
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                """SELECT * FROM queued_jobs WHERE id = ? AND id IN (
+                       SELECT id FROM queued_jobs ORDER BY created_at DESC LIMIT 500
+                   )""",
+                (job_id,),
+            ).fetchone()
+            return self._job_view(row) if row is not None else None
+        finally:
+            conn.close()
 
     async def clear(self) -> int:
         async with self._lock:
