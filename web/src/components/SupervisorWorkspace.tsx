@@ -1,46 +1,37 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChatPanel, type TaskSuggestion } from './ChatPanel'
+import { type TaskSuggestion } from './ChatPanel'
 import {
-  NARROW_DISCUSSION_HINT,
   RETRY_LOCKED_NOTE,
   RETRY_MISSING_NOTE,
   RETRY_READY_NOTE,
-  WIDE_DISCUSSION_HINT,
   applyTaskSuggestion,
-  handoffNotice,
   prepareRetryDraft,
 } from './taskDraftHandoff'
 import SupervisorChecks from './SupervisorChecks'
 import ProjectNotesCard from './ProjectNotes'
 import SupervisorGoals, { SupervisorGoalsProbe, type Goal } from './SupervisorGoals'
 import SupervisorMerge from './SupervisorMerge'
-import { SupervisorDiffView, useSupervisorDiff } from './SupervisorDiff'
-import { goalRoundTaskTitle } from '../taskText'
+import { useSupervisorDiff } from './SupervisorDiff'
 import { useMediaQuery } from '../ux/shellNav'
 import { readDispatchDraft, writeDispatchDraft } from './supDrafts'
 // Only the project page uses these styles: ship them with its lazy chunk.
 import '../ux/supervisor.css'
 
+import { ContextBar } from '../supervisor/ContextBar'
 import { SupervisorDeployView } from '../supervisor/DeployView'
+import { DiscussionPane } from '../supervisor/DiscussionPane'
+import { DispatchCard } from '../supervisor/DispatchCard'
 import {
-  MISSING_WORKTREE_NOTE,
   isMissingWorktree,
-  shortSha,
   worktreeBadgeInfo,
 } from '../supervisor/format'
-import {
-  ROLE_META,
-  supCoordinatorLabel,
-  supFriendlyTaskError,
-  supStageLabel,
-  supStateLabel,
-} from '../supervisor/labels'
+import { ROLE_META } from '../supervisor/labels'
 import { pickMostRecentContext } from '../supervisor/landing'
+import { ProjectIntro } from '../supervisor/ProjectIntro'
 import { SupervisorRepoSidebar } from '../supervisor/RepoSidebar'
-import { SupervisorRoleBar } from '../supervisor/RoleBar'
 import { SupervisorRunHistory } from '../supervisor/RunHistory'
+import { SelectedTaskCard } from '../supervisor/SelectedTaskCard'
 import {
-  PROJECT_INTRO_DISMISSED_KEY,
   computeFingerprint,
   generateRequestId,
   loadPendingDispatch,
@@ -48,15 +39,12 @@ import {
   saveContext,
   savePendingDispatch,
 } from '../supervisor/storage'
-import { SupervisorTaskExecutors, SupervisorTechnicalDetails } from '../supervisor/TaskDetails'
+import { SupervisorTechnicalDetails } from '../supervisor/TaskDetails'
 import {
   DIFF_VISIBLE_STATES,
   MERGE_DONE_STATES,
   WORKTREE_INFLIGHT_TASK_STATES,
   isTaskInWorktreeContext,
-  isTerminalTaskState,
-  taskNeedsValidationSetup,
-  taskResultNote,
   taskStateLocksWorktree,
 } from '../supervisor/taskState'
 import type {
@@ -99,13 +87,6 @@ export type {
   SupervisorNavigationRequest,
 } from '../supervisor/types'
 export type { NormalizedChangedFile } from '../supervisor/taskState'
-
-function focusAutoChecksCard(): void {
-  const el = document.getElementById('sup-auto-checks')
-  if (!(el instanceof HTMLDetailsElement)) return
-  el.open = true
-  el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-}
 
 export function SupervisorWorkspace({
   token,
@@ -210,17 +191,6 @@ export function SupervisorWorkspace({
   // 免得老板一落地正对着上面的派发表单。
   const taskCardRef = useRef<HTMLElement>(null)
   const pendingTaskScrollRef = useRef(false)
-
-  // N20: a one-paragraph intro at the top of 项目, only while there is no repository yet.
-  // Once the owner closes it (or a repository exists) it stays out of the way.
-  const [projectIntroDismissed, setProjectIntroDismissed] = useState(() => {
-    try { return localStorage.getItem(PROJECT_INTRO_DISMISSED_KEY) === 'true' } catch { return false }
-  })
-  const dismissProjectIntro = useCallback(() => {
-    setProjectIntroDismissed(true)
-    try { localStorage.setItem(PROJECT_INTRO_DISMISSED_KEY, 'true') } catch { /* storage unavailable */ }
-  }, [])
-  const projectIntroOpen = !initialLoading && !projectIntroDismissed && repositories.length === 0
 
   const selectedRepo = useMemo(
     () => repositories.find(r => r.id === selectedRepoId) || null,
@@ -891,28 +861,6 @@ export function SupervisorWorkspace({
   // 选中任务时才去读差异（懒加载），读完按任务 id 缓存。
   const changesReady = Boolean(selectedTask) && DIFF_VISIBLE_STATES.includes((selectedTask?.state || '').trim().toLowerCase())
   const taskDiff = useSupervisorDiff(apiCall, 'task', selectedTask?.id || '', changesReady)
-  const diffFileCount = taskDiff.status === 'ready'
-    ? (taskDiff.data.files?.length || 0) + (taskDiff.data.untracked?.length || 0)
-    : 0
-
-  // 任务卡片上那一行短总结：状态 + 修了几轮 + 验收 + 改了几个文件（原始摘要进「技术细节」）。
-  const taskSummary = useMemo(() => {
-    if (!selectedTask) return null
-    const acceptance = selectedTaskDetail?.acceptance
-    const verdict = acceptance?.passed === true
-      ? '验收通过'
-      : acceptance?.passed === false
-        ? '验收未通过'
-        : '验收未验证'
-    const parts = [supStateLabel(selectedTask.state)]
-    if (typeof selectedTask.repair_round === 'number') {
-      parts.push(selectedTask.repair_round > 0 ? `自动修了 ${selectedTask.repair_round} 轮` : '没有自动修复')
-    }
-    parts.push(verdict)
-    parts.push(diffFileCount > 0 ? `改了 ${diffFileCount} 个文件` : '没有改动文件')
-    const note = taskResultNote(selectedTaskDetail, selectedTask)
-    return { line: parts.join(' · '), note }
-  }, [diffFileCount, selectedTask, selectedTaskDetail])
 
   const handleSelectTask = useCallback(async (taskId: string) => {
     if (!contextKey || !selectedRepo || !selectedWorktree) return
@@ -1363,15 +1311,6 @@ export function SupervisorWorkspace({
     }, 50)
   }, [isLockedWorktree, selectedTask, updateCurrentDraft])
 
-  // 讨论 uses the coordinator chat model. The owner sees one plain Chinese line; the raw
-  // executor code and model id stay in the 技术详情 disclosure (QA N29).
-  const coordinatorPlain = useMemo(() => supCoordinatorLabel(capabilities?.coordinator?.executor), [capabilities?.coordinator])
-  const coordinatorTech = useMemo(() => {
-    const executor = capabilities?.coordinator?.executor || ''
-    const model = capabilities?.coordinator?.model || ''
-    return [executor, model].filter(Boolean).join(' · ') || coordinatorFallbackName || ''
-  }, [capabilities?.coordinator, coordinatorFallbackName])
-
   const activeWorktreeBadge = selectedWorktree ? worktreeBadgeInfo(selectedWorktree) : null
 
   return (
@@ -1436,126 +1375,23 @@ export function SupervisorWorkspace({
       )}
 
       <div className="sup-main-column">
-        {projectIntroOpen && (
-          <section className="sup-intro" role="region" aria-label="项目是做什么的">
-            <button type="button" className="sup-intro-close" aria-label="关闭说明" onClick={dismissProjectIntro}>×</button>
-            <p>
-              「项目」把你电脑上的 Git <strong>仓库</strong>（就是项目文件夹）登记进来，再为它建出一个或多个<strong>工作目录</strong>。
-              每个工作目录是项目的一份独立副本，改动不会碰到主分支，确认后再合并。
-            </p>
-            <p>
-              也可以只写一个名称，点「新建项目」。Conveyor 会在服务器托管的位置创建一个空的 Git 仓库，并准备一份可写的独立工作目录。不用填写服务器上的文件夹路径。
-            </p>
-            <p>
-              要真的动手改代码，还需要一个<strong>可用的执行者</strong>（已经装好并登录）。
-              {onOpenWorkers && <> <button type="button" className="sup-intro-link" onClick={onOpenWorkers}>去执行者页</button></>}
-            </p>
-          </section>
-        )}
-        <header className="sup-context-bar">
-          <div className="sup-context-title-group">
-            {narrowViewport && (
-              <button
-                type="button"
-                className="shell-header-button sup-mobile-repo-btn"
-                aria-label="选择仓库与工作目录"
-                onClick={() => setMobileRepoDrawerOpen(true)}
-              >
-                <span>仓库</span>
-              </button>
-            )}
-            <div className="sup-context-heading">
-              <h3>
-                {selectedRepo && selectedWorktree
-                  ? `${selectedRepo.name} / ${selectedWorktree.branch || 'detached'}`
-                  : selectedRepo
-                    ? selectedRepo.name
-                    : '请选择或注册 Git 仓库'}
-              </h3>
-              <div className="sup-context-sub">
-                {selectedWorktree && activeWorktreeBadge && (
-                  <span className={`sup-wt-badge sup-wt-badge--${activeWorktreeBadge.tone}`}>
-                    {activeWorktreeBadge.label}
-                  </span>
-                )}
-                {selectedWorktree?.head && <code>{shortSha(selectedWorktree.head)}</code>}
-                {(selectedRepo?.source_machine || capabilities?.source_machine) && (
-                  <span>主机：{selectedRepo?.source_machine || capabilities?.source_machine}</span>
-                )}
-              </div>
-              {isMissingWorktreeSelected && selectedWorktree && (
-                <div className="sup-context-missing" role="status">
-                  <span>
-                    {MISSING_WORKTREE_NOTE} <strong>{selectedWorktree.branch || 'detached'}</strong> 上
-                  </span>
-                  <button
-                    type="button"
-                    className="shell-button primary"
-                    disabled={restoreBusyWorktreeId === selectedWorktree.id}
-                    onClick={() => void handleRestoreWorktree(selectedWorktree.id)}
-                  >
-                    {restoreBusyWorktreeId === selectedWorktree.id ? '正在恢复…' : '恢复工作目录'}
-                  </button>
-                </div>
-              )}
-              {selectedRepo?.archived_at && (
-                <div className="sup-context-archived" role="status">
-                  <span>这个项目已归档，不在项目列表里。要继续使用，请先恢复。</span>
-                  <button
-                    type="button"
-                    className="shell-button primary"
-                    disabled={unarchiveBusyRepoId === selectedRepo.id}
-                    onClick={() => void handleUnarchiveRepo(selectedRepo.id)}
-                  >
-                    {unarchiveBusyRepoId === selectedRepo.id ? '正在恢复…' : '恢复项目'}
-                  </button>
-                  {unarchiveError && <div role="alert">{unarchiveError}</div>}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="sup-subnav" role="tablist" aria-label="项目视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'goals'}
-              className={`sup-subnav-tab ${subTab === 'goals' ? 'active' : ''}`}
-              onClick={() => handleSubTabChange('goals')}
-            >
-              目标
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'workspace'}
-              className={`sup-subnav-tab ${subTab === 'workspace' ? 'active' : ''}`}
-              onClick={() => handleSubTabChange('workspace')}
-            >
-              任务与结果
-            </button>
-            {narrowViewport && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'chat'}
-                className={`sup-subnav-tab ${subTab === 'chat' ? 'active' : ''}`}
-                onClick={() => handleSubTabChange('chat')}
-              >
-                讨论
-              </button>
-            )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'deploy'}
-              className={`sup-subnav-tab ${subTab === 'deploy' ? 'active' : ''}`}
-              onClick={() => handleSubTabChange('deploy')}
-            >
-              部署
-            </button>
-          </div>
-        </header>
+        <ProjectIntro eligible={!initialLoading && repositories.length === 0} onOpenWorkers={onOpenWorkers} />
+        <ContextBar
+          narrowViewport={narrowViewport}
+          setMobileRepoDrawerOpen={setMobileRepoDrawerOpen}
+          selectedRepo={selectedRepo}
+          selectedWorktree={selectedWorktree}
+          activeWorktreeBadge={activeWorktreeBadge}
+          capabilities={capabilities}
+          isMissingWorktreeSelected={isMissingWorktreeSelected}
+          restoreBusyWorktreeId={restoreBusyWorktreeId}
+          handleRestoreWorktree={handleRestoreWorktree}
+          unarchiveBusyRepoId={unarchiveBusyRepoId}
+          handleUnarchiveRepo={handleUnarchiveRepo}
+          unarchiveError={unarchiveError}
+          subTab={subTab}
+          handleSubTabChange={handleSubTabChange}
+        />
 
         {(capabilitiesError || reposError) && (
           <div className="sup-banner sup-banner--warning" role="status">
@@ -1666,249 +1502,45 @@ export function SupervisorWorkspace({
                   onRestore={(worktreeId) => void handleRestoreWorktree(worktreeId)}
                 />
               ) : (
-                <section className="sup-card sup-dispatch-card" aria-label="任务目标与派发">
-                  <div className="sup-card-head">
-                    <h4>当前任务目标</h4>
-                    <span className="sup-card-hint">普通对话不会自动派发，确认目标后点击「开始执行」</span>
-                  </div>
-
-                  {currentDraft.fromSuggestion && (
-                    <div className="sup-suggestion-notice" role="status">
-                      {handoffNotice(currentDraft.handoffMode, narrowViewport)}
-                    </div>
-                  )}
-
-                  {/* N25: while a draft exists the owner can see it is kept on this device. */}
-                  {(currentDraft.goal.trim() || currentDraft.acceptanceCriteria.trim()) && (
-                    <p className="sup-draft-hint" role="status">草稿已自动保存，刷新页面也不会丢；点「开始执行」后清除。</p>
-                  )}
-
-                  <form className="composer sup-goal-composer" onSubmit={e => void handleCreateAndDispatch(e)}>
-                    <label htmlFor="sup-goal-textarea" className="sr-only">任务目标</label>
-                    <textarea
-                      id="sup-goal-textarea"
-                      ref={goalInputRef}
-                      aria-label="任务目标"
-                      placeholder="输入要在这个工作目录完成的目标（例如：为项目页补充仓库搜索与错误提示）…"
-                      rows={3}
-                      value={currentDraft.goal}
-                      disabled={dispatchBusy}
-                      onChange={e => updateCurrentDraft({ goal: e.target.value })}
-                    />
-
-                    <div className="sup-criteria-row">
-                      <label htmlFor="sup-criteria-input">验收标准（可选）</label>
-                      <input
-                        id="sup-criteria-input"
-                        aria-label="验收标准"
-                        type="text"
-                        placeholder="例如：测试通过，不改后端接口"
-                        value={currentDraft.acceptanceCriteria}
-                        disabled={dispatchBusy}
-                        onChange={e => updateCurrentDraft({ acceptanceCriteria: e.target.value })}
-                      />
-                    </div>
-
-                    <SupervisorRoleBar
-                      capabilities={capabilities}
-                      effectiveRoles={effectiveRoles}
-                      onChangeRole={handleRoleChange}
-                      onOpenWorkers={onOpenWorkers}
-                      disabled={dispatchBusy}
-                      apiCall={apiCall}
-                      workersData={workersData}
-                    />
-
-                    {unavailableRoleReasons.length > 0 && (
-                      <div className="sup-banner sup-banner--error" role="alert">
-                        <strong>角色执行器不可用</strong>
-                        <span>{unavailableRoleReasons.join('；')}</span>
-                      </div>
-                    )}
-
-                    {dispatchError && (
-                      <div className="sup-banner sup-banner--error" role="alert">
-                        <strong>派发未完成</strong>
-                        <span>{dispatchError}</span>
-                        {dispatchErrorCode === 'executor_check_failed' && onOpenWorkers && (
-                          <button type="button" className="sup-role-guidance-link" onClick={onOpenWorkers}>
-                            去执行者页面测试
-                          </button>
-                        )}
-                        {currentPending && (
-                          <small>已保留请求标识（{currentPending.taskId ? `任务 ${currentPending.taskId}` : `请求 ${currentPending.requestId.slice(0, 8)}`}），重试不会重复创建任务。</small>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="sup-dispatch-footer">
-                      <span className="sup-dispatch-context-tag">
-                        在这里改：<code>{selectedRepo.name}</code> / <code>{selectedWorktree.branch}</code>
-                      </span>
-                      <button
-                        type="submit"
-                        className="send-button primary"
-                        disabled={
-                          !currentDraft.goal.trim()
-                          || dispatchBusy
-                          || isLockedWorktree
-                          || unavailableRoleReasons.length > 0
-                        }
-                      >
-                        {dispatchBusy
-                          ? '正在派发…'
-                          : currentPending
-                            ? '重试派发'
-                            : '开始执行'}
-                      </button>
-                    </div>
-                  </form>
-                </section>
+                <DispatchCard
+                  currentDraft={currentDraft}
+                  narrowViewport={narrowViewport}
+                  handleCreateAndDispatch={handleCreateAndDispatch}
+                  goalInputRef={goalInputRef}
+                  dispatchBusy={dispatchBusy}
+                  updateCurrentDraft={updateCurrentDraft}
+                  capabilities={capabilities}
+                  effectiveRoles={effectiveRoles}
+                  handleRoleChange={handleRoleChange}
+                  onOpenWorkers={onOpenWorkers}
+                  apiCall={apiCall}
+                  workersData={workersData}
+                  unavailableRoleReasons={unavailableRoleReasons}
+                  dispatchError={dispatchError}
+                  dispatchErrorCode={dispatchErrorCode}
+                  currentPending={currentPending}
+                  selectedRepo={selectedRepo}
+                  selectedWorktree={selectedWorktree}
+                  isLockedWorktree={isLockedWorktree}
+                />
               )}
 
               {selectedTask && (
-                <section ref={taskCardRef} className="sup-card sup-active-task-card" aria-label="当前任务进度与结果">
-                  <div className="sup-active-task-header">
-                    <div className="sup-active-task-title">
-                      <span className={`status-badge ${selectedTask.state}`}>
-                        <i />
-                        {supStateLabel(selectedTask.state)}
-                      </span>
-                      <h4>{goalRoundTaskTitle(selectedTask.goal) || selectedTask.goal}</h4>
-                    </div>
-                    {!isTerminalTaskState(selectedTask.state) && (
-                      <button
-                        type="button"
-                        className="shell-button shell-button--danger"
-                        disabled={cancelBusyTaskId === selectedTask.id}
-                        onClick={() => void handleCancelTask(selectedTask)}
-                      >
-                        {cancelBusyTaskId === selectedTask.id ? '正在请求取消…' : '取消任务'}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="sup-task-progress-strip">
-                    <div className="sup-progress-pill">
-                      <span>当前阶段</span>
-                      <strong>{supStageLabel(selectedTask.stage, selectedTask.state)}</strong>
-                    </div>
-                    {typeof selectedTask.repair_round === 'number' && typeof selectedTask.max_repair_rounds === 'number' && selectedTask.max_repair_rounds > 0 && (
-                      <div className="sup-progress-pill">
-                        <span>自动修复轮次</span>
-                        <strong>{selectedTask.repair_round} / {selectedTask.max_repair_rounds}</strong>
-                      </div>
-                    )}
-                    <div className="sup-progress-pill">
-                      <span>任务编号</span>
-                      <code>{selectedTask.id}</code>
-                    </div>
-                  </div>
-
-                  <SupervisorTaskExecutors
-                    executions={selectedTaskDetail?.executions || []}
-                    roles={selectedTaskDetail?.metadata?.roles ?? selectedTask.metadata?.roles}
-                  />
-
-                  {taskNeedsValidationSetup(selectedTask, selectedTaskDetail) && (
-                    <div className="sup-banner sup-banner--warning" role="status">
-                      <div className="sup-banner-text">
-                        <strong>代码已改完，还缺自动验收</strong>
-                        <span>
-                          先展开「自动检查」勾选并保存，再点「继续跑验收」重新派发这一轮（同一任务，不会新建）。
-                        </span>
-                      </div>
-                      <div className="sup-banner-actions">
-                        <button type="button" className="shell-button" onClick={focusAutoChecksCard}>
-                          去配置自动检查
-                        </button>
-                        <button
-                          type="button"
-                          className="shell-button primary"
-                          disabled={dispatchBusy || unavailableRoleReasons.length > 0}
-                          onClick={() => void handleContinueWaitingTask()}
-                        >
-                          {dispatchBusy ? '正在派发…' : '继续跑验收'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedTask.error && (
-                    selectedTask.state === 'cancelled' ? (
-                      <div className="sup-banner sup-banner--info" role="status">
-                        <span>这一轮被停止了，已经做好的改动保留在工作目录里。</span>
-                        <details className="sup-task-raw-error">
-                          <summary>技术详情</summary>
-                          <pre>{selectedTask.error}</pre>
-                        </details>
-                      </div>
-                    ) : (
-                      <div className="sup-banner sup-banner--error" role="alert">
-                        <strong>受阻原因</strong>
-                        <span>{supFriendlyTaskError(selectedTask.error)}</span>
-                        <details className="sup-task-raw-error">
-                          <summary>技术详情</summary>
-                          <pre>{selectedTask.error}</pre>
-                        </details>
-                      </div>
-                    )
-                  )}
-
-                  {(selectedTask.state === 'failed' || selectedTask.state === 'error') && (
-                    <div className="sup-retry-prep">
-                      <button
-                        type="button"
-                        className="shell-button"
-                        disabled={isLockedWorktree}
-                        onClick={handleRetryPreparation}
-                      >
-                        重新准备
-                      </button>
-                      <p className="sup-draft-hint" role="status">
-                        {isLockedWorktree ? RETRY_LOCKED_NOTE : (retryPrepNote || '用原来的目标和验收标准重新填入草稿，不会自动开始执行。')}
-                      </p>
-                    </div>
-                  )}
-
-                  {changesReady && taskSummary && (
-                    <div className="sup-task-summary">
-                      <h5>这一轮的结果</h5>
-                      <p>{taskSummary.line}</p>
-                      {taskSummary.note && <p className="sup-task-summary-note">{taskSummary.note}</p>}
-                    </div>
-                  )}
-
-                  {selectedTaskDetail?.acceptance && (
-                    <div className="sup-acceptance-box">
-                      <h5>
-                        验收结果：
-                        <strong>
-                          {selectedTaskDetail.acceptance.passed === true
-                            ? '已通过'
-                            : selectedTaskDetail.acceptance.passed === false
-                              ? '未通过'
-                              : supStateLabel(selectedTaskDetail.acceptance.status)}
-                        </strong>
-                      </h5>
-                      {selectedTaskDetail.acceptance.summary && <p>{selectedTaskDetail.acceptance.summary}</p>}
-                    </div>
-                  )}
-
-                  {changesReady && (
-                    <section className="sup-task-changes" aria-label="改动">
-                      <div className="sup-card-head">
-                        <h4>改动</h4>
-                        <span className="sup-card-hint">改了哪些文件、每一行变成了什么</span>
-                      </div>
-                      <SupervisorDiffView diffState={taskDiff} />
-                    </section>
-                  )}
-
-                  <p className="sup-separation-note">
-                    状态边界：任务完成 ≠ PR 已合并 ≠ 已部署上线。需要部署时请切换至「部署」标签页操作。
-                  </p>
-                </section>
+                <SelectedTaskCard
+                  taskCardRef={taskCardRef}
+                  selectedTask={selectedTask}
+                  selectedTaskDetail={selectedTaskDetail}
+                  cancelBusyTaskId={cancelBusyTaskId}
+                  handleCancelTask={handleCancelTask}
+                  dispatchBusy={dispatchBusy}
+                  unavailableRoleReasons={unavailableRoleReasons}
+                  handleContinueWaitingTask={handleContinueWaitingTask}
+                  isLockedWorktree={isLockedWorktree}
+                  handleRetryPreparation={handleRetryPreparation}
+                  retryPrepNote={retryPrepNote}
+                  changesReady={changesReady}
+                  taskDiff={taskDiff}
+                />
               )}
 
               {mergeAvailable && selectedWorktree && (
@@ -1938,50 +1570,18 @@ export function SupervisorWorkspace({
               <SupervisorTechnicalDetails task={selectedTask} taskDetail={selectedTaskDetail} />
             </div>
 
-            <div
-              className="sup-chat-pane"
-              style={narrowViewport && subTab !== 'chat' ? { display: 'none' } : undefined}
-              aria-label="讨论"
-            >
-              <div className="sup-chat-pane-header">
-                <div>
-                  <strong>讨论</strong>
-                  <small>用来聊方案的模型：{coordinatorPlain}</small>
-                  {coordinatorTech && (
-                    <details className="sup-chat-tech">
-                      <summary>技术详情</summary>
-                      <span>{coordinatorTech}</span>
-                    </details>
-                  )}
-                </div>
-                <span className="sup-chat-pane-badge">讨论不自动执行</span>
-              </div>
-
-              {selectedWorktree.chat_session_id ? (
-                <div className="sup-chat-pane-body">
-                  <ChatPanel
-                    key={selectedWorktree.chat_session_id}
-                    token={token}
-                    active={active && (!narrowViewport || subTab === 'chat')}
-                    agentSessionId={selectedWorktree.chat_session_id}
-                    onPrepareTask={handlePrepareTask}
-                    onMakeGoal={handleMakeGoal}
-                    makeGoalDisabledReason={hasActiveGoalInWorktree ? '这个工作目录已经有进行中的目标' : ''}
-                    discussionOnly
-                    discussionHandoffHint={narrowViewport ? NARROW_DISCUSSION_HINT : WIDE_DISCUSSION_HINT}
-                  />
-                </div>
-              ) : (
-                <div className="sup-chat-unbound" role="status">
-                  <strong>当前工作目录尚未绑定对话会话</strong>
-                  <p>
-                    {narrowViewport
-                      ? '后端还没有为这个工作目录分配对话会话。为避免伪造虚构会话，此处不显示模拟聊天；你仍可在「任务与结果」填写「当前任务目标」并点击「开始执行」。'
-                      : '后端还没有为这个工作目录分配对话会话。为避免伪造虚构会话，此处不显示模拟聊天；你仍可在左侧直接填写「当前任务目标」并点击「开始执行」。'}
-                  </p>
-                </div>
-              )}
-            </div>
+            <DiscussionPane
+              narrowViewport={narrowViewport}
+              subTab={subTab}
+              capabilities={capabilities}
+              coordinatorFallbackName={coordinatorFallbackName}
+              selectedWorktree={selectedWorktree}
+              token={token}
+              active={active}
+              handlePrepareTask={handlePrepareTask}
+              handleMakeGoal={handleMakeGoal}
+              hasActiveGoalInWorktree={hasActiveGoalInWorktree}
+            />
           </div>
         )}
       </div>
