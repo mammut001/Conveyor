@@ -1,6 +1,7 @@
 """Diagnose, restart, audit, deploy and host tool handlers."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 from conveyor.core.redaction import truncate
@@ -45,10 +46,10 @@ async def _audit_tools(msg, port, _runner, settings, arg):
     await port.reply(msg, truncate("\n".join(lines)))
 
 
-async def _deploy_status(msg, port, _runner, settings, _arg):
+def _deploy_status_report(settings) -> str:
     """Show last deploy status from .deploy-status.json + live service info."""
-    import subprocess
     import shutil
+    import subprocess
     from pathlib import Path
 
     status_file = Path(".deploy-status.json")
@@ -120,11 +121,17 @@ async def _deploy_status(msg, port, _runner, settings, _arg):
     else:
         lines.append("systemctl 不可用，服务状态未知")
 
-    await port.reply(msg, "\n".join(lines))
+    return "\n".join(lines)
 
 
-async def _deploy_verify(msg, port, _runner, settings, _arg):
-    """P5.2 deployment-readiness check for desktop screenshot observe."""
+async def _deploy_status(msg, port, _runner, settings, _arg):
+    # git and systemctl are synchronous. Run the report off the loop.
+    text = await asyncio.to_thread(_deploy_status_report, settings)
+    await port.reply(msg, text)
+
+
+def _deploy_verify_report(settings) -> list[str]:
+    """P5.2 deployment-readiness lines before the async status tail."""
     import subprocess
     from conveyor.desktop.desktop_screenshot import (
         helper_configuration_error,
@@ -132,7 +139,6 @@ async def _deploy_verify(msg, port, _runner, settings, _arg):
         resolve_helper_path,
         resolve_screenshot_dir,
     )
-    from handlers.tools.executors import exec_desktop_screenshot_status
     from nodes.registry import list_nodes
     from nodes.types import NodeStatus, NodeType
 
@@ -204,7 +210,14 @@ async def _deploy_verify(msg, port, _runner, settings, _arg):
         "",
         "── Screenshot / observe status detail ──",
     ])
+    return lines
 
+
+async def _deploy_verify(msg, port, _runner, settings, _arg):
+    """P5.2 deployment-readiness check for desktop screenshot observe."""
+    from handlers.tools.executors import exec_desktop_screenshot_status
+
+    lines = await asyncio.to_thread(_deploy_verify_report, settings)
     status_text = await exec_desktop_screenshot_status(settings, "")
     lines.append(status_text)
     await port.reply(msg, truncate("\n".join(lines), 3500))

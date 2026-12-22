@@ -1,6 +1,7 @@
 """Diagnostics, audits and health report handlers."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 from conveyor.core.redaction import truncate
@@ -35,7 +36,7 @@ async def _maintain(msg, port, _runner, settings, arg):
     await port.reply(msg, outcome.summary)
 
 
-async def _doctor(msg, port, _runner, settings, _arg):
+def _doctor_report(settings) -> str:
     results = [
         check_systemd_active("conveyor-telegram-bot"),
         check_workspace(settings),
@@ -44,14 +45,21 @@ async def _doctor(msg, port, _runner, settings, _arg):
     ]
     results.extend(check_runtime_dirs(settings))
     results.extend(check_latest_job(settings))
-    lines = [r.line() for r in results]
-    await port.reply(msg, "\n".join(lines))
+    return "\n".join(r.line() for r in results)
+
+
+async def _doctor(msg, port, _runner, settings, _arg):
+    # Shells out to systemctl and walks runtime dirs. Keep the loop free.
+    text = await asyncio.to_thread(_doctor_report, settings)
+    await port.reply(msg, text)
 
 
 async def _diag(msg, port, _runner, _settings, arg):
     since = _join_arg(arg) or "1 hour ago"
     try:
-        text = diagnostics_report(".env", "conveyor-telegram-bot", since, metrics_limit=20)
+        text = await asyncio.to_thread(
+            diagnostics_report, ".env", "conveyor-telegram-bot", since, metrics_limit=20,
+        )
     except Exception as exc:
         await port.reply(msg, f"diag 没跑成：{truncate(str(exc), 1200)}")
         return
@@ -61,7 +69,9 @@ async def _diag(msg, port, _runner, _settings, arg):
 async def _security(msg, port, _runner, _settings, arg):
     since = _join_arg(arg) or "1 hour ago"
     try:
-        results = run_security_audit(".env", "conveyor-telegram-bot", since)
+        results = await asyncio.to_thread(
+            run_security_audit, ".env", "conveyor-telegram-bot", since,
+        )
     except Exception as exc:
         await port.reply(msg, f"security 没跑成：{truncate(str(exc), 1200)}")
         return
@@ -70,13 +80,13 @@ async def _security(msg, port, _runner, _settings, arg):
 
 async def _ratelimit(msg, port, _runner, _settings, arg):
     limit = _int_arg(arg, default=5, lo=1, hi=20)
-    await port.reply(msg, rate_limit_report(".env", limit))
+    await port.reply(msg, await asyncio.to_thread(rate_limit_report, ".env", limit))
 
 
 async def _audit(msg, port, _runner, _settings, arg):
     stale = _int_arg(arg, default=90, lo=1, hi=24 * 60)
     try:
-        results = run_job_audit(".env", stale)
+        results = await asyncio.to_thread(run_job_audit, ".env", stale)
     except Exception as exc:
         await port.reply(msg, f"audit 没跑成：{truncate(str(exc), 1200)}")
         return
@@ -86,7 +96,7 @@ async def _audit(msg, port, _runner, _settings, arg):
 async def _log(msg, port, _runner, _settings, arg):
     selector = _join_arg(arg) or "latest"
     try:
-        text = summarize_log(".env", selector, limit=12)
+        text = await asyncio.to_thread(summarize_log, ".env", selector, limit=12)
     except Exception as exc:
         await port.reply(msg, f"log 没读成：{truncate(str(exc), 1200)}")
         return
@@ -96,7 +106,7 @@ async def _log(msg, port, _runner, _settings, arg):
 async def _meta(msg, port, _runner, _settings, arg):
     selector = _join_arg(arg) or "latest"
     try:
-        text = metadata_report(".env", selector)
+        text = await asyncio.to_thread(metadata_report, ".env", selector)
     except Exception as exc:
         await port.reply(msg, f"meta 没读成：{truncate(str(exc), 1200)}")
         return
@@ -105,7 +115,7 @@ async def _meta(msg, port, _runner, _settings, arg):
 
 async def _metrics(msg, port, _runner, _settings, arg):
     limit = _int_arg(arg, default=20, lo=1, hi=100)
-    await port.reply(msg, metrics_report(".env", limit))
+    await port.reply(msg, await asyncio.to_thread(metrics_report, ".env", limit))
 
 
 def _health_summary(snapshot: dict) -> str:
@@ -162,7 +172,8 @@ async def _health(msg, port, _runner, _settings, arg):
     compact_json = "json" in raw
     full = "full" in raw
     try:
-        snapshot = health_snapshot(
+        snapshot = await asyncio.to_thread(
+            health_snapshot,
             ".env",
             "conveyor-telegram-bot",
             "1 hour ago",
