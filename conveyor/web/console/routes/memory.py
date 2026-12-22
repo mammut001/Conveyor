@@ -19,10 +19,7 @@ def notes_route(handler: Any, method: str, parts: list[str], query: dict[str, li
     if parts[:3] != ["api", "memory", "notes"] or len(parts) > 4:
         return False
     from conveyor.agents import agent_memory
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not agent_memory.enabled(settings):
         handler._json(HTTPStatus.CONFLICT, {"error": agent_memory.MESSAGES["disabled"],
                                          "code": "agent_notes_disabled"})
@@ -61,10 +58,7 @@ def notes_route(handler: Any, method: str, parts: list[str], query: dict[str, li
 
 
 def _get_sessions_search(handler: Any, query: dict[str, list[str]]) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     raw_q = (query.get("q") or [""])[0].strip()
     if not raw_q:
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "请输入搜索关键词（1 到 200 个字）。"})

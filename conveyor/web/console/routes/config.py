@@ -13,10 +13,7 @@ def _get_provider(handler: Any) -> None:
 
 
 def _get_intent_decider(handler: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     from conveyor.agents.intent_decider import get_intent_decider_config
     handler._json(HTTPStatus.OK, get_intent_decider_config(settings))
 
@@ -79,10 +76,7 @@ def _post_provider_activate(handler: Any, body: Any) -> None:
 
 
 def _post_intent_decider(handler: Any, body: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     from conveyor.agents.intent_decider import save_intent_decider_config
     try:
         result = save_intent_decider_config(settings, body if isinstance(body, dict) else {})
@@ -93,10 +87,7 @@ def _post_intent_decider(handler: Any, body: Any) -> None:
 
 
 def _post_intent_decider_test(handler: Any, body: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     from conveyor.agents.intent_decider import test_intent_decider
     status, payload = test_intent_decider(settings, body if isinstance(body, dict) else None)
     handler._json(status, payload)

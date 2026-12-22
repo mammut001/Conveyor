@@ -9,7 +9,6 @@ import time
 from http import HTTPStatus
 from typing import Any
 
-from conveyor.core.config import load_runtime_settings
 from conveyor.web.console.http_base import MAX_BODY_BYTES
 
 logger = logging.getLogger("conveyor.web")
@@ -24,9 +23,7 @@ def receive(handler: Any, hook_id: str) -> None:
     raw_event = handler.headers.get("X-GitHub-Event") or handler.headers.get("X-Conveyor-Event") or "webhook"
     event_type = re.sub(r"[^A-Za-z0-9_.-]", "", str(raw_event))[:64] or "webhook"
 
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
 
     from conveyor.automation import routines
 

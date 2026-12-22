@@ -195,10 +195,7 @@ def _post_login_cancel(handler: Any, settings: Any, workers: Any, parts: list[st
 def handle_get(handler: Any, parts: list[str]) -> bool:
     if parts[:2] != ["api", "workers"]:
         return False
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "workers_enabled", False):
         handler._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         return True
@@ -242,10 +239,7 @@ def handle_get(handler: Any, parts: list[str]) -> bool:
 def handle_post(handler: Any, parts: list[str], body: Any) -> bool:
     if parts[:2] != ["api", "workers"]:
         return False
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "workers_enabled", False):
         handler._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         return True

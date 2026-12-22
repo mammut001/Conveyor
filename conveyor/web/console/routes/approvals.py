@@ -10,10 +10,7 @@ def _get_approvals(handler: Any) -> None:
 
 
 def _get_approval_inbox(handler: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "approval_inbox_enabled", False):
         handler._feature_off("approval_inbox_disabled")
         return
@@ -45,10 +42,7 @@ def _post_approval_decide(handler: Any, parts: list[str], body: Any) -> None:
         if pending.channel != "web":
             handler._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
-        settings = getattr(handler.server.control, "settings", None)
-        if settings is None:
-            from conveyor.core.config import load_runtime_settings
-            settings = load_runtime_settings()
+        settings = handler._runtime_settings()
         if is_approve:
             from conveyor.browser.browser_g3_kill import refusal
             reason = refusal(settings, pending.tool_name)
@@ -216,10 +210,7 @@ def _decide_inbox_job(handler: Any, approval_id: str, is_approve: bool, body: An
 def _post_inbox_decide(handler: Any, parts: list[str], body: Any) -> None:
     approval_id = parts[2]
     is_approve = (parts[3] == "approve")
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "approval_inbox_enabled", False):
         handler._feature_off("approval_inbox_disabled")
         return

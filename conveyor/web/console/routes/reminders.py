@@ -7,10 +7,7 @@ from typing import Any
 
 
 def _get_reminders(handler: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     owner_id = getattr(settings, "telegram_allowed_user_id", None)
     if not owner_id:
         handler._json(HTTPStatus.OK, {"reminders": []})
@@ -33,10 +30,7 @@ def _get_reminders(handler: Any) -> None:
 
 
 def _post_create(handler: Any, body: dict[str, Any]) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     owner_id = getattr(settings, "telegram_allowed_user_id", None)
     if not owner_id:
         handler._json(HTTPStatus.CONFLICT, {"error": "还没有配置 Telegram 用户 ID，暂时无法添加提醒"})
@@ -99,10 +93,7 @@ def _post_cancel(handler: Any, parts: list[str]) -> None:
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid reminder id"})
         return
     reminder_id = int(reminder_id_str)
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     owner_id = getattr(settings, "telegram_allowed_user_id", None)
     if not owner_id:
         handler._json(HTTPStatus.NOT_FOUND, {"error": "reminder not found"})
