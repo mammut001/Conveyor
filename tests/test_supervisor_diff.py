@@ -30,6 +30,7 @@ from conveyor.agents import goal_notify
 from conveyor.agents import supervisor_diff as diff_mod
 from conveyor.agents import supervisor_goals as goals
 from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.diff import exec_risk
 from conveyor.core.config import Settings
 
 _ENV_KEYS_TO_CLEAR = (
@@ -584,7 +585,7 @@ class RepoExecRiskTests(_DiffFixture):
             seen.append(list(args))
             return real_git(settings, worktree, args, **kwargs)
 
-        with patch.object(diff_mod, "_git", _recording_git):
+        with patch.object(diff_mod, "_git", _recording_git), patch.object(exec_risk, "_git", _recording_git):
             with self.assertRaises(svc.SupervisorServiceError):
                 svc.get_task_diff(self.settings, task_id)
         self.assertTrue(seen)
