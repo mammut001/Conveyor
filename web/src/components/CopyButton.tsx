@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 // The console is often opened over plain HTTP (a tailnet host), where
 // navigator.clipboard does not exist; fall back to a hidden selection copy.
-async function copyText(text: string, origin: HTMLElement | null): Promise<void> {
+export async function copyText(text: string, origin: HTMLElement | null): Promise<void> {
   if (navigator.clipboard?.writeText) {
     try { await navigator.clipboard.writeText(text); return; } catch { /* try the fallback */ }
   }

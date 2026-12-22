@@ -1,4 +1,4 @@
-import type { Dispatch, DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent, SetStateAction } from 'react'
+import { memo, type Dispatch, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react'
 import { PiProviderBox } from './PiProviderBox'
 import { ThresholdControl } from './ThresholdControl'
 import { UsageBlock } from './UsageBlock'
@@ -11,15 +11,14 @@ import { WorkerModelBox } from './WorkerModelBox'
 import { humanCoolingReason } from './format'
 import type { LoginSessionState, Problem, Worker, WorkerModelsData } from './types'
 
-export function WorkerCard({
+export const WorkerCard = memo(function WorkerCard({
   worker,
   index,
   workers,
   activeWorkerId,
   installEnabled,
-  dragId,
-  showDrop,
-  dropIndex,
+  isDragged,
+  dropClass,
   dragDy,
   cardRef,
   confirmInstallId,
@@ -30,6 +29,7 @@ export function WorkerCard({
   checkingId,
   savingThresholdId,
   copiedCommand,
+  copyFailure,
   startingLoginId,
   workerModels,
   modelStatus,
@@ -61,9 +61,8 @@ export function WorkerCard({
   workers: Worker[]
   activeWorkerId: string | null
   installEnabled: boolean
-  dragId: string | null
-  showDrop: boolean
-  dropIndex: number | null
+  isDragged: boolean
+  dropClass: string
   dragDy: number
   cardRef: (el: HTMLLIElement | null) => void
   confirmInstallId: string
@@ -74,6 +73,7 @@ export function WorkerCard({
   checkingId: string
   savingThresholdId: string
   copiedCommand: string
+  copyFailure: string
   startingLoginId: string
   workerModels: Record<string, WorkerModelsData>
   modelStatus: Record<string, 'loading' | 'failed'>
@@ -90,7 +90,7 @@ export function WorkerCard({
   setConfirmInstallId: Dispatch<SetStateAction<string>>
   setActionProblem: Dispatch<SetStateAction<Problem | null>>
   installWorker: (worker: Worker) => Promise<void>
-  copyCommand: (text: string) => Promise<void>
+  copyCommand: (text: string, origin?: HTMLElement | null) => Promise<void>
   startLogin: (workerId: string) => Promise<void>
   cancelLogin: (workerId: string) => Promise<void>
   submitCode: (workerId: string) => Promise<void>
@@ -125,15 +125,11 @@ export function WorkerCard({
     showUsage ||
     showThreshold ||
     Boolean(out)
-  const dropClass =
-    showDrop && dropIndex === index ? 'drop-before'
-      : showDrop && dropIndex === workers.length && index === workers.length - 1 ? 'drop-after' : ''
-
   return (
     <li
       ref={cardRef}
-      className={`worker-card ${activeWorkerId === worker.id ? 'is-active' : ''} ${dragId === worker.id ? 'is-dragged' : ''} ${dropClass}`}
-      style={dragId === worker.id && dragDy ? { transform: `translateY(${dragDy}px)` } : undefined}
+      className={`worker-card ${activeWorkerId === worker.id ? 'is-active' : ''} ${isDragged ? 'is-dragged' : ''} ${dropClass}`}
+      style={isDragged && dragDy ? { transform: `translateY(${dragDy}px)` } : undefined}
       aria-label={worker.label}
     >
       <div className="worker-card-head">
@@ -231,6 +227,7 @@ export function WorkerCard({
               isConfirmingInstall={isConfirmingInstall}
               isInstalling={isInstalling}
               copiedCommand={copiedCommand}
+              copyFailure={copyFailure}
               setConfirmInstallId={setConfirmInstallId}
               setActionProblem={setActionProblem}
               installWorker={installWorker}
@@ -266,11 +263,14 @@ export function WorkerCard({
                   <button
                     type="button"
                     className="guard-btn guard-btn-small"
-                    onClick={() => { void copyCommand(worker.login_command!) }}
+                    onClick={event => { void copyCommand(worker.login_command!, event.currentTarget) }}
                   >
                     {copiedCommand === worker.login_command ? '已复制' : '复制'}
                   </button>
                 </div>
+              )}
+              {copyFailure === worker.login_command && (
+                <p role="alert" className="guard-feedback guard-feedback-error">复制没有成功，请选中后手动复制。</p>
               )}
             </div>
           )}
@@ -301,4 +301,4 @@ export function WorkerCard({
       )}
     </li>
   )
-}
+})

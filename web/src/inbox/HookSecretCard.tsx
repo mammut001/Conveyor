@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import { copyText } from '../components/CopyButton';
 import type { CreatedHookInfo } from './types';
+
+const COPY_BY_HAND = '复制没有成功，请选中后手动复制。';
 
 export type HookSecretCardProps = {
   createdHookInfo: CreatedHookInfo;
@@ -10,6 +13,26 @@ export type HookSecretCardProps = {
 export function HookSecretCard({ createdHookInfo, setCreatedHookInfo }: HookSecretCardProps) {
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const [copyFailure, setCopyFailure] = useState<'secret' | 'curl' | ''>('');
+
+  async function copyField(kind: 'secret' | 'curl', text: string, origin: HTMLElement) {
+    try {
+      await copyText(text, origin);
+    } catch {
+      if (kind === 'secret') setCopiedSecret(false);
+      else setCopiedCurl(false);
+      setCopyFailure(kind);
+      return;
+    }
+    setCopyFailure(current => current === kind ? '' : current);
+    if (kind === 'secret') {
+      setCopiedSecret(true);
+      setTimeout(() => setCopiedSecret(false), 2000);
+    } else {
+      setCopiedCurl(true);
+      setTimeout(() => setCopiedCurl(false), 2000);
+    }
+  }
 
   const fullHookUrl = createdHookInfo
     ? (typeof window !== 'undefined' ? `${window.location.origin}${createdHookInfo.path}` : createdHookInfo.path)
@@ -37,16 +60,13 @@ export function HookSecretCard({ createdHookInfo, setCreatedHookInfo }: HookSecr
           <button
             type="button"
             className="kn-btn kn-btn-small"
-            onClick={() => {
-              void navigator.clipboard.writeText(createdHookInfo.secret);
-              setCopiedSecret(true);
-              setTimeout(() => setCopiedSecret(false), 2000);
-            }}
+            onClick={event => { void copyField('secret', createdHookInfo.secret, event.currentTarget); }}
           >
             {copiedSecret ? '已复制' : '复制密钥'}
           </button>
         </div>
         <code>{createdHookInfo.secret}</code>
+        {copyFailure === 'secret' && <p role="alert" className="kn-field-error">{COPY_BY_HAND}</p>}
       </div>
       <div className="kn-hook-field">
         <div className="kn-hook-field-head">
@@ -54,16 +74,13 @@ export function HookSecretCard({ createdHookInfo, setCreatedHookInfo }: HookSecr
           <button
             type="button"
             className="kn-btn kn-btn-small"
-            onClick={() => {
-              void navigator.clipboard.writeText(curlSnippet);
-              setCopiedCurl(true);
-              setTimeout(() => setCopiedCurl(false), 2000);
-            }}
+            onClick={event => { void copyField('curl', curlSnippet, event.currentTarget); }}
           >
             {copiedCurl ? '已复制' : '复制 curl'}
           </button>
         </div>
         <pre>{curlSnippet}</pre>
+        {copyFailure === 'curl' && <p role="alert" className="kn-field-error">{COPY_BY_HAND}</p>}
       </div>
     </section>
   );
