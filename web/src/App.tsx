@@ -11,6 +11,9 @@ import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessio
 import { describeFailure } from './ux/failureText'
 import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
+import { recentProjectName as deriveRecentProjectName, type SupervisorGoalHint, type SupervisorRepoHint } from './ux/supervisorHints'
+import { autoExpandKey, isStaleTerminalRun, newestFirstRuns, newestRun, outcomeFromEvents, runReplyText as deriveRunReplyText, runTurnFallback as deriveRunTurnFallback } from './ux/sessionView'
+import { useOnboarding } from './ux/useOnboarding'
 
 function isEscapeKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): boolean {
   return e.key === 'Escape' || e.key === 'Esc' || e.code === 'Escape' || e.keyCode === 27
@@ -101,21 +104,8 @@ export default function App() {
   const [browserPending, setBrowserPending] = useState(0)
   // 项目 badge and title prefix: goals (目标) waiting for the owner's reply.
   const [goalsWaiting, setGoalsWaiting] = useState(0)
-  const [supervisorGoals, setSupervisorGoals] = useState<Array<{
-    id?: string
-    repo_id?: string
-    repo_name?: string
-    state?: string
-    updated_at?: string
-    created_at?: string
-  }>>([])
-  const [supervisorRepos, setSupervisorRepos] = useState<Array<{
-    id?: string
-    name?: string
-    archived_at?: string | null
-    updated_at?: string
-    created_at?: string
-  }>>([])
+  const [supervisorGoals, setSupervisorGoals] = useState<SupervisorGoalHint[]>([])
+  const [supervisorRepos, setSupervisorRepos] = useState<SupervisorRepoHint[]>([])
   const [supervisorRefreshNonce, setSupervisorRefreshNonce] = useState(0)
   const [chatDraft, setChatDraft] = useState('')
   // 对话: which conversation the panel shows, and the one a sidebar row asked it to open.
@@ -587,43 +577,10 @@ export default function App() {
     () => supervisorGoals.some(goal => goal?.state === 'running'),
     [supervisorGoals],
   )
-  const recentProjectName = useMemo(() => {
-    const resolveName = (repoId?: string, fallbackName?: string): string => {
-      if (repoId) {
-        const matched = activeSupervisorRepos.find(r => r.id === repoId)
-        if (matched?.name?.trim()) return matched.name.trim()
-      }
-      return (fallbackName || '').trim()
-    }
-    const running = supervisorGoals.find(goal => goal?.state === 'running')
-    if (running) {
-      const name = resolveName(running.repo_id, running.repo_name)
-      if (name) return name
-    }
-    try {
-      const raw = localStorage.getItem('conveyor-supervisor-context-v1')
-      if (raw) {
-        const parsed = JSON.parse(raw) as { repoId?: string }
-        const name = resolveName(parsed?.repoId)
-        if (name) return name
-      }
-    } catch {
-      // ignore storage unavailability
-    }
-    for (const goal of supervisorGoals) {
-      const name = resolveName(goal?.repo_id, goal?.repo_name)
-      if (name) return name
-    }
-    if (activeSupervisorRepos.length > 0) {
-      const sorted = [...activeSupervisorRepos].sort((a, b) => {
-        const at = a.updated_at || a.created_at || ''
-        const bt = b.updated_at || b.created_at || ''
-        return bt.localeCompare(at)
-      })
-      return (sorted[0]?.name || '').trim()
-    }
-    return ''
-  }, [activeSupervisorRepos, supervisorGoals])
+  const recentProjectName = useMemo(
+    () => deriveRecentProjectName(activeSupervisorRepos, supervisorGoals),
+    [activeSupervisorRepos, supervisorGoals],
+  )
 
   // Honest connection state: every successful status poll proves the server is reachable;
   // no poll for 12s means the console is reconnecting.
@@ -1046,34 +1003,18 @@ export default function App() {
   // events. Viewing turn 1 must not make an already-applied chain look active.
   const activeRefinement = sessionDetail?.active_refinement || selectedSession?.active_refinement || null
   const refinementTurn = activeRefinement?.turn_count || 0
-  const runsNewestFirst = useMemo(() => {
-    const runs = sessionDetail?.runs || []
-    const at = (value?: string) => Date.parse(value || '') || 0
-    return [...runs].sort((a, b) => at(b.created_at) - at(a.created_at))
-  }, [sessionDetail?.runs])
+  const runsNewestFirst = useMemo(
+    () => newestFirstRuns(sessionDetail?.runs || []),
+    [sessionDetail?.runs],
+  )
 
-  const runsAutoExpandKey = useMemo(() => {
-    if (sessionDetailError) return `err:${selectedSessionId}`
-    if (activeRefinement) return `refinement:${selectedSessionId}:${activeRefinement.chain_id}:${activeRefinement.turn_count}`
-    const runs = sessionDetail?.runs || []
-    const at = (value?: string) => Date.parse(value || '') || 0
-    const latest = runs.reduce<(typeof runs)[number] | null>(
-      (best, r) => (!best || at(r.created_at) > at(best.created_at) ? r : best),
-      null,
-    )
-    // Only auto-expand when the newest run itself needs attention (ignore older failures in the list).
-    if (latest && ['failed', 'interrupted', 'waiting_for_human', 'waiting_user'].includes(latest.state)) {
-      return `action:${selectedSessionId}:${latest.id}:${latest.state}`
-    }
-    if (selectedJob && ['failed', 'interrupted', 'waiting_for_human', 'waiting_user'].includes(selectedJob.state)) {
-      return `action:${selectedSessionId}:${selectedJob.id}:${selectedJob.state}`
-    }
-    if (pendingForJob.length > 0 || pendingToolApprovals.length > 0) {
-      const ids = [...pendingForJob, ...pendingToolApprovals].map(a => a.id).join(',')
-      return `approval:${selectedSessionId}:${ids}`
-    }
-    return null
-  }, [activeRefinement, pendingForJob, pendingToolApprovals, selectedJob, selectedSessionId, sessionDetail?.runs, sessionDetailError])
+  const runsAutoExpandKey = useMemo(
+    () => autoExpandKey({
+      sessionDetailError, selectedSessionId, activeRefinement,
+      runs: sessionDetail?.runs || [], selectedJob, pendingForJob, pendingToolApprovals,
+    }),
+    [activeRefinement, pendingForJob, pendingToolApprovals, selectedJob, selectedSessionId, sessionDetail?.runs, sessionDetailError],
+  )
   const changedFilesJob = activeRefinement
     ? (sessionDetail?.jobs?.find(job => job.id === activeRefinement.latest_queue_job_id)
       || selectedSession?.latest_job || selectedJob)
@@ -1100,10 +1041,10 @@ export default function App() {
   const refinementNoChanges = Boolean(activeRefinement && !changesBusy && activeChangedFiles === 0)
   const changeApprovalPending = pendingForJob.some(item => item.job_id === changesJobId)
   // What happened to the last Apply/Discard: the decision reply, or the job's own events after a reload.
-  const changesEventOutcome = useMemo(() => {
-    const done = [...events].reverse().find(item => item.job_id === changesJobId && (item.kind === 'apply.completed' || item.kind === 'discard.completed'))
-    return done ? changesOutcome(done.kind.split('.')[0], 'accepted', String(done.payload.result || '')) : null
-  }, [changesJobId, events])
+  const changesEventOutcome = useMemo(
+    () => outcomeFromEvents(events, changesJobId),
+    [changesJobId, events],
+  )
   const changesOutcomeNow = changesResult?.jobId === changesJobId ? changesResult.outcome : changesEventOutcome
   const liveAssistantText = useMemo(() => {
     if (!selectedJob || terminalJobState(selectedJob.state)) return ''
@@ -1116,19 +1057,14 @@ export default function App() {
   // A failed/cancelled run that a newer run has replaced is history: it lives in the run list,
   // not in the badge or notice above the newer conversation.
   const [explicitRunId, setExplicitRunId] = useState('')
-  const staleTerminalRun = useMemo(() => {
-    if (!selectedJob || selectedJob.id === explicitRunId || !terminalJobState(selectedJob.state) || selectedJob.state === 'completed') return false
-    const at = (value?: string) => Date.parse(value || '') || 0
-    return [...(sessionDetail?.runs || []), ...(sessionDetail?.jobs || [])].some(run => run.id !== selectedJob.id && at(run.created_at) > at(selectedJob.created_at))
-  }, [explicitRunId, selectedJob, sessionDetail])
+  const staleTerminalRun = useMemo(
+    () => isStaleTerminalRun(selectedJob, explicitRunId, sessionDetail),
+    [explicitRunId, selectedJob, sessionDetail],
+  )
   // Default to the newest run so an old failed selection does not dominate the Details panel.
   useEffect(() => {
     if (explicitRunId || !sessionDetail?.runs?.length || !staleTerminalRun || !selectedJob) return
-    const at = (value?: string) => Date.parse(value || '') || 0
-    const newest = sessionDetail.runs.reduce<(typeof sessionDetail.runs)[number]>(
-      (best, r) => (!best || at(r.created_at) > at(best.created_at) ? r : best),
-      sessionDetail.runs[0],
-    )
+    const newest = newestRun(sessionDetail.runs)
     if (newest.id !== selectedJob.id) setSelectedJobId(newest.id)
   }, [explicitRunId, selectedJob, sessionDetail, staleTerminalRun])
   const promptAlreadyInTranscript = useMemo(() => {
@@ -1141,25 +1077,14 @@ export default function App() {
   // Task runs written before the transcript kept them have no rows; show the
   // request and the run's final event from the run itself, so the session
   // still reads correctly after completion and after a reload.
-  const runReplyText = useMemo(() => {
-    if (!selectedJobId) return ''
-    const done = [...events].reverse().find(item => item.job_id === selectedJobId && (item.kind === 'assistant.completed' || item.kind === 'assistant.failed'))
-    return done ? String(done.payload.text || '') : ''
-  }, [events, selectedJobId])
-  const runTurnFallback = useMemo<TranscriptMessage[]>(() => {
-    if (!selectedJob || selectedJob.state !== 'completed' || staleTerminalRun) return []
-    if (transcript.some(m => m.job_id === selectedJob.id)) return []
-    const at = selectedJob.finished_at || selectedJob.updated_at || selectedJob.created_at
-    const base = { session_id: selectedSessionId, job_id: selectedJob.id, kind: 'codex', created_at: at }
-    const out: TranscriptMessage[] = []
-    if (!promptAlreadyInTranscript && selectedJob.prompt_preview) {
-      out.push({ ...base, id: `run-${selectedJob.id}-request`, role: 'user', content: selectedJob.prompt_preview })
-    }
-    if (runReplyText.trim()) {
-      out.push({ ...base, id: `run-${selectedJob.id}-reply`, role: 'assistant', content: runReplyText })
-    }
-    return out
-  }, [promptAlreadyInTranscript, runReplyText, selectedJob, selectedSessionId, staleTerminalRun, transcript])
+  const runReplyText = useMemo(
+    () => deriveRunReplyText(events, selectedJobId),
+    [events, selectedJobId],
+  )
+  const runTurnFallback = useMemo<TranscriptMessage[]>(
+    () => deriveRunTurnFallback({ selectedJob, staleTerminalRun, transcript, selectedSessionId, promptAlreadyInTranscript, runReplyText }),
+    [promptAlreadyInTranscript, runReplyText, selectedJob, selectedSessionId, staleTerminalRun, transcript],
+  )
 
   useEffect(() => {
     const node = streamRef.current
@@ -1270,113 +1195,16 @@ export default function App() {
     setToken(value)
   }
 
-  // ② 算的是「服务器上任何一个能用的对话模型」：模型设置里存下来的，或者服务器用环境
-  // 变量自己配好的（GET /api/config/provider 与 /api/system/status 都会说明这件事）。
-  const modelConfigured = Boolean(
-    (providerConfig && providerConfig.api_key_configured && providerConfig.model)
-    || providerConfig?.chat_model_configured
-    || system?.features?.chat_model_configured
-  )
-  const workersEnabled = Boolean(system?.features?.workers)
-  const hasEligibleWorker = Boolean(
-    workersData?.active ||
-    (Array.isArray(workersData?.workers) && workersData.workers.some((w: any) =>
-      w.enabled && w.installed && w.runnable && w.auth !== 'needs_login' && w.quota?.state !== 'cooling'
-    ))
-  )
-  // The built-in Pi has no login of its own: it works as soon as 模型设置 has a provider, so
-  // checklist step ① says that instead of 「并登录」 (QA N28).
-  const builtinPiInstalled = Boolean(
-    Array.isArray(workersData?.workers) && workersData.workers.some((w: any) =>
-      w.id === 'pi' && w.installed && w.enabled !== false
-    )
-  )
-  // The executor checklist step ① tests: prefer the built-in Pi, else the active worker, else
-  // the first installed one. Its last 测试 decides whether ① is honestly done.
-  const chosenWorker: any = (() => {
-    const list = Array.isArray(workersData?.workers) ? workersData.workers.filter((w: any) => w.installed) : []
-    return list.find((w: any) => w.id === 'pi')
-      || list.find((w: any) => w.id === workersData?.active)
-      || list[0]
-      || null
-  })()
-  const chosenExecutorCheck: any = chosenWorker?.last_check ?? null
-  const executorInstalled = Boolean(chosenWorker)
-  const executorTestPassed = chosenExecutorCheck
-    ? chosenExecutorCheck.kind === 'unsupported' || chosenExecutorCheck.ok === true
-    : false
-  // Step ③ ticks from data that survives a reload (any session with messages, or a
-  // job) plus the message being sent right now, so it never depends on one poll.
-  const hasSentFirstMessage = Boolean(
-    chatMessageSent ||
-    anySessionHasMessages ||
-    (sessions && sessions.length > 0 && sessions.some(s => (s.message_count || 0) > 0 || (s.job_count || 0) > 0)) ||
-    (jobs && jobs.length > 0) ||
-    (transcript && transcript.length > 0)
-  )
-  const hasNoUsableWay = Boolean(extrasLoaded && initialLoaded && !modelConfigured && (!workersEnabled || !hasEligibleWorker))
-  // ① is honest: the chosen executor must be installed AND actually work (or be untestable).
-  // With the 执行者 feature off the owner cannot act, so ① never blocks (today's behaviour).
-  const executorStepDone = !workersEnabled || (executorInstalled && executorTestPassed)
-  const onboardingStepsOpen = Boolean(extrasLoaded && (hasNoUsableWay || !executorStepDone || !modelConfigured || !hasSentFirstMessage))
-
-  // Checklist step ① inline 测试: really call the chosen executor once (up to ~45s) and adopt the
-  // fresh workers payload so the badge / step ticks without a reload.
-  async function runExecutorCheck() {
-    const id = chosenWorker?.id || 'pi'
-    setCheckingExecutor(true)
-    try {
-      const res = await api<any>(`/api/workers/${encodeURIComponent(id)}/check`, { method: 'POST', body: JSON.stringify({}) })
-      if (res && Array.isArray(res.workers)) setWorkersData(res)
-    } catch {
-      // Leave the previous state; the owner can tap 测试 again.
-    } finally {
-      setCheckingExecutor(false)
-    }
-  }
-
-  const ONBOARDING_DISMISSED_KEY = 'conveyor-onboarding-dismissed'
-  const ONBOARDING_HEALTHY_KEY = 'conveyor-onboarding-healthy'
-
-  useEffect(() => {
-    if (!initialLoaded || !extrasLoaded) return
-    if (hasNoUsableWay) {
-      try {
-        if (localStorage.getItem(ONBOARDING_HEALTHY_KEY) === 'true') {
-          localStorage.removeItem(ONBOARDING_DISMISSED_KEY)
-          localStorage.removeItem(ONBOARDING_HEALTHY_KEY)
-          setChecklistDismissed(false)
-        }
-      } catch { /* ignore */ }
-    } else {
-      try {
-        localStorage.setItem(ONBOARDING_HEALTHY_KEY, 'true')
-      } catch { /* ignore */ }
-    }
-  }, [hasNoUsableWay, initialLoaded, extrasLoaded])
-
-  const handleDismissChecklist = useCallback(() => {
-    setChecklistDismissed(true)
-    try {
-      localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true')
-    } catch { /* ignore */ }
-  }, [])
-
-  // N2: when the last step finishes on this page the card is shown once more, all three ticked
-  // with 「都准备好了」, so the owner actually sees ③ tick. A reload (or 关闭) hides it for good.
-  // Declared above every early return: hooks must run on every render of this component.
-  const stepsOpenAtLoadRef = useRef<boolean | null>(null)
-  const [checklistFinished, setChecklistFinished] = useState(false)
-  useEffect(() => {
-    // The extras (model config, workers) load after the essentials: wait for them, otherwise
-    // "were the steps open?" would be answered from data that has not arrived yet.
-    if (!initialLoaded || !extrasLoaded || checklistDismissed) return
-    // Whether the steps were still open when this page opened: only then is there a
-    // completed state worth showing once. A page that opens already finished shows nothing.
-    if (stepsOpenAtLoadRef.current === null) stepsOpenAtLoadRef.current = onboardingStepsOpen
-    if (!stepsOpenAtLoadRef.current) return
-    if (!onboardingStepsOpen) setChecklistFinished(true)
-  }, [checklistDismissed, initialLoaded, onboardingStepsOpen])
+  const {
+    modelConfigured, workersEnabled, builtinPiInstalled, chosenExecutorCheck,
+    executorInstalled, hasSentFirstMessage, onboardingStepsOpen, runExecutorCheck,
+    handleDismissChecklist, stepsOpenAtLoadRef, checklistFinished,
+  } = useOnboarding({
+    api, providerConfig, system, workersData, setWorkersData,
+    checkingExecutor, setCheckingExecutor, checklistDismissed, setChecklistDismissed,
+    chatMessageSent, anySessionHasMessages, sessions, jobs, transcript,
+    extrasLoaded, initialLoaded,
+  })
 
   // 带着记住的令牌刷新时，先显示「正在打开…」；只有真的没有令牌、或者令牌被拒了，
   // 才亮出解锁表单（连同它的错误提示）。
