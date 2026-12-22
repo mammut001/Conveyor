@@ -204,7 +204,7 @@ test('changing the conversation while the same job stays selected does not reope
   await expect(page.locator('.telemetry-summary')).toContainText('运行日志（1 条）')
 })
 
-test('stream waits for the initial GET and connects with after set to its last sequence', async ({ page }) => {
+test('stream connects while the initial GET is still held', async ({ page }) => {
   const releaseInitialGet = deferred<void>()
   const initialGetStarted = deferred<void>()
   const trackers = await installApi(page, {
@@ -217,12 +217,11 @@ test('stream waits for the initial GET and connects with after set to its last s
 
   await page.goto('/#tasks')
   await initialGetStarted.promise
-  // While the initial replay GET is in flight, no SSE connection may start yet.
-  expect(trackers.streamUrls).toHaveLength(0)
+  // Live progress must not wait on the replay GET, even while that request is still in flight.
+  await expect.poll(() => trackers.streamUrls.length).toBe(1)
+  expect(trackers.streamUrls[0]).toContain('after=0')
 
   releaseInitialGet.resolve()
-  await expect.poll(() => trackers.streamUrls.length).toBe(1)
-  expect(trackers.streamUrls[0]).toContain('after=4')
   await expect(page.locator('.telemetry-summary')).toContainText('运行日志（2 条）')
 })
 

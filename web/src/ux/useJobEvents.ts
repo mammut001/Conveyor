@@ -44,9 +44,13 @@ export function useJobEvents({
       }, 250)
     }
     lastSequence.current = 0; setEvents([]); setRealtimeState('connecting')
+    void api<{ events: EventItem[] }>(`/api/jobs/${selectedJobId}/events`).then(({ events: initial }) => {
+      if (stopped) return
+      setEvents(previous => mergeJobEvents(previous, initial))
+      for (const event of initial) lastSequence.current = Math.max(lastSequence.current, event.sequence)
+    }).catch(reason => { if (!stopped) setError(reason instanceof Error ? reason.message : String(reason)) })
 
     const connect = async () => {
-      if (stopped) return
       const connection = new AbortController()
       controller = connection
       try {
@@ -84,16 +88,7 @@ export function useJobEvents({
         retry = window.setTimeout(() => void connect(), 1500)
       }
     }
-    // Wait for the initial replay to settle so the stream starts after its last sequence.
-    void api<{ events: EventItem[] }>(`/api/jobs/${selectedJobId}/events`).then(({ events: initial }) => {
-      if (stopped) return
-      setEvents(previous => mergeJobEvents(previous, initial))
-      for (const event of initial) lastSequence.current = Math.max(lastSequence.current, event.sequence)
-    }).catch(reason => {
-      if (!stopped) setError(reason instanceof Error ? reason.message : String(reason))
-    }).finally(() => {
-      if (!stopped) void connect()
-    })
+    void connect()
     return () => {
       stopped = true; controller?.abort()
       if (retry) window.clearTimeout(retry)
