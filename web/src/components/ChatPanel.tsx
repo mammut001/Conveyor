@@ -16,6 +16,7 @@ import { ChatStatusRows } from '../chat/ChatStatusRows';
 import { ChatComposer } from '../chat/ChatComposer';
 import { useChatScroll } from '../chat/useChatScroll';
 import { useBackgroundSync } from '../chat/useBackgroundSync';
+import { useResumeWait } from '../chat/useResumeWait';
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
@@ -37,8 +38,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } catch { /* Typing still works if browser storage is unavailable. */ }
   }, [draftKey, input]);
   const [busy, setBusy] = useState(false);
-  const [resumeWaiting, setResumeWaiting] = useState(false);
-  // Set below, once checkResumeWaiting exists; the initial history load calls it through this ref.
+  // Set below by useResumeWait; the initial history load calls it through this ref.
   const checkResumeWaitingRef = useRef<(msgs: ChatMessage[]) => Promise<void>>(async () => {});
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
   const [error, setError] = useState<ChatError | null>(null);
@@ -202,68 +202,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   }, [loadHistory, takeInflight, restoreInterrupted]);
 
-  const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
-    const lastMessage = [...msgs].reverse().find(m => !m.notice);
-    if (!lastMessage || lastMessage.role !== 'user') return;
-    const now = new Date();
-    const created = new Date(lastMessage.created_at);
-    if (isNaN(created.getTime()) || (now.getTime() - created.getTime()) > 15 * 60 * 1000) return;
-
-    try {
-      const res = await fetch('/api/jobs', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      const job = data.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage.text);
-      if (job && !sendingRef.current) setResumeWaiting(true);
-    } catch { }
-  }, [token]);
-  checkResumeWaitingRef.current = checkResumeWaiting;
-  // A new message or another conversation ends the wait for the old reply.
-  useEffect(() => { if (busy) setResumeWaiting(false); }, [busy]);
-  useEffect(() => { setResumeWaiting(false); }, [sessionId]);
-
-  useEffect(() => {
-    if (!resumeWaiting) return;
-    let alive = true;
-    let startTime = Date.now();
-    const interval = window.setInterval(async () => {
-      if (Date.now() - startTime > 10 * 60 * 1000) {
-        setResumeWaiting(false);
-        return;
-      }
-      try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!alive || !res.ok) return;
-        const data = await res.json();
-        const newMessages = mapHistoryMessages(data.messages);
-        const lastMessage = [...newMessages].reverse().find(m => !m.notice);
-        if (lastMessage && lastMessage.role === 'assistant') {
-          setMessages(newMessages);
-          setResumeWaiting(false);
-          return;
-        }
-
-        const jobsRes = await fetch('/api/jobs', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!jobsRes.ok) return;
-        const jobsData = await jobsRes.json();
-        const job = jobsData.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === [...newMessages].reverse().find(m => !m.notice)?.text);
-        if (!job) {
-          setResumeWaiting(false);
-          void loadHistory(sessionId);
-        }
-      } catch { }
-    }, 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(interval);
-    };
-  }, [resumeWaiting, sessionId, token, loadHistory]);
+  const { resumeWaiting } = useResumeWait({
+    sessionId,
+    busy,
+    token,
+    sendingRef,
+    checkResumeWaitingRef,
+    setMessages,
+    loadHistory,
+  });
 
   const { showLatest, unseen, jumpToLatest, resetFollow, streamHandlers } = useChatScroll({
     streamRef,
@@ -310,6 +257,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     active,
     sessionId,
     busy,
+    resumeWaiting,
     token,
     sendingRef,
     historyVersionRef,
