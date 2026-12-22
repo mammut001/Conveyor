@@ -221,7 +221,7 @@ jobs:
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --ipc=host
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -248,8 +248,19 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Run Web Workbench browser E2E
-        run: npm run test:e2e
+      - name: Run Web Workbench browser E2E and chat interactions
+        run: |
+          npm run test:chat > /tmp/chat.log 2>&1 &
+          chat_pid=$!
+          e2e=0
+          npm run test:e2e || e2e=$?
+          chat=0
+          wait "$chat_pid" || chat=$?
+          echo "=== test:chat output ==="
+          cat /tmp/chat.log
+          rm -f /tmp/chat.log
+          [ "$e2e" -eq 0 ] || exit "$e2e"
+          exit "$chat"
 
       # Flaky failures (e.g. r8-onboarding N27) only reproduce on CI runners: keep the
       # screenshot and page snapshot Playwright writes so the next failure is diagnosable.
@@ -261,9 +272,6 @@ jobs:
           path: web/test-results/
           retention-days: 7
           if-no-files-found: ignore
-
-      - name: Verify chat interactions
-        run: npm run test:chat
 
       # Blocking audit covers only what ships in web/dist; build tools are reported without failing (picomatch GHSA-fc5q-39xc-vjpf has no patched release yet).
       - name: Dependency audit (shipped dependencies)

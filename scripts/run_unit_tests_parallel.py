@@ -57,6 +57,11 @@ def _restore(module: str, env_before: dict[str, str], cwd_before: str) -> None:
 
 
 def _worker(index: int, todo: "mp.Queue[str | None]", results: "mp.Queue[dict]", log_dir: str) -> None:
+    import socketserver
+    # EgressProxy.close() waits for serve_forever's 0.5s default poll interval on
+    # each memory-root change; set it here because macOS workers use spawn.
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
+
     for name in ROOT_ENV:
         base = os.environ.get(name)
         if base:
