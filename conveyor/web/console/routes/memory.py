@@ -39,7 +39,7 @@ def notes_route(handler: Any, method: str, parts: list[str], query: dict[str, li
             note = agent_memory.add_note(settings, scope, body.get("text"), "owner")
             handler._json(HTTPStatus.CREATED, {"ok": True, "note": note})
         elif len(parts) == 4 and method in ("PUT", "DELETE"):
-            if not parts[3].isdigit():
+            if not parts[3].isascii() or not parts[3].isdigit():
                 raise agent_memory.AgentMemoryError("invalid_id")
             if method == "PUT":
                 note = agent_memory.replace_note(settings, int(parts[3]), body.get("text"), "owner")
@@ -158,7 +158,7 @@ def _put_memory(handler: Any, parts: list[str], query: dict[str, list[str]], bod
     if not getattr(settings, "memory_v2_enabled", False):
         handler._feature_off("memory_v2_required")
         return
-    if not parts[2].isdigit() or not isinstance(body.get("text"), str):
+    if not parts[2].isascii() or not parts[2].isdigit() or not isinstance(body.get("text"), str):
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "numeric memory id and text are required"})
         return
     from personal_tools import memory_v2
@@ -181,7 +181,7 @@ def _delete_memory(handler: Any, parts: list[str], query: dict[str, list[str]]) 
     settings = handler._memory_settings()
     if settings is None:
         return
-    if not parts[2].isdigit():
+    if not parts[2].isascii() or not parts[2].isdigit():
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid memory id"})
         return
     from personal_tools import long_term_memory as ltm

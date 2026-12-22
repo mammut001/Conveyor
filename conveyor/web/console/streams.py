@@ -12,6 +12,10 @@ from channel.types import InboundMessage
 
 logger = logging.getLogger("conveyor.web")
 
+# How long one job stream stays open. When it passes, the connection closes
+# so the browser sees EOF and reconnects from the last sequence.
+STREAM_EVENTS_DEADLINE_SECONDS = 900
+
 
 def stream_events(handler: Any, query: dict[str, list[str]]) -> None:
     job_id = str((query.get("job_id") or [""])[0])
@@ -25,11 +29,12 @@ def stream_events(handler: Any, query: dict[str, list[str]]) -> None:
     handler.send_response(HTTPStatus.OK)
     handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
     handler.send_header("Cache-Control", "no-store")
-    handler.send_header("Connection", "keep-alive")
+    handler.send_header("Connection", "close")
     handler.send_header("X-Accel-Buffering", "no")
     handler.end_headers()
+    handler.close_connection = True
     last_heartbeat = 0.0
-    deadline = time.monotonic() + 900
+    deadline = time.monotonic() + STREAM_EVENTS_DEADLINE_SECONDS
     try:
         while time.monotonic() < deadline:
             events = handler.server.control.events(job_id, sequence, 200)
@@ -45,6 +50,10 @@ def stream_events(handler: Any, query: dict[str, list[str]]) -> None:
                 last_heartbeat = now
             time.sleep(0.75)
     except (BrokenPipeError, ConnectionResetError):
+        return
+    except Exception:
+        # Headers are already out; a JSON 500 would land inside the event stream.
+        logger.exception("Event stream failed")
         return
 
 
@@ -71,28 +80,29 @@ def stream_chat(
     handler.end_headers()
     handler.close_connection = True
 
-    # Emit session event first
-    session_data = json.dumps({"session_id": durable_session_id}, ensure_ascii=False)
-    handler.wfile.write(f"event: session\ndata: {session_data}\n\n".encode("utf-8"))
-    handler.wfile.flush()
-    if heard is not None:
-        # ``transcript`` is the recognized text alone, for clients that
-        # show it without the prefix.
-        heard_data = json.dumps({"text": f"🎤 听到：{heard}", "transcript": heard}, ensure_ascii=False)
-        handler.wfile.write(f"event: heard\ndata: {heard_data}\n\n".encode("utf-8"))
-        handler.wfile.flush()
-
-    runner = getattr(handler.server.control, "runner", None)
-    future = asyncio.run_coroutine_threadsafe(
-        run_web_chat(msg, port, settings, runner, prompt),
-        handler.server.loop,
-    )
-
-    from handlers.intent import computer_chat_budget_seconds
-    budget = computer_chat_budget_seconds(settings, prompt)
-    deadline = time.monotonic() + (budget if budget is not None else 180.0)
-    done = False
+    future = None
     try:
+        # Emit session event first
+        session_data = json.dumps({"session_id": durable_session_id}, ensure_ascii=False)
+        handler.wfile.write(f"event: session\ndata: {session_data}\n\n".encode("utf-8"))
+        handler.wfile.flush()
+        if heard is not None:
+            # ``transcript`` is the recognized text alone, for clients that
+            # show it without the prefix.
+            heard_data = json.dumps({"text": f"🎤 听到：{heard}", "transcript": heard}, ensure_ascii=False)
+            handler.wfile.write(f"event: heard\ndata: {heard_data}\n\n".encode("utf-8"))
+            handler.wfile.flush()
+
+        runner = getattr(handler.server.control, "runner", None)
+        future = asyncio.run_coroutine_threadsafe(
+            run_web_chat(msg, port, settings, runner, prompt),
+            handler.server.loop,
+        )
+
+        from handlers.intent import computer_chat_budget_seconds
+        budget = computer_chat_budget_seconds(settings, prompt)
+        deadline = time.monotonic() + (budget if budget is not None else 180.0)
+        done = False
         while not done:
             now = time.monotonic()
             if now > deadline:
@@ -135,5 +145,11 @@ def stream_chat(
                 done = True
                 handler.close_connection = True
     except (BrokenPipeError, ConnectionResetError):
-        future.cancel()
+        if future is not None:
+            future.cancel()
         logger.debug("Chat client disconnected: %s", handler.client_address[0])
+    except Exception:
+        # Headers are already out; a JSON 500 would land inside the event stream.
+        if future is not None:
+            future.cancel()
+        logger.exception("Chat stream failed")

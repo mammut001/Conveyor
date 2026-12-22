@@ -83,7 +83,7 @@ def _post_routines_or_inbox(handler: Any, path: str, parts: list[str], body: dic
             handler._feature_off("webhooks_disabled")
             return True
         routine_id_str = parts[2]
-        if not routine_id_str.isdigit():
+        if not routine_id_str.isascii() or not routine_id_str.isdigit():
             handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
             return True
         routine_id = int(routine_id_str)
@@ -100,7 +100,7 @@ def _post_routines_or_inbox(handler: Any, path: str, parts: list[str], body: dic
     elif len(parts) == 4 and parts[:2] == ["api", "routines"] and parts[3] in ("pause", "resume", "run"):
         routine_id_str = parts[2]
         action = parts[3]
-        if not routine_id_str.isdigit():
+        if not routine_id_str.isascii() or not routine_id_str.isdigit():
             handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
             return True
         routine_id = int(routine_id_str)
@@ -133,7 +133,7 @@ def _post_routines_or_inbox(handler: Any, path: str, parts: list[str], body: dic
         return True
     elif len(parts) == 4 and parts[:2] == ["api", "inbox"] and parts[3] == "read":
         run_id_str = parts[2]
-        if not run_id_str.isdigit():
+        if not run_id_str.isascii() or not run_id_str.isdigit():
             handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid run id"})
             return True
         run_id = int(run_id_str)
@@ -156,7 +156,7 @@ def _delete_routines(handler: Any, parts: list[str]) -> bool:
             handler._feature_off("webhooks_disabled")
             return True
         routine_id_str = parts[2]
-        if not routine_id_str.isdigit():
+        if not routine_id_str.isascii() or not routine_id_str.isdigit():
             handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
             return True
         routine_id = int(routine_id_str)
@@ -166,7 +166,7 @@ def _delete_routines(handler: Any, parts: list[str]) -> bool:
         return True
     if len(parts) == 3 and parts[:2] == ["api", "routines"]:
         routine_id_str = parts[2]
-        if not routine_id_str.isdigit():
+        if not routine_id_str.isascii() or not routine_id_str.isdigit():
             handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid routine id"})
             return True
         routine_id = int(routine_id_str)
