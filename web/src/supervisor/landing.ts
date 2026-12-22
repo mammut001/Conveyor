@@ -1,4 +1,4 @@
-import type { Goal } from '../components/SupervisorGoals'
+import type { Goal } from './goals/types'
 import { activityTimestamp } from './format'
 import type { SupervisorRepo, SupervisorTask } from './types'
 
