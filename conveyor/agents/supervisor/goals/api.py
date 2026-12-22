@@ -66,7 +66,12 @@ def _compute_remaining_seconds(deadline_at: str | None) -> int | None:
     return math.ceil(delta)
 
 
-def _goal_usage(settings: Any, iterations: list[dict[str, Any]]) -> dict[str, int]:
+def _goal_usage(
+    settings: Any,
+    iterations: list[dict[str, Any]],
+    *,
+    usage_by_task: dict[str, dict[str, int]] | None = None,
+) -> dict[str, int]:
     """Goal total model usage: sum over the tasks of its rounds.
 
     Rounds that never produced a task contribute nothing, and tasks whose runs
@@ -76,9 +81,13 @@ def _goal_usage(settings: Any, iterations: list[dict[str, Any]]) -> dict[str, in
     predates usage recording".
     """
     task_ids = [str(it.get("task_id") or "") for it in iterations if it.get("task_id")]
-    usage_by_task = ags.tasks_usage(settings, task_ids)
+    if usage_by_task is None:
+        usage_by_task = ags.tasks_usage(settings, task_ids)
     total = ags.empty_usage()
-    for entry in usage_by_task.values():
+    for tid in dict.fromkeys(task_ids):
+        entry = usage_by_task.get(tid)
+        if not entry:
+            continue
         for key in total:
             total[key] += int(entry.get(key) or 0)
     return total
@@ -324,14 +333,28 @@ def list_goals(settings: Any) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT * FROM supervisor_goals ORDER BY created_at DESC, id DESC"
         ).fetchall()
+        raw_entries: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+        for row in rows:
+            raw_goal = _goal_row_to_dict(row)
+            iters = store._iterations(settings, raw_goal["id"], conn=conn)
+            raw_entries.append((raw_goal, iters))
     finally:
         conn.close()
+    all_task_ids = list(dict.fromkeys(
+        str(it.get("task_id") or "")
+        for _raw_goal, iters in raw_entries
+        for it in iters
+        if it.get("task_id")
+    ))
+    usage_by_task: dict[str, dict[str, int]] = {}
+    # SQLite builds may cap bind variables at 999.
+    for offset in range(0, len(all_task_ids), 400):
+        batch = all_task_ids[offset:offset + 400]
+        usage_by_task.update(ags.tasks_usage(settings, batch))
     goals: list[dict[str, Any]] = []
-    for row in rows:
-        raw_goal = _goal_row_to_dict(row)
-        iters = store._iterations(settings, raw_goal["id"])
+    for raw_goal, iters in raw_entries:
         goal = _enrich_goal_dict(raw_goal, iters, settings=settings)
-        goal["usage"] = _goal_usage(settings, iters)
+        goal["usage"] = _goal_usage(settings, iters, usage_by_task=usage_by_task)
         goal["iterations_used"] = len(iters)
         goals.append(goal)
     return goals
@@ -341,13 +364,16 @@ def get_goal(settings: Any, goal_id: str) -> dict[str, Any]:
     svc.require_enabled(settings)
     raw_goal = store._get_goal_row(settings, goal_id)
     iterations = store._iterations(settings, raw_goal["id"])
+    states = ags.task_states(
+        settings,
+        [item["task_id"] for item in iterations if item["task_id"]],
+    )
     for item in iterations:
         task_id = item["task_id"]
         if not task_id:
             item["task_state"] = ""
             continue
-        task = ags.get_task(settings, task_id)
-        item["task_state"] = str(task.get("state") or "") if task else "missing"
+        item["task_state"] = states.get(task_id, "missing")
     goal = _enrich_goal_dict(raw_goal, iterations, settings=settings)
     goal["usage"] = _goal_usage(settings, iterations)
     goal["iterations"] = iterations

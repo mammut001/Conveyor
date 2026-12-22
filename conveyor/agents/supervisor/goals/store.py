@@ -313,15 +313,23 @@ def _get_goal_row(settings: Any, goal_id: Any) -> dict[str, Any]:
     return _goal_row_to_dict(row)
 
 
-def _iterations(settings: Any, goal_id: str) -> list[dict[str, Any]]:
-    conn = _connect(settings)
+def _iterations(
+    settings: Any,
+    goal_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict[str, Any]]:
+    owns_conn = conn is None
+    if owns_conn:
+        conn = _connect(settings)
     try:
         rows = conn.execute(
             "SELECT * FROM supervisor_goal_iterations WHERE goal_id = ? ORDER BY n ASC",
             (goal_id,),
         ).fetchall()
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
     return [_iteration_row_to_dict(r) for r in rows]
 
 

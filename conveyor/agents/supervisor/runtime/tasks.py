@@ -307,6 +307,32 @@ def get_task(settings: Any, task_id: str) -> dict[str, Any] | None:
         conn.close()
 
 
+def task_states(
+    settings: Any,
+    task_ids: list[str] | tuple[str, ...] | set[str],
+) -> dict[str, str]:
+    """Return ``{task_id: state}`` for existing tasks in one read-only connection."""
+    wanted = list(dict.fromkeys(str(tid or "") for tid in task_ids if str(tid or "")))
+    if not wanted:
+        return {}
+    states: dict[str, str] = {}
+    conn = _connect_ro(settings)
+    try:
+        # SQLite builds may cap bind variables at 999.
+        for offset in range(0, len(wanted), 400):
+            batch = wanted[offset:offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT id, state FROM supervisor_tasks WHERE id IN ({placeholders})",
+                batch,
+            ).fetchall()
+            for row in rows:
+                states[str(row["id"])] = str(row["state"] or "")
+        return states
+    finally:
+        conn.close()
+
+
 def list_tasks(settings: Any, *, state: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
     conn = _connect_ro(settings)
     try:

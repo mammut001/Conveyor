@@ -299,6 +299,7 @@ AGENT_SUPERVISOR_NAMES = (
     'sys',
     'target_identity',
     'task_cancelled',
+    'task_states',
     'task_timeout',
     'task_usage',
     'tasks_usage',
