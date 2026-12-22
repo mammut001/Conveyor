@@ -1,7 +1,8 @@
 """Acceptance is computed once per task inside the evaluator evidence excerpt.
 
-The excerpt text must match the previous double lookup for a passing, failing,
-stale, or raising acceptance. None stays a real stale result.
+A None snapshot is rechecked inside summary() when a record exists, so the
+excerpt's summary and acceptance lines stay in agreement. The text must match
+an independent lookup for a passing, failing, stale, or raising acceptance.
 """
 from __future__ import annotations
 
@@ -188,9 +189,11 @@ class TestEvaluatorPromptAcceptanceReuse(unittest.TestCase):
             text = prompts._task_evidence_excerpt(self.settings, self.tid)
         return text, calls
 
-    def _assert_same_text_one_lookup(self, text: str, calls: int, plain: str) -> None:
+    def _assert_same_text_one_lookup(
+        self, text: str, calls: int, plain: str, *, expected_calls: int = 1,
+    ) -> None:
         self.assertEqual(text, plain)
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, expected_calls)
         self.assertIn("改动文件: src/app.py", text)
         self.assertIn("任务错误: boom-evidence", text)
         self.assertIn("review-note", text)
@@ -217,10 +220,44 @@ class TestEvaluatorPromptAcceptanceReuse(unittest.TestCase):
         (self.repo / "README.md").write_text("# Changed content\n", encoding="utf-8")
         plain = _excerpt_without_reuse(self.settings, self.tid)
         text, calls = self._reused_excerpt()
-        self._assert_same_text_one_lookup(text, calls, plain)
+        # Snapshot plus summary()'s recheck before it keeps the stale wording.
+        self._assert_same_text_one_lookup(text, calls, plain, expected_calls=2)
         self.assertIn("验收: 已失效（目标内容变化或未执行算子验证），需重新验证", text)
         self.assertIn("验收已失效，历史结果: 通过", text)
         self.assertNotIn(f"验收: 通过 @ {self.sha}", text)
+
+    def test_pass_recorded_in_the_gap_does_not_contradict(self) -> None:
+        real_effective = runtime_tasks.effective_acceptance
+        real_latest = runtime_tasks.latest_acceptance
+        state = {"snapshotted": False, "recorded": False}
+
+        def effective(settings: Any, task_id: str) -> Any:
+            result = real_effective(settings, task_id)
+            state["snapshotted"] = True
+            return result
+
+        def latest(settings: Any, task_id: str) -> Any:
+            row = real_latest(settings, task_id)
+            if state["snapshotted"] and not state["recorded"] and row is None:
+                state["recorded"] = True
+                ags.record_acceptance(
+                    self.settings,
+                    self.tid,
+                    sha=self.sha,
+                    passed=True,
+                    evidence="evidence",
+                )
+                return real_latest(settings, task_id)
+            return row
+
+        with patch.object(runtime_tasks, "effective_acceptance", side_effect=effective), \
+             patch.object(ags, "effective_acceptance", side_effect=effective), \
+             patch.object(runtime_tasks, "latest_acceptance", side_effect=latest), \
+             patch.object(ags, "latest_acceptance", side_effect=latest):
+            text = prompts._task_evidence_excerpt(self.settings, self.tid)
+        self.assertIn(f"验收: 通过 @ {self.sha}", text)
+        self.assertIn("验收: 通过", text)
+        self.assertNotIn("已失效", text)
 
     def test_raising_acceptance_skips_summary_and_acceptance(self) -> None:
         self._accept(passed=True)

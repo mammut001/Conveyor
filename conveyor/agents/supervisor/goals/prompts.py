@@ -174,23 +174,33 @@ def _bounded(text: str, limit: int = MAX_EVAL_EXCERPT_CHARS) -> str:
     return truncate(redact_text(str(text or "")), limit)
 
 
+def _summary_has_live_acceptance(summary_text: str) -> bool:
+    """True when summary() printed a current pass/fail, not 已失效."""
+    for line in summary_text.splitlines():
+        if line.startswith("验收: 通过 @") or line.startswith("验收: 未通过 @"):
+            return True
+    return False
+
+
 def _task_evidence_excerpt(settings: Any, task_id: str) -> str:
     """Bounded (<=3000 chars) excerpt of task summary / acceptance / reviewer issues."""
     parts: list[str] = []
-    # None is a real stale result. A lookup error drops summary and acceptance together.
+    # A lookup error drops summary and acceptance together. None is only a
+    # snapshot: summary() may recheck it, and this block must follow that.
     failed: Any = object()
     acceptance: Any = failed
+    summary_text = ""
     try:
         acceptance = ags.effective_acceptance(settings, task_id)
     except Exception:
         pass
     if acceptance is not failed:
         try:
-            summary_text = ags.summary(settings, task_id, acceptance=acceptance)
+            summary_text = ags.summary(settings, task_id, acceptance=acceptance) or ""
             if summary_text:
                 parts.append(f"任务摘要:\n{summary_text}")
         except Exception:
-            pass
+            summary_text = ""
     try:
         task = ags.get_task(settings, task_id) or {}
         meta = task.get("metadata") or {}
@@ -204,7 +214,11 @@ def _task_evidence_excerpt(settings: Any, task_id: str) -> str:
         try:
             acc = acceptance
             stale = acc is None
-            if stale:
+            if stale and _summary_has_live_acceptance(summary_text):
+                acc = ags.effective_acceptance(settings, task_id)
+                # Summary already printed a live verdict; do not call it stale.
+                stale = False
+            elif stale:
                 acc = ags.latest_acceptance(settings, task_id)
             if isinstance(acc, dict):
                 issues = acc.get("issues")

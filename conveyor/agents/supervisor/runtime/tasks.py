@@ -870,9 +870,16 @@ def summary(settings: Any, task_id: str, *, acceptance: Any = _UNSET) -> str:
         lines.append(f"内容指纹: {fp[:16]}…")
     lines.append(f"修复轮次: {task['repair_round']}/{task['max_repair_rounds']}")
     acc = effective_acceptance(settings, task_id) if acceptance is _UNSET else acceptance
+    latest = None
+    if acc is None:
+        latest = latest_acceptance(settings, task_id)
+        # Caller None is a snapshot. A first pass can land before this print;
+        # pay for a fresh check only when a row exists to be stale.
+        if latest is not None and acceptance is None:
+            acc = effective_acceptance(settings, task_id)
     if acc is not None:
         lines.append(f"验收: {'通过' if acc['passed'] else '未通过'} @ {acc['sha']}")
-    elif latest_acceptance(settings, task_id) is not None:
+    elif latest is not None:
         lines.append("验收: 已失效（目标内容变化或未执行算子验证），需重新验证")
     if task.get("error"):
         lines.append(f"错误: {task['error']}")

@@ -1,5 +1,6 @@
 """Tests for supervisor task-detail read performance fixes:
-- Single target_identity call per get_scoped_task (passing raw acceptance to summary).
+- One target_identity call per get_scoped_task, plus one recheck when the
+  caller passed no valid acceptance and a record exists.
 - Bounded LRU cache for redacted execution-output previews.
 """
 from __future__ import annotations
@@ -152,21 +153,24 @@ class TestTaskDetailFingerprintOnce(unittest.TestCase):
         self.assertEqual(detail["summary"], expected_summary)
         self.assertIn(f"验收: 未通过 @ {self.sha}", detail["summary"])
 
-    def test_stale_acceptance_calls_target_identity_once_and_marks_invalid(self) -> None:
+    def test_stale_acceptance_rechecks_before_marking_invalid(self) -> None:
         ags.record_acceptance(self.settings, self.tid, sha=self.sha, passed=True, evidence="ok")
         (self.repo / "README.md").write_text("# Changed content\n", encoding="utf-8")
         expected_summary = redact_text(ags.summary(self.settings, self.tid))
         detail, calls = self._run_get_and_count_target_identity()
-        self.assertEqual(calls, 1)
+        # Caller lookup plus summary()'s recheck before it prints 已失效.
+        self.assertEqual(calls, 2)
         self.assertIsNone(detail["acceptance"])
         self.assertEqual(detail["summary"], expected_summary)
         self.assertIn("验收: 已失效（目标内容变化或未执行算子验证），需重新验证", detail["summary"])
 
-    def test_summary_explicit_none_runs_latest_acceptance_branch(self) -> None:
+    def test_summary_none_rechecks_pass_recorded_in_the_gap(self) -> None:
+        # Caller already observed "no valid acceptance". The pass lands after that.
+        self.assertIsNone(ags.effective_acceptance(self.settings, self.tid))
         ags.record_acceptance(self.settings, self.tid, sha=self.sha, passed=True, evidence="ok")
-        with patch.object(runtime_tasks, "effective_acceptance", side_effect=AssertionError("should not be called")):
-            text = ags.summary(self.settings, self.tid, acceptance=None)
-        self.assertIn("验收: 已失效（目标内容变化或未执行算子验证），需重新验证", text)
+        text = ags.summary(self.settings, self.tid, acceptance=None)
+        self.assertIn(f"验收: 通过 @ {self.sha}", text)
+        self.assertNotIn("已失效", text)
 
     def test_summary_two_arg_call_still_works(self) -> None:
         ags.record_acceptance(self.settings, self.tid, sha=self.sha, passed=True, evidence="ok")
