@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import threading
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
@@ -51,6 +53,11 @@ from .worktrees import (
 )
 
 log = logging.getLogger("conveyor.supervisor_service")
+
+# Serializes request_id lookup + task creation + request row insert within this
+# process because supervisor_task_requests and supervisor_tasks live in separate
+# SQLite files.
+_REQUEST_ID_LOCK = threading.Lock()
 
 # ---------------------------------------------------------------------------
 # Scoped Tasks (Create, Dispatch, List, Detail, Cancel)
@@ -312,100 +319,101 @@ def create_scoped_task(settings: Any, body: dict[str, Any]) -> tuple[dict[str, A
         ).encode("utf-8")
     ).hexdigest()
 
-    if request_id:
-        conn = _connect(settings)
-        try:
-            existing_req = conn.execute(
-                "SELECT * FROM supervisor_task_requests WHERE request_id = ?",
-                (request_id,),
-            ).fetchone()
-        finally:
-            conn.close()
-        if existing_req is not None:
-            if str(existing_req["payload_sha256"]) != payload_digest:
-                raise SupervisorServiceError(
-                    HTTPStatus.CONFLICT,
-                    "这个请求编号已经用过，而且参数不一样",
-                    code="request_id_conflict",
-                )
-            existing_task = ags.get_task(settings, str(existing_req["task_id"]))
-            if existing_task is not None:
-                return _enrich_task_dict(settings, existing_task), False
-
-    if wt["locked"] or ags.has_active_task_for_worktree(settings, wt["path"]):
-        raise SupervisorServiceError(
-            HTTPStatus.CONFLICT,
-            "这个工作目录已经有任务在跑，或者还锁着",
-            code="worktree_locked",
-        )
-
-    meta: dict[str, Any] = {
-        "repo_id": repo["id"],
-        "repo_name": repo["name"],
-        "worktree_id": wt["id"],
-        "session_id": wt["chat_session_id"],
-    }
-    if acceptance_criteria:
-        meta["acceptance_criteria"] = acceptance_criteria
-    if request_id:
-        meta["request_id"] = request_id
-
-    # Server-side snapshot of verified worktree chat discussion (never taken from browser body)
-    meta["discussion_snapshot"] = capture_discussion_snapshot(settings, wt["chat_session_id"])
-
-    branch_for_task = "" if wt["branch"] == "detached" else wt["branch"]
-    try:
-        task = ags.create_task(
-            settings,
-            goal=goal,
-            repo_path=repo["path"],
-            worktree_path=wt["path"],
-            branch=branch_for_task,
-            base_sha=wt["head"],
-            metadata=meta,
-        )
-    except (ags.SupervisorStateError, ags.SupervisorLockError) as exc:
-        raise SupervisorServiceError(
-            HTTPStatus.BAD_REQUEST,
-            str(exc),
-            code="task_create_failed",
-        ) from exc
-
-    if request_id:
-        now = _utc_now()
-        conn = _connect(settings)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            race_row = conn.execute(
-                "SELECT * FROM supervisor_task_requests WHERE request_id = ?",
-                (request_id,),
-            ).fetchone()
-            if race_row is not None:
-                conn.rollback()
-                if str(race_row["payload_sha256"]) != payload_digest:
+    with _REQUEST_ID_LOCK if request_id else contextlib.nullcontext():
+        if request_id:
+            conn = _connect(settings)
+            try:
+                existing_req = conn.execute(
+                    "SELECT * FROM supervisor_task_requests WHERE request_id = ?",
+                    (request_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if existing_req is not None:
+                if str(existing_req["payload_sha256"]) != payload_digest:
                     raise SupervisorServiceError(
                         HTTPStatus.CONFLICT,
                         "这个请求编号已经用过，而且参数不一样",
                         code="request_id_conflict",
                     )
-                winner = ags.get_task(settings, str(race_row["task_id"]))
-                if winner is not None:
-                    return _enrich_task_dict(settings, winner), False
-            else:
-                conn.execute(
-                    """INSERT INTO supervisor_task_requests
-                       (request_id, repo_id, worktree_id, task_id, payload_sha256, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    (request_id, repo["id"], wt["id"], task["id"], payload_digest, now),
-                )
-                conn.commit()
-        except SupervisorServiceError:
-            raise
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+                existing_task = ags.get_task(settings, str(existing_req["task_id"]))
+                if existing_task is not None:
+                    return _enrich_task_dict(settings, existing_task), False
+
+        if wt["locked"] or ags.has_active_task_for_worktree(settings, wt["path"]):
+            raise SupervisorServiceError(
+                HTTPStatus.CONFLICT,
+                "这个工作目录已经有任务在跑，或者还锁着",
+                code="worktree_locked",
+            )
+
+        meta: dict[str, Any] = {
+            "repo_id": repo["id"],
+            "repo_name": repo["name"],
+            "worktree_id": wt["id"],
+            "session_id": wt["chat_session_id"],
+        }
+        if acceptance_criteria:
+            meta["acceptance_criteria"] = acceptance_criteria
+        if request_id:
+            meta["request_id"] = request_id
+
+        # Server-side snapshot of verified worktree chat discussion (never taken from browser body)
+        meta["discussion_snapshot"] = capture_discussion_snapshot(settings, wt["chat_session_id"])
+
+        branch_for_task = "" if wt["branch"] == "detached" else wt["branch"]
+        try:
+            task = ags.create_task(
+                settings,
+                goal=goal,
+                repo_path=repo["path"],
+                worktree_path=wt["path"],
+                branch=branch_for_task,
+                base_sha=wt["head"],
+                metadata=meta,
+            )
+        except (ags.SupervisorStateError, ags.SupervisorLockError) as exc:
+            raise SupervisorServiceError(
+                HTTPStatus.BAD_REQUEST,
+                str(exc),
+                code="task_create_failed",
+            ) from exc
+
+        if request_id:
+            now = _utc_now()
+            conn = _connect(settings)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                race_row = conn.execute(
+                    "SELECT * FROM supervisor_task_requests WHERE request_id = ?",
+                    (request_id,),
+                ).fetchone()
+                if race_row is not None:
+                    conn.rollback()
+                    if str(race_row["payload_sha256"]) != payload_digest:
+                        raise SupervisorServiceError(
+                            HTTPStatus.CONFLICT,
+                            "这个请求编号已经用过，而且参数不一样",
+                            code="request_id_conflict",
+                        )
+                    winner = ags.get_task(settings, str(race_row["task_id"]))
+                    if winner is not None:
+                        return _enrich_task_dict(settings, winner), False
+                else:
+                    conn.execute(
+                        """INSERT INTO supervisor_task_requests
+                           (request_id, repo_id, worktree_id, task_id, payload_sha256, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?)""",
+                        (request_id, repo["id"], wt["id"], task["id"], payload_digest, now),
+                    )
+                    conn.commit()
+            except SupervisorServiceError:
+                raise
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     return _enrich_task_dict(settings, task), True
 
