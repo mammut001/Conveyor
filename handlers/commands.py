@@ -43,38 +43,114 @@ from handlers import ops as ops_handlers
 from handlers import goal_commands as goal_cmds
 from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
 from handlers.tools.restart_aliases import RESTART_USAGE, resolve_restart_alias
+from handlers.command_groups.base import (
+    CommandHandler,
+    CommandSpec,
+    _int_arg,
+    _join_arg,
+)
+from handlers.command_groups.google import (
+    _gmail_status,
+    _gmail_recent,
+    _gmail_search,
+    _gmail_read,
+    _email_send,
+    _google_status,
+    _auth_google,
+    _google_revoke,
+    _calendar_status,
+    _calendar_today,
+    _calendar_tomorrow,
+    _calendar_week,
+    _calendar_search,
+    _calendar_freebusy,
+    _calendar_create,
+    _contacts_search,
+)
+from handlers.command_groups.github import (
+    _github_status,
+    _github_issues,
+    _github_issue,
+    _github_prs,
+    _github_pr,
+    _github_ci,
+    _github_create_issue,
+    _github_comment,
+)
+from handlers.command_groups.planning import (
+    _brief_today,
+    _brief_tomorrow,
+    _brief_settings,
+    _brief_enable,
+    _brief_disable,
+    _brief_probe,
+    _plan_today,
+    _plan_dev,
+    _plan_health,
+    _plan_triage,
+    _plan_schedule,
+    _planners,
+    _scheduler_status,
+    _scheduler_probe,
+    _scheduler_probe_live,
+)
+from handlers.command_groups.projects import (
+    _projects,
+    _project_add,
+    _project_use,
+    _project_show,
+    _project_remove,
+    _project_progress,
+    _project_status,
+    _project_health,
+    _project_roadmap,
+    _project_next,
+    _project_release_checklist,
+    _project_brief,
+    _setup,
+    _setup_status,
+    _setup_check,
+    _setup_project,
+    _setup_gmail,
+    _setup_google,
+    _setup_github,
+    _project_export,
+    _project_export_all,
+    _project_import,
+    _project_template,
+)
+from handlers.command_groups.knowledge import (
+    _files_roots,
+    _files_search,
+    _files_read,
+    _kb_index,
+    _kb_status,
+    _kb_search,
+    _project_docs,
+    _kb_collect_facts,
+    _web_fetch,
+    _web_text,
+    _web_headers,
+    _web_search,
+    _research,
+    _project_research,
+)
+from handlers.command_groups.personal import (
+    _note,
+    _notes,
+    _remind,
+    _reminders,
+    _watch,
+    _watches,
+    _unwatch,
+    _teammate,
+    _pulse,
+)
 
 # Mirrors runner-side constants; keep near command logic that needs them.
 DATE_ARG_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-CommandHandler = Callable[[InboundMessage, OutboundPort, CodexRunner, Settings, str], Awaitable[None]]
-
 _COMPUTER_TASKS: set[asyncio.Task] = set()
-
-
-@dataclass(frozen=True)
-class CommandSpec:
-    name: str
-    summary: str
-    handler: CommandHandler
-    takes_arg: bool = False
-    # Some commands take an optional arg (jobs, audit, diag, log, etc.).
-    takes_optional_arg: bool = False
-
-
-# ---- Helpers --------------------------------------------------------------
-
-def _int_arg(arg: str, default: int, lo: int, hi: int) -> int:
-    try:
-        return max(lo, min(hi, int(arg)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _join_arg(arg: str) -> str:
-    """Arg passed by the dispatcher is whitespace-trimmed; rejoin to
-    allow commands like `/diag 30 min` to use multi-word since-clauses."""
-    return arg.strip()
 
 
 # ---- Built-in commands ----------------------------------------------------
@@ -586,536 +662,6 @@ async def _restart(msg, port, _runner, settings, arg):
         await port.reply(msg, RESTART_USAGE)
         return
     await _invoke_tool(msg, port, settings, "service_restart", unit)
-
-
-async def _note(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "notes.add", arg)
-
-
-async def _notes(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    query = (arg or "").strip()
-    if not query:
-        await _invoke_tool(msg, port, settings, "notes.list_recent", "")
-        return
-    await _invoke_tool(msg, port, settings, "notes.search", query)
-
-
-async def _remind(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "reminders.create", arg)
-
-
-async def _reminders(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "reminders.list", arg)
-
-
-async def _gmail_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "gmail.status", operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _gmail_recent(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "gmail.recent", arg, operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _gmail_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /gmail_search <关键词>")
-        return
-    await port.reply(msg, await run_tool(settings, "gmail.search", arg, operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _gmail_read(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /gmail_read <邮件ID>")
-        return
-    await port.reply(msg, await run_tool(settings, "gmail.read", arg, operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _email_send(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /email_send <收件人> | <主题> | <正文>")
-        return
-    await _invoke_tool(msg, port, settings, "email.send", arg)
-
-
-# Google OAuth / Calendar / Contacts commands (P3.4)
-
-async def _google_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "google.status"))
-
-
-async def _auth_google(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "google.auth", arg)
-
-
-async def _google_revoke(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "google.revoke", "")
-
-
-async def _calendar_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "calendar.status"))
-
-
-async def _calendar_today(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "calendar.today"))
-
-
-async def _calendar_tomorrow(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "calendar.tomorrow"))
-
-
-async def _calendar_week(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "calendar.week"))
-
-
-async def _calendar_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /calendar_search <关键词>")
-        return
-    await port.reply(msg, await run_tool(settings, "calendar.search", arg, operator_id=msg.operator_id,
-                                      channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _calendar_freebusy(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /calendar_freebusy <时间范围>\n示例: /calendar_freebusy 14:00-16:00")
-        return
-    await port.reply(msg, await run_tool(settings, "calendar.freebusy", arg))
-
-
-async def _calendar_create(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /calendar_create <标题> | <时间> | <描述>\n示例: /calendar_create 周会 | 明天 14:00-15:00 | 讨论计划")
-        return
-    await _invoke_tool(msg, port, settings, "calendar.create", arg)
-
-
-async def _contacts_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /contacts_search <关键词>")
-        return
-    await port.reply(msg, await run_tool(settings, "contacts.search", arg, operator_id=msg.operator_id,
-                                      channel=msg.channel, chat_id=msg.chat_id))
-
-
-# GitHub commands (P3.6)
-
-async def _github_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "github.status"))
-
-
-async def _github_issues(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    query = arg.strip() if arg.strip() else "open"
-    await port.reply(msg, await run_tool(settings, "github.issues", query))
-
-
-async def _github_issue(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /github_issue <number>")
-        return
-    await port.reply(msg, await run_tool(settings, "github.issue", arg.strip()))
-
-
-async def _github_prs(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    state = arg.strip() if arg.strip() else "open"
-    await port.reply(msg, await run_tool(settings, "github.prs", state))
-
-
-async def _github_pr(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /github_pr <number>")
-        return
-    await port.reply(msg, await run_tool(settings, "github.pr", arg.strip()))
-
-
-async def _github_ci(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "github.ci", arg.strip()))
-
-
-async def _github_create_issue(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /github_create_issue <标题> | <正文>")
-        return
-    await _invoke_tool(msg, port, settings, "github.create_issue", arg)
-
-
-async def _github_comment(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /github_comment <number> | <正文>")
-        return
-    await _invoke_tool(msg, port, settings, "github.comment", arg)
-
-
-# Daily Briefing commands (P3.5)
-
-async def _brief_today(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "briefing.today"))
-
-
-async def _brief_tomorrow(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "briefing.tomorrow"))
-
-
-async def _brief_settings(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "briefing.status"))
-
-
-async def _brief_enable(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    local_time = arg.strip() if arg.strip() else "09:00"
-    await _invoke_tool(msg, port, settings, "briefing.enable", local_time)
-
-
-async def _brief_disable(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "briefing.disable", "")
-
-
-async def _brief_probe(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "briefing.probe"))
-
-
-# Planner commands (P3.7)
-
-async def _plan_today(msg, port, runner, settings, _arg):
-    from handlers.tools.runner import handle_hybrid
-    from handlers.intent import RouteResult
-    from personal_tools.planner import DAILY_PRIORITY, build_planner_prompt
-    route = RouteResult(kind="hybrid", tool_items=DAILY_PRIORITY.tool_items, question="今日优先级分析")
-    await handle_hybrid(msg, port, runner, settings, route)
-
-
-async def _plan_dev(msg, port, runner, settings, _arg):
-    from handlers.tools.runner import handle_hybrid
-    from handlers.intent import RouteResult
-    from personal_tools.planner import DEV_PLAN
-    route = RouteResult(kind="hybrid", tool_items=DEV_PLAN.tool_items, question="开发计划")
-    await handle_hybrid(msg, port, runner, settings, route)
-
-
-async def _plan_health(msg, port, runner, settings, _arg):
-    from handlers.tools.runner import handle_hybrid
-    from handlers.intent import RouteResult
-    from personal_tools.planner import PROJECT_HEALTH
-    route = RouteResult(kind="hybrid", tool_items=PROJECT_HEALTH.tool_items, question="项目健康检查")
-    await handle_hybrid(msg, port, runner, settings, route)
-
-
-async def _plan_triage(msg, port, runner, settings, _arg):
-    from handlers.tools.runner import handle_hybrid
-    from handlers.intent import RouteResult
-    from personal_tools.planner import INBOX_TRIAGE
-    route = RouteResult(kind="hybrid", tool_items=INBOX_TRIAGE.tool_items, question="邮件分类整理")
-    await handle_hybrid(msg, port, runner, settings, route)
-
-
-async def _plan_schedule(msg, port, runner, settings, _arg):
-    from handlers.tools.runner import handle_hybrid
-    from handlers.intent import RouteResult
-    from personal_tools.planner import SCHEDULE_REVIEW
-    route = RouteResult(kind="hybrid", tool_items=SCHEDULE_REVIEW.tool_items, question="日程审查")
-    await handle_hybrid(msg, port, runner, settings, route)
-
-
-async def _planners(msg, port, _runner, _settings, _arg):
-    from personal_tools.planner import planner_status
-    result = planner_status()
-    await port.reply(msg, result.text)
-
-
-# Project commands (P3.9)
-
-async def _projects(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "projects.list"))
-
-
-async def _project_add(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, (
-            "用法: /project_add <名称> | <类型> | <描述> | [github_repo] | [关键词]\n\n"
-            "示例:\n"
-            "  /project_add My App | mobile_app | iOS 待办应用 | user/repo | todo,productivity\n"
-            "  /project_add 研究课题 | research | AI 对 NLP 的影响\n\n"
-            "支持的类型: generic, mobile_app, web_app, bot, library, research, course, business"
-        ))
-        return
-    await _invoke_tool(msg, port, settings, "projects.add", arg)
-
-
-async def _project_use(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /project_use <id>")
-        return
-    await _invoke_tool(msg, port, settings, "projects.use", arg)
-
-
-async def _project_show(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "projects.show", arg))
-
-
-async def _project_remove(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /project_remove <id>")
-        return
-    await _invoke_tool(msg, port, settings, "projects.remove", arg)
-
-
-async def _project_progress(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "project.progress", arg)
-
-
-async def _project_status(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.status", arg)
-
-
-async def _project_health(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.health", arg)
-
-
-async def _project_roadmap(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.roadmap", arg)
-
-
-async def _project_next(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.next", arg)
-
-
-async def _project_release_checklist(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.release_checklist", arg)
-
-
-async def _project_brief(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    await handle_hybrid_project(msg, port, runner, settings, "project.brief", arg)
-
-
-# Setup commands (P3.10)
-
-async def _setup(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.status"))
-
-
-async def _setup_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.status"))
-
-
-async def _setup_check(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.check"))
-
-
-async def _setup_project(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.project"))
-
-
-async def _setup_gmail(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.gmail"))
-
-
-async def _setup_google(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.google"))
-
-
-async def _setup_github(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "setup.github"))
-
-
-# Project Import/Export (P3.11)
-
-async def _project_export(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "project.export", arg))
-
-
-async def _project_export_all(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "project.export_all"))
-
-
-async def _project_import(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /project_import <JSON>")
-        return
-    await _invoke_tool(msg, port, settings, "project.import", arg)
-
-
-async def _project_template(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "project.template", arg))
-
-
-# File Search / Knowledge Base (P4.2)
-
-async def _files_roots(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "files.list_roots"))
-
-
-async def _files_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /files_search <查询词>")
-        return
-    await port.reply(msg, await run_tool(settings, "files.search", arg, operator_id=msg.operator_id,
-                                      channel=msg.channel, chat_id=msg.chat_id))
-
-
-async def _files_read(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /files_read <文件路径>")
-        return
-    await port.reply(msg, await run_tool(settings, "files.read", arg))
-
-
-async def _kb_index(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "kb.index", "")
-
-
-async def _kb_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "kb.status"))
-
-
-async def _kb_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /kb_search <查询词>")
-        return
-    await port.reply(msg, await run_tool(settings, "kb.search", arg))
-
-
-async def _project_docs(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    if not arg.strip():
-        await port.reply(msg, "用法: /project_docs <查询词>")
-        return
-    await handle_hybrid_project(msg, port, runner, settings, "kb.collect_facts", arg)
-
-
-async def _kb_collect_facts(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_hybrid_project
-    if not arg.strip():
-        await port.reply(msg, "用法: /kb_collect_facts <查询词>")
-        return
-    await handle_hybrid_project(msg, port, runner, settings, "kb.collect_facts", arg)
-
-
-# Web Fetch / Search / Research (P4.1)
-
-async def _web_fetch(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /web_fetch <url>")
-        return
-    await _invoke_tool(msg, port, settings, "web.fetch", arg)
-
-
-async def _web_text(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /web_text <url>")
-        return
-    await _invoke_tool(msg, port, settings, "web.text", arg)
-
-
-async def _web_headers(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /web_headers <url>")
-        return
-    await _invoke_tool(msg, port, settings, "web.headers", arg)
-
-
-async def _web_search(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    if not arg.strip():
-        await port.reply(msg, "用法: /web_search <查询词>")
-        return
-    await _invoke_tool(msg, port, settings, "web.search", arg)
-
-
-async def _research(msg, port, runner, settings, arg):
-    from handlers.tools.runner import run_tool, handle_hybrid_project
-    if not arg.strip():
-        await port.reply(msg, "用法: /research <问题>")
-        return
-    # Use hybrid synthesis for research
-    await handle_hybrid_project(msg, port, runner, settings, "research.run", arg)
-
-
-async def _project_research(msg, port, runner, settings, arg):
-    from handlers.tools.runner import run_tool, handle_hybrid_project
-    if not arg.strip():
-        await port.reply(msg, "用法: /project_research [项目ID] <问题>")
-        return
-    # Use hybrid synthesis for project research
-    await handle_hybrid_project(msg, port, runner, settings, "research.project", arg)
-
-
-async def _scheduler_status(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "scheduler_status"))
-
-
-async def _scheduler_probe(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "scheduler_probe"))
-
-
-async def _scheduler_probe_live(msg, port, _runner, settings, _arg):
-    from handlers.tools.runner import _invoke_tool
-    await _invoke_tool(msg, port, settings, "scheduler_probe_live", "")
 
 
 async def _audit_tools(msg, port, _runner, settings, arg):
@@ -1777,65 +1323,6 @@ async def _forget(msg, port, _runner, settings, _arg):
     removed = clear_session(settings, msg)
     reset(chat_key(msg, settings), settings=settings)
     await port.reply(msg, "会话记录与对话历史已清除。")
-
-
-async def _watch(msg, port, _runner, settings, arg):
-    """Subscribe to proactive updates for a topic."""
-    from personal_tools.topic_watch import watch_topic
-    arg = (arg or "").strip()
-    if not arg:
-        await port.reply(msg, "用法：/watch <话题> [小时数]（例如：/watch AI Agent 进展 4h）")
-        return
-    parts = arg.rsplit(None, 1)
-    topic = arg
-    hours = 6.0
-    if len(parts) == 2:
-        try:
-            h_str = parts[1].rstrip("hH小时")
-            hours = float(h_str)
-            topic = parts[0]
-        except ValueError:
-            pass
-    res = watch_topic(settings, msg.operator_id, msg.channel, msg.chat_id, topic, hours)
-    await port.reply(msg, res.text)
-
-
-async def _watches(msg, port, _runner, settings, _arg):
-    """List all active topic watches for this operator."""
-    from personal_tools.topic_watch import list_watches
-    res = list_watches(settings, msg.operator_id)
-    await port.reply(msg, res.text)
-
-
-async def _unwatch(msg, port, _runner, settings, arg):
-    """Cancel a topic subscription."""
-    from personal_tools.topic_watch import unwatch_topic
-    arg = (arg or "").strip().lstrip("#")
-    try:
-        watch_id = int(arg)
-    except ValueError:
-        await port.reply(msg, "用法：/unwatch <id>。发 /watches 查看当前关注列表。")
-        return
-    res = unwatch_topic(settings, msg.operator_id, watch_id)
-    await port.reply(msg, res.text)
-
-
-async def _teammate(msg, port, _runner, settings, arg):
-    """Inspect or configure the Always-On Teammate sentry."""
-    from personal_tools.sentry import run_teammate_command
-    res = run_teammate_command(settings, arg or "")
-    await port.reply(msg, res)
-
-
-async def _pulse(msg, port, _runner, settings, arg):
-    """Generate teammate daily morning or evening pulse."""
-    from personal_tools.sentry import teammate_daily_pulse
-    res = teammate_daily_pulse(
-        settings,
-        mode=(arg or "auto").strip().lower(),
-        operator_id=msg.operator_id,
-    )
-    await port.reply(msg, res)
 
 
 async def _help(msg, port, _runner, _settings, _arg):
