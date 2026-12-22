@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import threading
+from collections import OrderedDict
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
@@ -58,6 +59,12 @@ log = logging.getLogger("conveyor.supervisor_service")
 # process because supervisor_task_requests and supervisor_tasks live in separate
 # SQLite files.
 _REQUEST_ID_LOCK = threading.Lock()
+
+# Bounded LRU cache for redacted execution-output previews keyed by
+# (canonical_path, st_mtime_ns, st_size, st_ino).
+_EXEC_PREVIEW_CACHE_MAX = 256
+_EXEC_PREVIEW_CACHE_LOCK = threading.Lock()
+_EXEC_PREVIEW_CACHE: OrderedDict[tuple[str, int, int, int], str] = OrderedDict()
 
 # ---------------------------------------------------------------------------
 # Scoped Tasks (Create, Dispatch, List, Detail, Cancel)
@@ -723,8 +730,21 @@ def _safe_read_execution_output(settings: Any, result_path: str) -> str | None:
         candidate = Path(_canonical_internal_path(result_path))
         if not any(root in candidate.parents for root in allowed_roots) or not candidate.is_file():
             return None
+        st = candidate.stat()
+        cache_key = (str(candidate), st.st_mtime_ns, st.st_size, st.st_ino)
+        with _EXEC_PREVIEW_CACHE_LOCK:
+            cached = _EXEC_PREVIEW_CACHE.get(cache_key)
+            if cached is not None:
+                _EXEC_PREVIEW_CACHE.move_to_end(cache_key)
+                return cached
         raw = candidate.read_text(encoding="utf-8", errors="replace")
-        return truncate(redact_text(raw), MAX_EXEC_OUTPUT_PREVIEW_CHARS)
+        preview = truncate(redact_text(raw), MAX_EXEC_OUTPUT_PREVIEW_CHARS)
+        with _EXEC_PREVIEW_CACHE_LOCK:
+            _EXEC_PREVIEW_CACHE[cache_key] = preview
+            _EXEC_PREVIEW_CACHE.move_to_end(cache_key)
+            while len(_EXEC_PREVIEW_CACHE) > _EXEC_PREVIEW_CACHE_MAX:
+                _EXEC_PREVIEW_CACHE.popitem(last=False)
+        return preview
     except OSError:
         return None
 
@@ -795,7 +815,8 @@ def get_scoped_task(settings: Any, task_id: str) -> dict[str, Any]:
     for h in handoffs:
         if h.get("summary"):
             h["summary"] = redact_text(str(h["summary"]))
-    acceptance = ags.effective_acceptance(settings, tid)
+    raw_acceptance = ags.effective_acceptance(settings, tid)
+    acceptance = raw_acceptance
     if isinstance(acceptance, dict) and acceptance.get("evidence"):
         acceptance = dict(acceptance)
         acceptance["evidence"] = redact_text(str(acceptance["evidence"]))
@@ -803,7 +824,7 @@ def get_scoped_task(settings: Any, task_id: str) -> dict[str, Any]:
     enriched["handoffs"] = handoffs
     enriched["acceptance"] = acceptance
     enriched["executions"] = executions
-    enriched["summary"] = redact_text(ags.summary(settings, tid))
+    enriched["summary"] = redact_text(ags.summary(settings, tid, acceptance=raw_acceptance))
     return enriched
 
 

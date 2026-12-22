@@ -821,7 +821,7 @@ def task_cancelled(settings: Any, task_id: str) -> bool:
 MAX_CONCURRENT_FLOWS = 2
 
 
-def summary(settings: Any, task_id: str) -> str:
+def summary(settings: Any, task_id: str, *, acceptance: Any = _UNSET) -> str:
     task = get_task(settings, task_id)
     if task is None:
         return f"task not found: {task_id}"
@@ -838,7 +838,7 @@ def summary(settings: Any, task_id: str) -> str:
     if fp:
         lines.append(f"内容指纹: {fp[:16]}…")
     lines.append(f"修复轮次: {task['repair_round']}/{task['max_repair_rounds']}")
-    acc = effective_acceptance(settings, task_id)
+    acc = effective_acceptance(settings, task_id) if acceptance is _UNSET else acceptance
     if acc is not None:
         lines.append(f"验收: {'通过' if acc['passed'] else '未通过'} @ {acc['sha']}")
     elif latest_acceptance(settings, task_id) is not None:
