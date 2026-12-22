@@ -54,11 +54,15 @@ key="$(
 TARGET="${CACHE_ROOT}/${key}"
 
 prune_old_keys() {
-  local entry name
+  local entry name own_tmp=""
+  # This job's temp dir only. Another job's fresh dir stays; -mtime is the age rule.
+  if [[ -n "${TMP_DIR:-}" ]]; then
+    own_tmp="$(basename "$TMP_DIR")"
+  fi
   # -P prevents following symlinks out of CACHE_ROOT.
   while IFS= read -r -d '' entry; do
     name="$(basename "$entry")"
-    if [[ "$name" == "$key" || "$name" == "${key}.tmp.$$" ]]; then
+    if [[ "$name" == "$key" || ( -n "$own_tmp" && "$name" == "$own_tmp" ) ]]; then
       continue
     fi
     if [[ -L "$entry" || ! -d "$entry" ]]; then
@@ -76,13 +80,16 @@ if [[ ! -L "$TARGET" && -d "$TARGET" && -f "${TARGET}/.ready" ]]; then
   exit 0
 fi
 
-TMP_DIR="${CACHE_ROOT}/${key}.tmp.$$"
+# Unique directory: two containers can share a host cache and the same PID.
+TMP_DIR="$(mktemp -d "${CACHE_ROOT}/${key}.tmp.XXXXXXXX")"
 cleanup() {
   if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" ]]; then
     rm -rf -- "${TMP_DIR}"
   fi
 }
 trap cleanup EXIT
+# python -m venv accepts an existing empty directory.
+chmod 755 "$TMP_DIR"
 
 echo "[ci_venv] building cached venv ${key}" >&2
 "$PY" -m venv "$TMP_DIR"
