@@ -80,19 +80,7 @@ jobs:
 
 
       - name: Run smoke suite
-        run: make smoke
-
-      - name: Feishu voice smoke
-        run: .venv/bin/python scripts/feishu_audio_smoke.py
-
-      - name: G4 authenticated browser smoke
-        run: .venv/bin/python scripts/browser_auth_smoke.py
-
-      - name: Browser autofill login smoke
-        run: .venv/bin/python scripts/browser_login_smoke.py
-
-      - name: PWA security smoke
-        run: .venv/bin/python scripts/pwa_smoke.py
+        run: make smoke SMOKE_JOBS=3
 
   backend-flags:
     name: Backend (all feature flags)
