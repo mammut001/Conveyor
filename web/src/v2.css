@@ -105,10 +105,6 @@ body { color: var(--text); background: var(--bg); }
 .status-rail.queued { background: var(--yellow); }
 .status-rail.failed { background: var(--red); }
 .status-rail.completed { background: #8c929d; }
-.queue-summary { padding: 14px 16px; border-top-color: #e5e6e9; background: #f7f7f8; }
-.queue-summary .eyebrow { margin-bottom: 8px; }
-.queue-summary div { padding: 4px 0; color: #737780; font: 11px/1.4 ui-sans-serif, sans-serif; text-transform: none; }
-.queue-summary strong { color: #454850; font-weight: 600; }
 .stream-panel { min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; background: #fff; border-right: 1px solid #eceef0; }
 .stream-header { padding: 13px 24px; background: #fff; }
 .stream-header h1 { max-width: 760px; }

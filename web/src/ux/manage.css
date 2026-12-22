@@ -228,35 +228,6 @@
   .primary-interface .sessions-panel .session-item { padding-right: 44px; }
 }
 
-/* ---- Queue line at the bottom of the list ------------------------------------------ */
-.primary-interface .sessions-panel .queue-summary {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  margin-top: auto;
-  padding: 10px 16px;
-  border-top: 1px solid #e5e7eb;
-  background: transparent;
-  color: #646b78;
-  font-size: 12px;
-  line-height: 1.4;
-}
-.primary-interface .sessions-panel .queue-summary.is-busy { color: #1f2328; }
-.primary-interface .sessions-panel .queue-summary strong { color: #1f2328; font-weight: 600; font-variant-numeric: tabular-nums; }
-.primary-interface .sessions-panel .queue-summary .queue-sep { color: #9ca3af; }
-.primary-interface .sessions-panel .queue-summary .queue-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #15803d;
-  animation: agent-pulse 1.4s ease-in-out infinite;
-}
-@media (max-width: 820px) {
-  .primary-interface .sessions-panel .queue-summary.is-idle { display: none; }
-}
-
 /* ---- Dialogs: agent editor and model settings ---------------------------------------- */
 /* Above the sticky top bar, the phone bottom bar and the drawers. */
 .primary-interface .settings-backdrop { z-index: 1100; background: rgba(17, 24, 39, .32); }

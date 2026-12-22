@@ -81,13 +81,6 @@
   align-items: center;
   gap: 2px;
 }
-.shell-nav-divider {
-  flex: none;
-  width: 1px;
-  height: 20px;
-  margin: 0 8px;
-  background: #e5e7eb;
-}
 .shell-nav-item {
   position: relative;
   display: inline-flex;
@@ -121,9 +114,6 @@
 .primary-interface .topbar .settings-button:focus-visible {
   outline: 2px solid #b45539;
   outline-offset: 2px;
-}
-.shell-nav-group--more .shell-nav-item:not(.active) {
-  color: #646b78;
 }
 .shell-nav-badge {
   display: inline-grid;
@@ -859,14 +849,6 @@
     width: 100%;
     margin-right: 0;
   }
-  /* Queue line at the bottom of the drawer: keep its own flex row ("运行中 1 · 排队 2");
-     an idle queue is left out on phones (the top bar already shows the queue). */
-  .primary-interface .app-shell.mobile-ui .queue-summary {
-    display: flex;
-    margin-top: auto;
-    padding: 10px 16px;
-  }
-  .primary-interface .app-shell.mobile-ui .queue-summary.is-idle { display: none; }
   .primary-interface .app-shell.mobile-ui .mobile-backdrop {
     display: block;
     position: fixed;
