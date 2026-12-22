@@ -5,6 +5,7 @@ import asyncio
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -228,6 +229,104 @@ class QueueStateFixTests(unittest.TestCase):
         self.assertEqual(json.loads(cancel_rows[0]["payload_json"]), json.loads(clear_rows[0]["payload_json"]))
         self.assertEqual(cancel_rows[0]["kind"], clear_rows[0]["kind"])
         self.assertEqual(cancel_rows[0]["session_id"], clear_rows[0]["session_id"])
+
+    def test_clear_race_with_other_dequeue_does_not_cancel_a_running_job(self):
+        """Another JobQueue dequeues just before the UPDATE.
+
+        The write lock is already held, so that dequeue waits or fails. A job
+        that is running has no task.cancelled event.
+        """
+        first = self._queue()
+        second = self._queue()
+
+        async def scenario():
+            ok_old, _, oldest = await first.enqueue(
+                "run", "oldest", self._msg("oldest"), NullPort(), self.runner,
+            )
+            ok_new, _, other = await first.enqueue(
+                "run", "other", self._msg("other"), NullPort(), self.runner,
+            )
+            self.assertTrue(ok_old and ok_new)
+            real_get_conn = first._get_conn
+            race = {"attempted": False, "finished": False, "job_id": None}
+
+            def quick_conn():
+                conn = sqlite3.connect(str(second._db_path()), timeout=0)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout = 0")
+                return conn
+
+            def race_dequeue():
+                race["attempted"] = True
+
+                def run():
+                    second._get_conn = quick_conn
+                    try:
+                        job = asyncio.run(second.dequeue())
+                        race["job_id"] = None if job is None else job.id
+                    except sqlite3.OperationalError:
+                        race["job_id"] = None
+
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                thread.join(1.0)
+                race["finished"] = not thread.is_alive()
+
+            class _DequeueBeforeCancel:
+                def __init__(self, conn):
+                    self._conn = conn
+                    self._raced = False
+
+                def execute(self, sql, *args, **kwargs):
+                    if (
+                        not self._raced
+                        and isinstance(sql, str)
+                        and sql.lstrip().upper().startswith("UPDATE")
+                        and "state = 'cancelled'" in sql
+                    ):
+                        self._raced = True
+                        race_dequeue()
+                    return self._conn.execute(sql, *args, **kwargs)
+
+                def close(self):
+                    self._conn.close()
+
+                def __enter__(self):
+                    self._conn.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._conn.__exit__(exc_type, exc, tb)
+
+                def __getattr__(self, name):
+                    return getattr(self._conn, name)
+
+            def wrapped():
+                return _DequeueBeforeCancel(real_get_conn())
+
+            first._get_conn = wrapped
+            try:
+                cleared = await first.clear()
+            finally:
+                first._get_conn = real_get_conn
+            return cleared, oldest, other, race
+
+        cleared, oldest, other, race = asyncio.run(scenario())
+        self.assertTrue(race["attempted"])
+        self.assertTrue(race["finished"])
+        self.assertEqual(cleared, 2)
+        for job in (oldest, other):
+            got = asyncio.run(first.get_job(job.id))
+            if got.state == QueueJobState.RUNNING:
+                self.assertEqual(self._events(first, job.id, "task.cancelled"), [])
+            else:
+                self.assertEqual(got.state, QueueJobState.CANCELLED)
+                rows = self._events(first, job.id, "task.cancelled")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(json.loads(rows[0]["payload_json"]), {})
+        # The other dequeue did not take the oldest job out from under clear.
+        self.assertIsNone(race["job_id"])
+        self.assertEqual(asyncio.run(first.get_job(oldest.id)).state, QueueJobState.CANCELLED)
 
     def test_completion_stores_redacted_error(self):
         queue = self._queue()

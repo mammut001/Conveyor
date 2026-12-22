@@ -405,25 +405,37 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
         async with self._lock:
             conn = self._get_conn()
             now_str = datetime.now(timezone.utc).isoformat()
+            cancelled_ids: list[str] = []
             try:
-                with conn:
+                # sqlite3 opens the write transaction at the first UPDATE, so a
+                # plain SELECT and the UPDATE can see different rows. Take the
+                # write lock first, the same way enqueue and dequeue do.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
                     queued_ids = [r[0] for r in conn.execute(
                         "SELECT id FROM queued_jobs WHERE state = 'queued'"
                     ).fetchall()]
                     if not queued_ids:
+                        conn.rollback()
                         return 0
-                    conn.execute(
+                    # RETURNING is the rows this statement changed. A job that
+                    # left 'queued' is not cancelled and must not get an event.
+                    cancelled_ids = [r[0] for r in conn.execute(
                         "UPDATE queued_jobs SET state = 'cancelled', finished_at = ?, updated_at = ?, "
-                        "position = 0 WHERE state = 'queued'",
+                        "position = 0 WHERE state = 'queued' RETURNING id",
                         (now_str, now_str),
-                    )
+                    ).fetchall()]
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
             finally:
                 conn.close()
-            for job_id in queued_ids:
+            for job_id in cancelled_ids:
                 self._memory_references.pop(job_id, None)
                 self._emit("task.cancelled", job_id, {})
-            logger.info("Queue cleared (%d jobs removed)", len(queued_ids))
-            return len(queued_ids)
+            logger.info("Queue cleared (%d jobs removed)", len(cancelled_ids))
+            return len(cancelled_ids)
 
     async def pause(self) -> None:
         async with self._lock:
