@@ -412,6 +412,17 @@ class RefinementStore:
         finally:
             conn.close()
 
+    def active_session_ids(self) -> set[str]:
+        """Ids of sessions that currently have an active refinement chain."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT session_id FROM session_worktrees WHERE state = 'active'"
+            ).fetchall()
+            return {str(row["session_id"]) for row in rows if row["session_id"]}
+        finally:
+            conn.close()
+
 
 _EXPLANATION_RE = re.compile(
     r"(?:为什么|为啥|怎么回事|解释|原因|风险|分别干嘛|做了什么|是什么|什么是|\?|？|"

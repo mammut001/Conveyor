@@ -18,7 +18,7 @@ from handlers.job_queue import JobQueue
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.core.runtime_control import COMMAND_CANCEL, get_runtime_control
 from conveyor.core.transcript_store import get_transcript_store, session_identity
-from conveyor.core.refinement_store import RefinementStore
+from conveyor.core.refinement_store import RefinementStore, stable_session_id
 from conveyor.core.provider_config import (
     activate_provider, chat_model_configured, get_provider_config, save_provider_config,
 )
@@ -126,6 +126,23 @@ class WebControl:
             chat_id=str(item["source_chat_id"]), message_id=None, text="",
         ))
 
+    def _refinement_key_when_active(self, item: dict[str, Any], active_bases: set[str]) -> str | None:
+        """Resolve a refinement key only when this chat has an active chain.
+
+        stable_session_id rejects empty parts. A row missing channel, operator,
+        or chat has no chain, same as _refinement_key returning None.
+        """
+        channel = str(item.get("channel") or "")
+        operator = str(item.get("operator_id") or "")
+        chat = str(item.get("source_chat_id") or "")
+        if not channel or not operator or not chat:
+            return None
+        # refinement_id is the base, or that base plus ":conversation:" and an id.
+        base = stable_session_id(channel, chat, operator)
+        if base not in active_bases:
+            return None
+        return self._refinement_key(item)
+
     @staticmethod
     def _run_view(job: dict[str, Any]) -> dict[str, Any]:
         """Stable run navigation payload, without logs, paths or raw prompts."""
@@ -206,17 +223,6 @@ class WebControl:
                 )
                 if all(key) and key not in latest_by_session:
                     latest_by_session[key] = job
-            # Resolving each session's refinement chain costs several queries per
-            # session; callers that never read active_refinement (list_agents) skip it.
-            if with_refinements:
-                from conveyor.agents.agents import lookup_cache
-                with lookup_cache():
-                    ref_keys = {id(session): self._refinement_key(session) for session in transcript_sessions}
-            else:
-                ref_keys = {}
-            chain_by_session = RefinementStore(self.settings).active_summaries([
-                key for key in ref_keys.values() if key
-            ]) if with_refinements else {}
             for session in transcript_sessions:
                 session["last_activity"] = session.get("updated_at") or session.get("created_at")
                 key = (
@@ -225,8 +231,6 @@ class WebControl:
                     str(session.get("source_chat_id") or ""),
                 )
                 session["latest_job"] = latest_by_session.get(key)
-                if with_refinements:
-                    session["active_refinement"] = chain_by_session.get(ref_keys.get(id(session)) or "")
 
         # Job-only sessions (task runs whose transcript was never written, or
         # installs without a transcript yet) are listed too. A session that has
@@ -238,12 +242,32 @@ class WebControl:
             if session["id"] not in known_ids
             and self._identity_of(session) not in known_identities
         ]
-        if job_only and with_refinements:
-            summaries = RefinementStore(self.settings).active_summaries([
-                key for session in job_only if (key := self._refinement_key(session))
+        # Callers that never read active_refinement (list_agents) skip this.
+        # Only chats with an active chain need a key: resolving every row
+        # queries agent conversations and can insert a conversation root.
+        if with_refinements and (transcript_sessions or job_only):
+            from conveyor.agents.agents import lookup_cache
+            store = RefinementStore(self.settings)
+            active_bases: set[str] = set()
+            for session_id in store.active_session_ids():
+                active_bases.add(session_id)
+                active_bases.add(session_id.rsplit(":conversation:", 1)[0])
+            with lookup_cache():
+                ref_keys = {
+                    id(session): self._refinement_key_when_active(session, active_bases)
+                    for session in transcript_sessions
+                }
+                job_keys = {
+                    id(session): self._refinement_key_when_active(session, active_bases)
+                    for session in job_only
+                }
+            summaries = store.active_summaries([
+                key for key in (*ref_keys.values(), *job_keys.values()) if key
             ])
+            for session in transcript_sessions:
+                session["active_refinement"] = summaries.get(ref_keys.get(id(session)) or "")
             for session in job_only:
-                session["active_refinement"] = summaries.get(self._refinement_key(session) or "")
+                session["active_refinement"] = summaries.get(job_keys.get(id(session)) or "")
         rows = [*transcript_sessions, *job_only]
         rows.sort(key=self._activity_key, reverse=True)
         return rows[:limit]
