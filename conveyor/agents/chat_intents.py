@@ -122,6 +122,14 @@ from conveyor.agents.intents.formatting import (
     _normalize_deadline_iso,
     format_relative_deadline_zh,
 )
+from conveyor.agents.intents.goal_flow import (
+    _ACTIVE_GOAL_STATES,
+    _dispatch_decider_choice,
+    _handle_decider_timed_goal_intent,
+    _handle_progress_intent,
+    _handle_resume_intent,
+    _handle_stop_intent,
+)
 from conveyor.agents.intents.goal_reports import (
     post_goal_finish_report,
     post_goal_progress_digest,
@@ -136,6 +144,13 @@ from conveyor.agents.intents.repos import (
     _repo_has_validation,
     _safe_list_repos,
     _summarize_roles_and_overrides,
+)
+from conveyor.agents.intents.start_flow import (
+    GOAL_TIMEBOX_SUPPORTED,
+    _execute_create_project_now,
+    _handle_create_project_intent,
+    _handle_start_timed_goal_intent,
+    _start_timed_goal_from_action,
 )
 from conveyor.agents.intents.store import (
     PENDING_TTL_SECONDS,
@@ -160,9 +175,6 @@ from conveyor.agents.intents.store import (
 
 logger = logging.getLogger(__name__)
 
-# The parallel timed-goal backend task adds duration_minutes (30..1440) and
-# mode ('outcome' | 'continuous'). Unknown keys are accepted safely either way.
-GOAL_TIMEBOX_SUPPORTED = True
 
 
 _NAVIGATION_ONLY_ACTIONS = frozenset({
@@ -260,315 +272,16 @@ def _resolve_merge_branches(
 # Intent execution paths (chat message & server action endpoint)
 # ---------------------------------------------------------------------------
 
-def _execute_create_project_now(
-    settings: Any,
-    session_id: str,
-    project_name: str,
-) -> tuple[str, dict[str, Any] | None]:
-    try:
-        result = svc.create_managed_project(settings, name=project_name)
-    except svc.SupervisorServiceError as exc:
-        if exc.code == "project_exists":
-            existing = _find_repo_by_name(_safe_list_repos(settings), project_name)
-            if existing is not None:
-                _set_recent_repo(settings, session_id, str(existing["id"]))
-                return _build_existing_project_card(settings, session_id, existing)
-        return exc.message, None
-
-    repo = result["repository"]
-    worktree = result.get("worktree")
-    _set_recent_repo(settings, session_id, str(repo["id"]))
-    return _build_created_project_card(settings, session_id, repo, worktree)
-
-
-def _handle_create_project_intent(
-    settings: Any,
-    session_id: str,
-    intent: Intent,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目管理功能，请先检查配置。", None
-
-    if intent.mentions_github:
-        configured = _has_github_configured(settings)
-        name_part = f"「{intent.project_name}」" if intent.project_name else ""
-        if configured:
-            msg = (
-                f"检测到已配置 GitHub，但这个版本只会在本机为你创建托管的 Git 仓库{name_part}，"
-                "不会在 GitHub 上新建。要为你创建本机托管项目吗？"
-            )
-        else:
-            msg = (
-                f"这个版本只会在本机为你创建托管的 Git 仓库{name_part}，"
-                "不会在 GitHub 上新建。要为你创建本机托管项目吗？"
-            )
-        card = create_action_card(
-            settings,
-            session_id=session_id,
-            title="创建本机托管项目",
-            text=msg,
-            buttons=[
-                {
-                    "label": "创建本机托管项目",
-                    "action": "create_hosted_project",
-                    "style": "primary",
-                    "client_payload": {},
-                    "server_payload": {"project_name": intent.project_name or ""},
-                },
-                {
-                    "label": "取消",
-                    "action": "cancel_action",
-                    "style": "secondary",
-                    "client_payload": {},
-                    "server_payload": {"outcome": "已取消创建项目"},
-                },
-            ],
-        )
-        return msg, card
-
-    if not intent.project_name:
-        _set_pending_state(settings, session_id, "awaiting_project_name", {})
-        return "项目叫什么名字？（英文字母、数字、短横线）", None
-
-    return _execute_create_project_now(settings, session_id, intent.project_name)
-
-
-def _handle_start_timed_goal_intent(
-    settings: Any,
-    session_id: str,
-    intent: Intent,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目目标功能，请先检查配置。", None
-
-    repos = _safe_list_repos(settings)
-    if not repos:
-        text = "目前还没有项目，请先创建一个项目再开始持续改进。"
-        card = create_action_card(
-            settings,
-            session_id=session_id,
-            title="还没有项目",
-            text=text,
-            buttons=[
-                {
-                    "label": "去创建项目",
-                    "action": "prefill_create_project",
-                    "style": "primary",
-                    "client_payload": {},
-                    "server_payload": {"prompt": "帮我创建一个项目叫 "},
-                }
-            ],
-        )
-        return text, card
-
-    target_repo: dict[str, Any] | None = None
-    explicit_missing_name = ""
-
-    # 1. Explicit project name in message, or matching a known project name in text.
-    if intent.project_name:
-        target_repo = _find_repo_by_name(repos, intent.project_name)
-        if target_repo is None:
-            explicit_missing_name = intent.project_name
-    else:
-        target_repo = _match_repo_mentioned_in_text(repos, raw_text)
-
-    # 2. Most recently created/opened project in this chat session.
-    if target_repo is None and not explicit_missing_name:
-        recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
-        if recent_id:
-            target_repo = _find_repo_by_id(repos, recent_id)
-
-    # 3. Single existing project.
-    if target_repo is None and not explicit_missing_name and len(repos) == 1:
-        target_repo = repos[0]
-
-    duration_minutes = int(intent.duration_minutes or 60)
-
-    if target_repo is None:
-        prefix = (
-            f"没有找到叫「{explicit_missing_name}」的项目，要在哪个项目上干？"
-            if explicit_missing_name
-            else "在哪个项目上干？"
-        )
-        return _build_pick_project_card(
-            settings,
-            session_id,
-            repos,
-            duration_minutes,
-            intent.goal_text,
-            prefix_text=prefix,
-            original_duration_minutes=intent.original_duration_minutes,
-        )
-
-    _set_recent_repo(settings, session_id, str(target_repo["id"]))
-    return _build_timed_goal_confirmation_card(
-        settings,
-        session_id,
-        target_repo,
-        duration_minutes,
-        intent.original_duration_minutes,
-        intent.goal_text,
-    )
 
 
 
 
 
 
-def _start_timed_goal_from_action(
-    server: Any,
-    settings: Any,
-    session_id: str,
-    payload: dict[str, Any],
-    *,
-    enable_check_script: bool = True,
-) -> tuple[str, str, dict[str, Any] | None]:
-    """Start a continuous timed goal after explicit confirmation.
 
-    Returns ``(action_outcome, reply_text, follow_up_card)``.
-    """
-    repo_id = str(payload.get("repo_id") or "")
-    duration_minutes = int(payload.get("duration_minutes") or 60)
-    duration_minutes = max(MIN_DURATION_MINUTES, min(MAX_DURATION_MINUTES, duration_minutes))
-    goal_text = str(payload.get("goal_text") or "").strip() or DEFAULT_TIMED_GOAL_OUTCOME
 
-    repos = _safe_list_repos(settings)
-    repo = _find_repo_by_id(repos, repo_id)
-    if repo is None:
-        msg = "找不到对应的项目，请到「项目」页面确认后再试。"
-        card = create_action_card(
-            settings,
-            session_id=session_id,
-            title="找不到项目",
-            text=msg,
-            buttons=[
-                {
-                    "label": "打开项目列表",
-                    "action": "open_code",
-                    "style": "primary",
-                    "client_payload": {"view": "code"},
-                    "server_payload": {},
-                }
-            ],
-        )
-        return "启动失败：找不到项目", msg, card
 
-    _, role_overrides, executor_refusal = _summarize_roles_and_overrides(settings)
-    if executor_refusal:
-        card = create_action_card(
-            settings,
-            session_id=session_id,
-            title="执行者未就绪",
-            text=executor_refusal,
-            buttons=[
-                {
-                    "label": "查看执行者设置",
-                    "action": "open_workers",
-                    "style": "primary",
-                    "client_payload": {"view": "workers"},
-                    "server_payload": {},
-                }
-            ],
-        )
-        return "启动失败：执行者未就绪", executor_refusal, card
 
-    try:
-        if enable_check_script and not _repo_has_validation(settings, str(repo["id"])):
-            supervisor_validation.set_repo_validation(settings, str(repo["id"]), ["check-script"])
-        requested_wt_id = str(payload.get("worktree_id") or "").strip()
-        if requested_wt_id:
-            worktree = next(
-                (w for w in (repo.get("worktrees") or []) if str(w.get("id") or "") == requested_wt_id),
-                None,
-            )
-            if worktree is None:
-                raise svc.SupervisorServiceError(
-                    HTTPStatus.NOT_FOUND,
-                    "找不到原来的工作目录，请到「项目」页面确认后再试。",
-                    code="worktree_not_found",
-                )
-        else:
-            worktree = _ensure_ready_worktree(settings, repo)
-        body: dict[str, Any] = {
-            "repo_id": str(repo["id"]),
-            "worktree_id": str(worktree["id"]),
-            "title": _short_goal_title(goal_text),
-            "outcome": goal_text,
-            "role_overrides": role_overrides,
-        }
-        if session_id:
-            body["origin_session_id"] = session_id
-        if GOAL_TIMEBOX_SUPPORTED:
-            body["duration_minutes"] = duration_minutes
-            body["mode"] = "continuous"
-        created_goal = goals_mod.create_goal(server, settings, body)
-        if not isinstance(created_goal, dict):
-            created_goal = {}
-    except svc.SupervisorServiceError as exc:
-        target_view = "workers" if "executor" in (exc.code or "") else "code"
-        btn_label = "查看执行者设置" if target_view == "workers" else "打开项目 › 目标"
-        client_payload = (
-            {"view": "workers"}
-            if target_view == "workers"
-            else {"view": "code", "tab": "goals", "repo_id": str(repo["id"]), "worktree_id": ""}
-        )
-        card = create_action_card(
-            settings,
-            session_id=session_id,
-            title="无法开始目标",
-            text=exc.message,
-            buttons=[
-                {
-                    "label": btn_label,
-                    "action": "open_workers" if target_view == "workers" else "open_goal_progress",
-                    "style": "primary",
-                    "client_payload": client_payload,
-                    "server_payload": {},
-                }
-            ],
-        )
-        return f"启动失败：{exc.message}", exc.message, card
-
-    _set_recent_repo(settings, session_id, str(repo["id"]))
-    deadline_iso = _normalize_deadline_iso(created_goal.get("deadline_at"))
-    if deadline_iso:
-        relative_end = format_relative_deadline_zh(duration_minutes)
-        reply_text = f"已经开始了，{relative_end}。随时在 项目 › 目标 里看进度或停止。"
-        duration_label = _format_duration_zh(duration_minutes)
-        action_outcome = f"已开始持续改进「{repo['name']}」（{duration_label}）"
-    else:
-        raw_rounds = created_goal.get("max_iterations")
-        try:
-            rounds = int(raw_rounds) if raw_rounds is not None else goals_mod.DEFAULT_MAX_ITERATIONS
-        except (TypeError, ValueError):
-            rounds = goals_mod.DEFAULT_MAX_ITERATIONS
-        if rounds <= 0:
-            rounds = goals_mod.DEFAULT_MAX_ITERATIONS
-        reply_text = f"已经开始了，最多跑 {rounds} 轮。随时在 项目 › 目标 里看进度或停止。"
-        action_outcome = f"已开始持续改进「{repo['name']}」（最多 {rounds} 轮）"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="已开始持续改进",
-        text=reply_text,
-        deadline_at=deadline_iso,
-        buttons=[
-            {
-                "label": "查看进度",
-                "action": "open_goal_progress",
-                "style": "primary",
-                "client_payload": {
-                    "view": "code",
-                    "tab": "goals",
-                    "repo_id": str(repo["id"]),
-                    "worktree_id": str(worktree["id"]),
-                },
-                "server_payload": {},
-            }
-        ],
-    )
-    return action_outcome, reply_text, card
 
 
 DECIDER_CONFIDENCE_DIRECT = 0.8
@@ -578,7 +291,6 @@ _DECIDER_QUESTION_END_RE = re.compile(r"(?:[?？]|[吗呢]\s*[?？。！!]?)\s*$
 _DECIDER_QUESTION_START_RE = re.compile(r"^\s*(?:怎么|如何|为什么|什么是)")
 
 
-_ACTIVE_GOAL_STATES = ("running", "waiting_user", "waiting_quota")
 
 
 def _is_question_for_decider(text: str) -> bool:
@@ -594,323 +306,14 @@ def _is_question_for_decider(text: str) -> bool:
 
 
 
-def _handle_progress_intent(
-    settings: Any,
-    session_id: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目目标功能，请先检查配置。", None
-
-    repos = _safe_list_repos(settings)
-    try:
-        goals = goals_mod.list_goals(settings)
-    except svc.SupervisorServiceError:
-        return "现在没有在跑的目标。", None
-
-    matched_repo = _match_repo_mentioned_in_text(repos, raw_text)
-    selected_goal: dict[str, Any] | None = None
-
-    if matched_repo is not None:
-        repo_goals = [g for g in goals if g.get("repo_id") == matched_repo.get("id")]
-        active_repo_goals = [g for g in repo_goals if g.get("state") in _ACTIVE_GOAL_STATES]
-        selected_goal = active_repo_goals[0] if active_repo_goals else (repo_goals[0] if repo_goals else None)
-    else:
-        active_goals = [g for g in goals if g.get("state") in _ACTIVE_GOAL_STATES]
-        if active_goals:
-            selected_goal = active_goals[0]
-
-    if selected_goal is None:
-        return "现在没有在跑的目标。", None
-
-    try:
-        detail = goals_mod.get_goal(settings, str(selected_goal["id"]))
-    except svc.SupervisorServiceError:
-        detail = selected_goal
-
-    repo = _find_repo_by_id(repos, str(detail.get("repo_id") or ""))
-    repo_name = str((repo or {}).get("name") or detail.get("title") or "项目")
-    repo_id = str(detail.get("repo_id") or "")
-    wt_id = str(detail.get("worktree_id") or "")
-    if repo_id:
-        _set_recent_repo(settings, session_id, repo_id)
-
-    state = str(detail.get("state") or "")
-    stop_reason = str(detail.get("stop_reason") or "")
-    state_label = goal_status_label(state, stop_reason)
-    rem_text = (
-        _format_remaining_zh(detail.get("remaining_seconds"))
-        if state in _ACTIVE_GOAL_STATES
-        else ""
-    )
-    rounds_total = int(detail.get("rounds_total") or 0)
-    rounds_passed = int(detail.get("rounds_passed") or 0)
-
-    iterations = detail.get("iterations") or []
-    last_round_title = ""
-    for it in reversed(iterations):
-        rt = str(it.get("round_title") or "").strip()
-        if rt:
-            last_round_title = rt
-            break
-
-    parts = [f"{repo_name}（{state_label}）"]
-    if rem_text:
-        parts.append(rem_text)
-    parts.append(f"已跑 {rounds_total} 轮 / 通过 {rounds_passed} 轮")
-    # 已经花了多少 token：只有真的有执行者报告了用量才说，绝不编一个 0；
-    # 轮次全都早于记录起点时，改成说明「那时候还没开始记录」。
-    usage_phrase = ags.usage_summary_phrase(detail.get("usage"))
-    if usage_phrase:
-        parts.append(usage_phrase)
-    line1 = "，".join(parts) + "。"
-    if last_round_title:
-        text = f"{line1}\n最近一轮：{last_round_title}"
-    else:
-        text = line1
-
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="目标进度",
-        text=text,
-        buttons=[
-            {
-                "label": "查看进度",
-                "action": "open_goal_progress",
-                "style": "primary",
-                "client_payload": {
-                    "view": "code",
-                    "tab": "goals",
-                    "repo_id": repo_id,
-                    "worktree_id": wt_id,
-                },
-                "server_payload": {},
-            }
-        ],
-    )
-    return text, card
 
 
-def _handle_stop_intent(
-    settings: Any,
-    session_id: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目目标功能，请先检查配置。", None
-
-    repos = _safe_list_repos(settings)
-    try:
-        goals = goals_mod.list_goals(settings)
-    except svc.SupervisorServiceError:
-        return "现在没有在跑的目标。", None
-
-    active_goals = [g for g in goals if g.get("state") in _ACTIVE_GOAL_STATES]
-    if not active_goals:
-        return "现在没有在跑的目标。", None
-
-    matched_repo = _match_repo_mentioned_in_text(repos, raw_text)
-    target_goal: dict[str, Any] | None = None
-    if matched_repo is not None:
-        for g in active_goals:
-            if g.get("repo_id") == matched_repo.get("id"):
-                target_goal = g
-                break
-        if target_goal is None:
-            return f"「{matched_repo['name']}」现在没有在跑的目标。", None
-    else:
-        recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
-        if recent_id:
-            for g in active_goals:
-                if g.get("repo_id") == recent_id:
-                    target_goal = g
-                    break
-        if target_goal is None:
-            target_goal = active_goals[0]
-
-    repo = _find_repo_by_id(repos, str(target_goal.get("repo_id") or ""))
-    repo_name = str((repo or {}).get("name") or target_goal.get("title") or "当前项目")
-    if repo is not None:
-        _set_recent_repo(settings, session_id, str(repo["id"]))
-
-    text = f"要停止 {repo_name} 的目标吗？已经做好的改动会保留。"
-    card = create_action_card(
-        settings,
-        session_id=session_id,
-        title="确认停止目标",
-        text=text,
-        buttons=[
-            {
-                "label": "停止",
-                "action": "confirm_stop_goal",
-                "style": "primary",
-                "client_payload": {},
-                "server_payload": {
-                    "goal_id": str(target_goal["id"]),
-                    "repo_id": str(target_goal.get("repo_id") or ""),
-                    "repo_name": repo_name,
-                },
-            },
-            {
-                "label": "先不停",
-                "action": "cancel_action",
-                "style": "secondary",
-                "client_payload": {},
-                "server_payload": {"outcome": "先不停止，继续保持当前状态"},
-            },
-        ],
-    )
-    return text, card
 
 
-def _handle_resume_intent(
-    settings: Any,
-    session_id: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目目标功能，请先检查配置。", None
-
-    repos = _safe_list_repos(settings)
-    if not repos:
-        return "目前还没有项目，请先创建一个项目再继续。", None
-
-    try:
-        goals = goals_mod.list_goals(settings)
-    except svc.SupervisorServiceError:
-        goals = []
-
-    matched_repo = _match_repo_mentioned_in_text(repos, raw_text)
-    target_repo: dict[str, Any] | None = matched_repo
-    last_goal: dict[str, Any] | None = None
-
-    active_repo_ids = {str(r.get("id") or "") for r in repos}
-    if target_repo is not None:
-        repo_goals = [g for g in goals if g.get("repo_id") == target_repo.get("id")]
-        non_active = [g for g in repo_goals if g.get("state") not in _ACTIVE_GOAL_STATES]
-        last_goal = non_active[0] if non_active else (repo_goals[0] if repo_goals else None)
-    else:
-        recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
-        if recent_id and recent_id in active_repo_ids:
-            recent_goals = [g for g in goals if g.get("repo_id") == recent_id]
-            if recent_goals:
-                non_active = [g for g in recent_goals if g.get("state") not in _ACTIVE_GOAL_STATES]
-                last_goal = non_active[0] if non_active else recent_goals[0]
-                target_repo = _find_repo_by_id(repos, recent_id)
-        if last_goal is None and goals:
-            eligible_goals = [g for g in goals if str(g.get("repo_id") or "") in active_repo_ids]
-            non_active = [g for g in eligible_goals if g.get("state") not in _ACTIVE_GOAL_STATES]
-            last_goal = non_active[0] if non_active else (eligible_goals[0] if eligible_goals else None)
-            if last_goal is not None:
-                target_repo = _find_repo_by_id(repos, str(last_goal.get("repo_id") or ""))
-
-    if target_repo is None or last_goal is None:
-        return "之前还没有做过项目目标，请直接告诉我你想在哪个项目上做什么。", None
-
-    _set_recent_repo(settings, session_id, str(target_repo["id"]))
-    last_goal_text = str(last_goal.get("outcome") or "").strip() or DEFAULT_TIMED_GOAL_OUTCOME
-    short_title = _short_goal_title(last_goal_text)
-    prompt_text = f"要继续在 {target_repo['name']} 上做「{short_title}」吗？选一下这次跑多久："
-    return _build_duration_picker_card(
-        settings,
-        session_id,
-        target_repo,
-        last_goal_text,
-        title="继续之前的目标",
-        text=prompt_text,
-        cancel_outcome="已取消继续目标",
-    )
 
 
-def _handle_decider_timed_goal_intent(
-    settings: Any,
-    session_id: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if not svc.is_enabled(settings):
-        return "目前还没有开启项目目标功能，请先检查配置。", None
-
-    repos = _safe_list_repos(settings)
-    if not repos:
-        return _handle_start_timed_goal_intent(
-            settings,
-            session_id,
-            Intent(kind="start_timed_goal", duration_minutes=None, goal_text=raw_text),
-            raw_text,
-        )
-
-    timed_match = _TIMED_VERB_DURATION_RE.search(raw_text) or _DURATION_VERB_RE.search(raw_text)
-    clamped_dur, original_dur = _parse_duration_match(timed_match) if timed_match else (0, None)
-    duration_minutes = clamped_dur if clamped_dur > 0 else None
-    goal_text = _extract_goal_text(raw_text, verb_span=timed_match.span()) if timed_match else _strip_goal_edges(raw_text)
-
-    if duration_minutes is not None:
-        return _handle_start_timed_goal_intent(
-            settings,
-            session_id,
-            Intent(
-                kind="start_timed_goal",
-                duration_minutes=duration_minutes,
-                original_duration_minutes=original_dur,
-                goal_text=goal_text,
-                mentions_github=bool(_GITHUB_RE.search(raw_text)),
-            ),
-            raw_text,
-        )
-
-    target_repo = _match_repo_mentioned_in_text(repos, raw_text)
-    if target_repo is None:
-        recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
-        if recent_id:
-            target_repo = _find_repo_by_id(repos, recent_id)
-    if target_repo is None and len(repos) == 1:
-        target_repo = repos[0]
-
-    if target_repo is None:
-        return _build_pick_project_card(
-            settings,
-            session_id,
-            repos,
-            0,
-            goal_text or DEFAULT_TIMED_GOAL_OUTCOME,
-            prefix_text="在哪个项目上持续改进？",
-        )
-
-    _set_recent_repo(settings, session_id, str(target_repo["id"]))
-    return _build_duration_picker_card(
-        settings,
-        session_id,
-        target_repo,
-        goal_text or DEFAULT_TIMED_GOAL_OUTCOME,
-    )
 
 
-def _dispatch_decider_choice(
-    settings: Any,
-    session_id: str,
-    choice: str,
-    raw_text: str,
-) -> tuple[str, dict[str, Any] | None]:
-    if choice == "progress":
-        return _handle_progress_intent(settings, session_id, raw_text)
-    if choice == "stop":
-        return _handle_stop_intent(settings, session_id, raw_text)
-    if choice == "resume":
-        return _handle_resume_intent(settings, session_id, raw_text)
-    if choice == "create_project":
-        return _handle_create_project_intent(
-            settings,
-            session_id,
-            Intent(
-                kind="create_project",
-                project_name=None,
-                mentions_github=bool(_GITHUB_RE.search(raw_text)),
-            ),
-        )
-    if choice == "timed_goal":
-        return _handle_decider_timed_goal_intent(settings, session_id, raw_text)
-    return "", None
 
 
 def has_pending_skip_decider(settings: Any, session_id: str, text: str) -> bool:
