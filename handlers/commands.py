@@ -1823,14 +1823,15 @@ async def _unwatch(msg, port, _runner, settings, arg):
 async def _teammate(msg, port, _runner, settings, arg):
     """Inspect or configure the Always-On Teammate sentry."""
     from personal_tools.sentry import run_teammate_command
-    res = run_teammate_command(settings, arg or "")
+    res = await asyncio.to_thread(run_teammate_command, settings, arg or "")
     await port.reply(msg, res)
 
 
 async def _pulse(msg, port, _runner, settings, arg):
     """Generate teammate daily morning or evening pulse."""
     from personal_tools.sentry import teammate_daily_pulse
-    res = teammate_daily_pulse(
+    res = await asyncio.to_thread(
+        teammate_daily_pulse,
         settings,
         mode=(arg or "auto").strip().lower(),
         operator_id=msg.operator_id,

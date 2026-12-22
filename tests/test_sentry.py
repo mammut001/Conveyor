@@ -36,6 +36,7 @@ from personal_tools.sentry import (
     run_sentry_patrol,
     run_teammate_command,
     send_owner_feishu,
+    teammate_check_tool,
     teammate_daily_pulse,
     teammate_status_text,
 )
@@ -710,6 +711,38 @@ class TestSentryEngine(unittest.TestCase):
 
         check_res = run_teammate_command(self.settings, "check")
         self.assertIn("实时系统巡检完成", check_res)
+
+    def test_teammate_check_tool_does_not_block_heartbeat(self):
+        """A patched checker sleeping 0.3s must leave the event loop free."""
+
+        async def scenario():
+            beats = 0
+            started = asyncio.Event()
+
+            async def heartbeat():
+                nonlocal beats
+                started.set()
+                while True:
+                    beats += 1
+                    await asyncio.sleep(0.05)
+
+            def slow_checker(*_args, **_kwargs):
+                time.sleep(0.3)
+                return [], []
+
+            pulse = asyncio.create_task(heartbeat())
+            await started.wait()
+            before = beats
+            with patch("personal_tools.sentry.run_sentry_patrol", side_effect=slow_checker):
+                result = await teammate_check_tool(self.settings, "")
+            during = beats - before
+            pulse.cancel()
+            await asyncio.gather(pulse, return_exceptions=True)
+            self.assertGreaterEqual(during, 3)
+            self.assertTrue(result.ok)
+            self.assertIn("实时系统巡检完成", result.text)
+
+        asyncio.run(scenario())
 
     def test_check_and_status_list_alerts_in_chinese(self):
         alert = SentryAlert(

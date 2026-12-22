@@ -7,6 +7,7 @@ fingerprint-based deduplication, cooldown gates, and multi-channel delivery
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -613,13 +614,14 @@ async def teammate_status_tool(settings: Settings, _arg: str, **_kwargs: Any) ->
 
 async def teammate_check_tool(settings: Settings, _arg: str, **_kwargs: Any) -> ToolResult:
     """Run immediate proactive sentry patrol."""
-    return ToolResult(ok=True, text=run_teammate_command(settings, "check"))
+    return ToolResult(ok=True, text=await asyncio.to_thread(run_teammate_command, settings, "check"))
 
 
 async def teammate_pulse_tool(settings: Settings, arg: str, **_kwargs: Any) -> ToolResult:
     """Generate teammate daily morning/evening pulse."""
     mode = arg.strip().lower() if arg.strip() else "auto"
-    return ToolResult(ok=True, text=teammate_daily_pulse(settings, mode=mode))
+    text = await asyncio.to_thread(teammate_daily_pulse, settings, mode=mode)
+    return ToolResult(ok=True, text=text)
 
 
 async def teammate_pause_tool(settings: Settings, arg: str, **_kwargs: Any) -> ToolResult:
@@ -634,6 +636,6 @@ async def teammate_resume_tool(settings: Settings, _arg: str, **_kwargs: Any) ->
 
 async def teammate_run_tool(settings: Settings, arg: str, **_kwargs: Any) -> ToolResult:
     """Execute generic teammate subcommand."""
-    return ToolResult(ok=True, text=run_teammate_command(settings, arg))
+    return ToolResult(ok=True, text=await asyncio.to_thread(run_teammate_command, settings, arg))
 
 
