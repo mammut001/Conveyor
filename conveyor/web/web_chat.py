@@ -1045,7 +1045,7 @@ def build_history(
 def _goal_web_driver(msg: InboundMessage, settings: Any, runner: Any) -> Any:
     """Queue-backed /goal driver whose iterations and progress land in this web session."""
     from conveyor.agents import goal_loop
-    from conveyor.entrypoints.web_console import WebOutbound
+    from conveyor.web.console.outbound import WebOutbound
 
     durable = session_identity(msg.channel, msg.chat_id, msg.operator_id)
     notifier = WebOutbound(settings, durable)

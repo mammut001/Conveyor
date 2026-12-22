@@ -6,21 +6,18 @@ import argparse
 import asyncio
 import gzip
 import hmac
-import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
-import shutil
-import socket
 import sqlite3
 import sys
 import threading
 import time
 import uuid
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -36,20 +33,28 @@ from conveyor.agents.agents import AgentError
 from conveyor.desktop.live_screen import LiveScreen, LiveScreenError
 from conveyor.web.web_control import WebControl
 from conveyor.core.transcript_store import session_identity
+from conveyor.web.console.auth import (
+    AuthFailureLimiter,
+    _int_env_or,
+)
+from conveyor.web.console.outbound import (
+    WebOutbound,
+)
+from conveyor.web.console.server import (
+    WebConsoleServer,
+)
+from conveyor.web.console.startup import (
+    _is_private_bind,
+    _serve_extra_address,
+    _validate_extra_host,
+    start_extra_listeners,
+    validate_codex_bin,
+    validate_web_config,
+)
 
 logger = logging.getLogger("conveyor.web")
 MAX_BODY_BYTES = 65_536
 
-
-def _int_env_or(name: str, default: int) -> int:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        logger.warning("Ignoring non-numeric %s=%r", name, raw)
-        return default
 
 # Newest messages returned by GET /api/sessions/<id> (polled by the page).
 SESSION_DETAIL_MESSAGE_LIMIT = 200
@@ -83,309 +88,6 @@ FEATURE_OFF_ERRORS = {
     "webhooks_disabled": "webhooks are disabled (set CONVEYOR_WEBHOOKS_ENABLED=true and CONVEYOR_ROUTINES_ENABLED=true)",
     "chat_disabled": "chat tier is disabled (set CONVEYOR_CHAT_MODE and CONVEYOR_CHAT_*)",
 }
-
-
-class WebOutbound:
-    """Outbound port for Web Console requests.
-
-    Routes replies to TranscriptStore (for browser chat UI persistence)
-    and emits real-time events via emit_event.
-    """
-
-    supports_inline_buttons = False
-    supports_attachments = False
-    wait_for_job = False
-
-    def __init__(
-        self,
-        settings: Any = None,
-        durable_session_id: str = "",
-        *,
-        is_codex: bool = False,
-        prompt: str = "",
-    ) -> None:
-        self.settings = settings
-        self.durable_session_id = durable_session_id
-        self.is_codex = is_codex
-        self.prompt = prompt
-        self.last_job: Any = None
-        self.turn_id = uuid.uuid4().hex
-        self._delivered_final = False
-        self._user_persisted = False
-        self.handles_transcript_directly = True
-
-    def on_job_submitted(self, job: Any) -> None:
-        self.last_job = job
-
-    def persist_request(self, msg: InboundMessage, text: str | None = None) -> None:
-        """Store the session row and the owner's message before any model call.
-
-        A failed model call must not lose the owner's question: once the request
-        is accepted the session exists, so the transcript keeps the question and
-        the failure reason after a reload instead of 404-ing.
-        """
-        if self._user_persisted or not self.settings or not self.durable_session_id:
-            return
-        user_text = (text if text is not None else (self.prompt or msg.text)) or ""
-        if not user_text.strip():
-            return
-        try:
-            from conveyor.core.transcript_store import get_transcript_store
-            get_transcript_store(self.settings).append(
-                self.durable_session_id, "user", user_text, kind="chat",
-                channel=msg.channel, operator_id=msg.operator_id, source_chat_id=msg.chat_id,
-            )
-            self._user_persisted = True
-        except Exception:
-            logger.exception("Failed to persist web task request to TranscriptStore")
-
-    def note_provider_failure(self, msg: InboundMessage, text: str) -> None:
-        """Keep the question plus a plain-Chinese reason when the model call failed.
-
-        The 提问 request is accepted (202) before the model answers, so the
-        session detail must show what failed; otherwise the owner reloads into a
-        session that does not exist and the question is gone.
-        """
-        if not self.settings or not self.durable_session_id:
-            return
-        self.persist_request(msg)
-        if self._delivered_final or not text:
-            return
-        self._delivered_final = True
-        try:
-            from conveyor.core.transcript_store import get_transcript_store
-            get_transcript_store(self.settings).append(
-                self.durable_session_id, "assistant", text, kind="error",
-                channel=msg.channel, operator_id=msg.operator_id, source_chat_id=msg.chat_id,
-            )
-        except Exception:
-            logger.exception("Failed to persist web task failure to TranscriptStore")
-
-    def record_task_turn(self, msg: InboundMessage, job_id: str, user_text: str, assistant_text: str) -> None:
-        """Keep a finished task run's request and final answer in the session transcript."""
-        if not self.settings or not self.durable_session_id:
-            return
-        from conveyor.core.transcript_store import get_transcript_store
-        store = get_transcript_store(self.settings)
-        if self._user_persisted:
-            # The request was stored when it was accepted; only the answer is new.
-            store.append(
-                self.durable_session_id, "assistant", assistant_text or "",
-                job_id=job_id, kind="codex", channel=msg.channel,
-                operator_id=msg.operator_id, source_chat_id=msg.chat_id,
-            )
-            return
-        store.append_turn(
-            self.durable_session_id, user_text or "", assistant_text or "",
-            job_id=job_id, kind="codex", channel=msg.channel,
-            operator_id=msg.operator_id, source_chat_id=msg.chat_id,
-        )
-
-    async def reply(self, msg: InboundMessage, text: str) -> str | None:
-        if text in ("💭 …", "⏳ 收到，处理中...", "⏳ 收到, 处理中..."):
-            return "web-placeholder"
-        if self.is_codex:
-            return "web-reply"
-        self._persist_turn(msg, text, kind="chat")
-        return "web-reply"
-
-    async def send_new(self, msg: InboundMessage, text: str) -> str | None:
-        if self.is_codex:
-            return "web-event"
-        self._persist_turn(msg, text, kind="chat")
-        return "web-event"
-
-    async def edit_progress(self, msg: InboundMessage, _placeholder_id: str, text: str) -> bool:
-        if self.is_codex:
-            return True
-        # Streaming chunk: ends with " ▍" or is intermediate search status
-        if text.endswith(" ▍") or text.startswith("🔎 搜索：") or text.startswith("↪️"):
-            clean = text[:-2].strip() if text.endswith(" ▍") else text
-            if self.settings:
-                try:
-                    from conveyor.agents.agent_events import emit_event
-                    emit_event(
-                        self.settings,
-                        "assistant.delta",
-                        self.turn_id,
-                        {"text": clean},
-                        session_id=msg.chat_id,
-                    )
-                except Exception:
-                    logger.debug("Could not emit assistant.delta", exc_info=True)
-            return True
-        # Final answer delivered via edit_progress
-        self._persist_turn(msg, text, kind="chat")
-        return True
-
-    async def reply_with_buttons(self, msg: InboundMessage, text: str, _buttons: list[list[dict]]) -> str | None:
-        return await self.reply(msg, text)
-
-    async def send_image(self, _chat_id: str, _image_path: str, *, caption: str | None = None) -> None:
-        return None
-
-    def _persist_turn(self, msg: InboundMessage, text: str, *, kind: str = "chat") -> None:
-        if self._delivered_final or not self.settings or not self.durable_session_id:
-            return
-        self._delivered_final = True
-        user_text = self.prompt or msg.text
-        try:
-            from conveyor.core.transcript_store import get_transcript_store
-            store = get_transcript_store(self.settings)
-            if self._user_persisted:
-                store.append(
-                    self.durable_session_id, "assistant", text, kind=kind,
-                    channel=msg.channel, operator_id=msg.operator_id, source_chat_id=msg.chat_id,
-                )
-            else:
-                store.append_turn(
-                    self.durable_session_id,
-                    user_text,
-                    text,
-                    channel=msg.channel,
-                    operator_id=msg.operator_id,
-                    source_chat_id=msg.chat_id,
-                    kind=kind,
-                )
-        except Exception:
-            logger.exception("Failed to persist web turn to TranscriptStore")
-        try:
-            from conveyor.agents.agent_events import emit_event
-            emit_event(
-                self.settings,
-                "assistant.completed",
-                self.turn_id,
-                {"text": text},
-                session_id=msg.chat_id,
-            )
-        except Exception:
-            logger.debug("Failed to emit assistant.completed", exc_info=True)
-
-
-class AuthFailureLimiter:
-    """Per-address limiter for failed bearer-token attempts.
-
-    The console has one shared token and no per-user identity, so a wrong
-    token is rejected immediately and repeated failures from one address are
-    answered with 429 instead. Every failure is logged, which the previous
-    gate did not do at all.
-    """
-
-    def __init__(self, *, max_failures: int = 20, window_seconds: float = 300.0) -> None:
-        self.max_failures = max(1, int(max_failures))
-        self.window_seconds = max(1.0, float(window_seconds))
-        self._failures: dict[str, list[float]] = {}
-        self._lock = threading.Lock()
-
-    def _recent(self, key: str, now: float) -> list[float]:
-        kept = [t for t in self._failures.get(key, ()) if now - t < self.window_seconds]
-        if kept:
-            self._failures[key] = kept
-        else:
-            self._failures.pop(key, None)
-        return kept
-
-    def blocked(self, key: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            return len(self._recent(key, now)) >= self.max_failures
-
-    def record_failure(self, key: str) -> int:
-        now = time.monotonic()
-        with self._lock:
-            recent = self._recent(key, now)
-            recent.append(now)
-            self._failures[key] = recent
-            return len(recent)
-
-    def clear(self, key: str) -> None:
-        with self._lock:
-            self._failures.pop(key, None)
-
-
-class WebConsoleServer(ThreadingHTTPServer):
-    daemon_threads = True
-
-    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], *,
-                 control: WebControl, loop: asyncio.AbstractEventLoop, token: str) -> None:
-        super().__init__(address, handler)
-        self.control = control
-        self.loop = loop
-        self.token = token
-        self.auth_limiter = AuthFailureLimiter(
-            max_failures=_int_env_or("CONVEYOR_WEB_AUTH_MAX_FAILURES", 20),
-            window_seconds=_int_env_or("CONVEYOR_WEB_AUTH_WINDOW_SECONDS", 300),
-        )
-        # Controls without settings (tests, minimal embeds) get a disabled screen.
-        self.live_screen = LiveScreen(getattr(control, "settings", None))
-        # Screens of agents that have their own desktop, created on first use.
-        self._agent_screens: dict[str, LiveScreen] = {}
-        self._agent_screens_lock = threading.Lock()
-        self._active_routine_runs: set[int] = set()
-        self._hook_last_accepted: dict[str, float] = {}
-        self._rate_limit_lock = threading.Lock()
-        # Lazily initialize workflow schemas once per server, not on each UI poll.
-        # Individual store operations still open per-request SQLite connections.
-        self._workflow_store_lock = threading.Lock()
-        self._workflow_store: Any | None = None
-        # G4 startup sweep: orphaned credential-bearing profiles are deleted.
-        if (__import__("os").environ.get("CONVEYOR_BROWSER_AUTH_SESSIONS") == "1"
-                and getattr(control, "settings", None) is not None
-                and getattr(control.settings, "codex_memory_root", None)):
-            from conveyor.browser.browser_auth_sessions import manager_for
-            manager_for(control.settings)
-
-    def workflow_store(self) -> Any:
-        with self._workflow_store_lock:
-            if self._workflow_store is None:
-                from conveyor.automation.durable_workflows import WorkflowStore
-                self._workflow_store = WorkflowStore(self.control.settings)
-            return self._workflow_store
-
-
-    def screen_for(self, agent_id: str) -> LiveScreen | None:
-        """The screen an agent's Computer tab shows; None for an unknown agent.
-
-        An agent with its own desktop gets that display and its own takeover
-        scope. Every other agent, and no agent at all, is the host's desktop.
-        """
-        from conveyor.agents import agents
-
-        settings = getattr(self.control, "settings", None)
-        if not agent_id or not agents.enabled(settings):
-            return self.live_screen
-        agent = agents.AgentStore(settings).get(agent_id)
-        if agent is None or agent["archived"]:
-            return None
-        display = agent["display"]
-        if display is None or not agents.desktops_enabled(settings):
-            return self.live_screen
-        key = f"{agent_id}:{display}"
-        with self._agent_screens_lock:
-            screen = self._agent_screens.get(key)
-            if screen is None:
-                screen = LiveScreen(
-                    settings, display=f":{display}",
-                    xauthority=str(agents.client_xauthority_path()),
-                    scope=agents.takeover_scope(agent_id),
-                )
-                self._agent_screens[key] = screen
-            return screen
-
-    def handle_error(self, request: Any, client_address: Any) -> None:
-        error = sys.exc_info()[1]
-        if isinstance(error, (BrokenPipeError, ConnectionResetError)):
-            logger.debug("Web client disconnected: %s", client_address[0])
-            return
-        super().handle_error(request, client_address)
-
-    def server_close(self) -> None:
-        try:
-            from conveyor.agents import supervisor_service
-            supervisor_service.stop_server_worker(self)
-        except Exception:
-            logger.debug("Supervisor worker stop during server_close failed", exc_info=True)
-        super().server_close()
 
 
 class WebConsoleHandler(BaseHTTPRequestHandler):
@@ -2773,123 +2475,6 @@ class WebConsoleHandler(BaseHTTPRequestHandler):
         data = path.read_bytes()
         self._headers(HTTPStatus.OK, "image/png", len(data))
         self.wfile.write(data)
-
-
-def validate_web_config(settings: Any) -> None:
-    if not settings.conveyor_web_enabled:
-        raise RuntimeError("CONVEYOR_WEB_ENABLED is not true")
-    token = settings.conveyor_web_token or ""
-    if len(token) < 32:
-        raise RuntimeError("CONVEYOR_WEB_TOKEN must contain at least 32 characters")
-    if not (1 <= int(settings.conveyor_web_port) <= 65535):
-        raise RuntimeError("CONVEYOR_WEB_PORT is invalid")
-    host = str(getattr(settings, "conveyor_web_host", "") or "").strip()
-    if host and not _is_private_bind(host) and not getattr(settings, "conveyor_web_allow_plaintext", False):
-        raise RuntimeError(
-            f"CONVEYOR_WEB_HOST={host} is not a loopback or private address. The console serves "
-            "plain HTTP, so the bearer token would travel unencrypted. Terminate TLS in front of "
-            "it, bind a private address, or set CONVEYOR_WEB_ALLOW_PLAINTEXT=true to accept the risk."
-        )
-    for host in getattr(settings, "conveyor_web_extra_hosts", ()) or ():
-        _validate_extra_host(host)
-
-
-def _is_private_bind(host: str) -> bool:
-    """True for an address that cannot be reached from the open internet."""
-    if host.lower() in ("localhost", "localhost.localdomain"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        # A hostname may resolve anywhere; only literal private addresses qualify.
-        return False
-    return not (address.is_unspecified or address.is_global or address.is_multicast)
-
-
-def _validate_extra_host(host: str) -> None:
-    """Extra listeners serve plain HTTP, so they may only sit on a private address.
-
-    A VPN interface (WireGuard, Tailscale) encrypts the hop; a wildcard or a
-    public address would put the bearer token on the open internet.
-    """
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        raise RuntimeError(f"CONVEYOR_WEB_EXTRA_HOSTS entry is not an IP address: {host}") from None
-    if address.is_unspecified or address.is_global or address.is_multicast:
-        raise RuntimeError(f"CONVEYOR_WEB_EXTRA_HOSTS must be private addresses, not {host}")
-
-
-def start_extra_listeners(server: "WebConsoleServer", settings: Any) -> list[threading.Thread]:
-    """Accept on each extra address and hand connections to the same server.
-
-    One server object keeps one LiveScreen, one rate limiter and one set of
-    routine runs no matter which address a request arrived on.
-    """
-    port = int(settings.conveyor_web_port)
-    threads = []
-    for host in getattr(settings, "conveyor_web_extra_hosts", ()) or ():
-        if host == settings.conveyor_web_host:
-            continue
-        thread = threading.Thread(
-            target=_serve_extra_address, args=(server, host, port),
-            name=f"conveyor-web-http-{host}", daemon=True,
-        )
-        thread.start()
-        threads.append(thread)
-    return threads
-
-
-def _serve_extra_address(server: "WebConsoleServer", host: str, port: int) -> None:
-    listener = None
-    announced = False
-    while listener is None:
-        try:
-            listener = socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
-        except OSError as exc:
-            # The VPN interface may come up after this service; keep trying.
-            if not announced:
-                logger.warning("Web Console cannot bind %s:%d yet (%s); retrying", host, port, exc)
-                announced = True
-            time.sleep(5)
-    logger.info("Conveyor Web Console also listening on http://%s:%d", host, port)
-    with listener:
-        while True:
-            try:
-                request, client_address = listener.accept()
-            except OSError:
-                return
-            # Same steps as BaseServer._handle_request_noblock.
-            try:
-                if server.verify_request(request, client_address):
-                    server.process_request(request, client_address)
-                else:
-                    server.shutdown_request(request)
-            except Exception:
-                server.handle_error(request, client_address)
-                server.shutdown_request(request)
-
-
-def validate_codex_bin(settings: Any) -> None:
-    backend = os.getenv("CONVEYOR_AGENT_BACKEND", "codex").strip().lower()
-    if backend in ("pi", "pi-agent", "pi_agent") and getattr(settings, "codex_bin", "codex") == "codex":
-        pi_bin = os.getenv("CONVEYOR_PI_BIN", "pi").strip() or "pi"
-        resolved = shutil.which(pi_bin) if os.path.sep not in pi_bin else (pi_bin if Path(pi_bin).is_file() else None)
-        if not resolved:
-            raise RuntimeError(f"CONVEYOR_PI_BIN not found: {pi_bin}")
-        return
-    codex_bin = getattr(settings, "codex_bin", "") or ""
-    if not codex_bin:
-        raise RuntimeError(f"CODEX_BIN not found: {codex_bin}")
-    resolved = None
-    if os.path.sep in codex_bin or (os.path.altsep and os.path.altsep in codex_bin):
-        path = Path(codex_bin).expanduser()
-        if path.is_file() and os.access(path, os.X_OK):
-            resolved = str(path)
-    else:
-        resolved = shutil.which(codex_bin)
-    if not resolved:
-        raise RuntimeError(f"CODEX_BIN not found: {codex_bin}")
 
 
 def run_console(
