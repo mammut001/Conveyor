@@ -212,7 +212,6 @@ COMMANDS_NAMES = (
     'parse_conversation_control',
     'resolve_restart_alias',
     'run_command',
-    'truncate',
 )
 
 COMMAND_TABLE_KEYS = (

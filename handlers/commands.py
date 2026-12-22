@@ -10,7 +10,6 @@ entry from their set_my_commands / help text.
 """
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,26 +17,7 @@ from typing import Awaitable, Callable
 
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.config import Settings
-from conveyor.core.redaction import truncate
 from runner import CodexRunner
-from scripts.auto_maintain import run_maintenance
-from scripts.diagnostics import diagnostics_report
-from scripts.doctor import (
-    check_disk,
-    check_latest_job,
-    check_runtime_dirs,
-    check_workspace,
-)
-from scripts.harness_common import check_provider_models, check_systemd_active
-from scripts.job_audit import run_job_audit
-from scripts.log_summary import summarize_log
-from scripts.metadata_report import metadata_report
-from scripts.metrics_report import metrics_report
-from scripts.rate_limit_report import rate_limit_report
-from scripts.security_audit import run_security_audit
-from scripts.smoke import run_smoke
-from scripts.edit_harness import run_edit_harness
-from scripts.health_snapshot import health_snapshot
 from handlers import ops as ops_handlers
 from handlers import goal_commands as goal_cmds
 from handlers.tools.restart_aliases import RESTART_USAGE, resolve_restart_alias
@@ -180,6 +160,32 @@ from handlers.command_groups.help import (
     TOOL_REGISTRY,
     DangerLevel,
 )
+from handlers.command_groups.host_reports import (
+    _maintain,
+    _doctor,
+    _diag,
+    _security,
+    _ratelimit,
+    _audit,
+    _log,
+    _meta,
+    _metrics,
+    _health_summary,
+    _health,
+    _smoke,
+    _editcheck,
+)
+from handlers.command_groups.host_tools import (
+    _diagnose,
+    _restart,
+    _audit_tools,
+    _deploy_status,
+    _deploy_verify,
+    _tool_disk,
+    _tool_logs,
+    _tool_service_status,
+    _tool_git_status,
+)
 
 # Mirrors runner-side constants; keep near command logic that needs them.
 DATE_ARG_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -231,180 +237,6 @@ async def _jobs(msg, port, runner, _settings, arg):
 async def _clean(msg, port, runner, _settings, arg):
     keep = _int_arg(arg, default=20, lo=1, hi=200)
     await port.reply(msg, await runner.clean_old_jobs(keep))
-
-
-async def _maintain(msg, port, _runner, settings, arg):
-    keep = _int_arg(arg, default=50, lo=1, hi=500)
-    try:
-        outcome = await run_maintenance(".env", "conveyor-telegram-bot", clean_threshold=100, keep=keep)
-    except Exception as exc:
-        await port.reply(msg, f"maintain 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, outcome.summary)
-
-
-async def _doctor(msg, port, _runner, settings, _arg):
-    results = [
-        check_systemd_active("conveyor-telegram-bot"),
-        check_workspace(settings),
-        check_provider_models(settings),
-        check_disk(settings.codex_task_root),
-    ]
-    results.extend(check_runtime_dirs(settings))
-    results.extend(check_latest_job(settings))
-    lines = [r.line() for r in results]
-    await port.reply(msg, "\n".join(lines))
-
-
-async def _diag(msg, port, _runner, _settings, arg):
-    since = _join_arg(arg) or "1 hour ago"
-    try:
-        text = diagnostics_report(".env", "conveyor-telegram-bot", since, metrics_limit=20)
-    except Exception as exc:
-        await port.reply(msg, f"diag 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, text)
-
-
-async def _security(msg, port, _runner, _settings, arg):
-    since = _join_arg(arg) or "1 hour ago"
-    try:
-        results = run_security_audit(".env", "conveyor-telegram-bot", since)
-    except Exception as exc:
-        await port.reply(msg, f"security 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, "\n".join(r.line() for r in results))
-
-
-async def _ratelimit(msg, port, _runner, _settings, arg):
-    limit = _int_arg(arg, default=5, lo=1, hi=20)
-    await port.reply(msg, rate_limit_report(".env", limit))
-
-
-async def _audit(msg, port, _runner, _settings, arg):
-    stale = _int_arg(arg, default=90, lo=1, hi=24 * 60)
-    try:
-        results = run_job_audit(".env", stale)
-    except Exception as exc:
-        await port.reply(msg, f"audit 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, "\n".join(r.line() for r in results))
-
-
-async def _log(msg, port, _runner, _settings, arg):
-    selector = _join_arg(arg) or "latest"
-    try:
-        text = summarize_log(".env", selector, limit=12)
-    except Exception as exc:
-        await port.reply(msg, f"log 没读成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, text)
-
-
-async def _meta(msg, port, _runner, _settings, arg):
-    selector = _join_arg(arg) or "latest"
-    try:
-        text = metadata_report(".env", selector)
-    except Exception as exc:
-        await port.reply(msg, f"meta 没读成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, text)
-
-
-async def _metrics(msg, port, _runner, _settings, arg):
-    limit = _int_arg(arg, default=20, lo=1, hi=100)
-    await port.reply(msg, metrics_report(".env", limit))
-
-
-def _health_summary(snapshot: dict) -> str:
-    latest = snapshot.get("latest_job") if isinstance(snapshot.get("latest_job"), dict) else {}
-    metrics = snapshot.get("metrics") if isinstance(snapshot.get("metrics"), dict) else {}
-    checks = snapshot.get("checks") if isinstance(snapshot.get("checks"), dict) else {}
-    offline = checks.get("offline_harnesses", [])
-    offline_status = " ".join(
-        f"{item.get('name')}={'ok' if item.get('ok') else 'fail'}"
-        for item in offline
-        if isinstance(item, dict)
-    ) or "none"
-    triage = snapshot.get("triage") if isinstance(snapshot.get("triage"), list) else []
-    failed_checks = [
-        item
-        for group in checks.values()
-        if isinstance(group, list)
-        for item in group
-        if isinstance(item, dict) and not item.get("ok")
-    ]
-    if not snapshot.get("ok"):
-        lines = ["Health: failed"]
-        if failed_checks:
-            lines.append("Failing checks:")
-            lines.extend(f"- {item.get('name', 'check')}: {item.get('detail', '')}" for item in failed_checks[:6])
-        if triage:
-            lines.append("Triage:")
-            lines.extend(str(item) for item in triage[:4])
-        else:
-            lines.append("Triage: Run /diag for details.")
-        lines.append(
-            f"Recent: jobs={metrics.get('count', 0)} success={metrics.get('success_rate', 0)}%"
-            f" rate_limits={metrics.get('rate_limit_hits', 0)}"
-        )
-        return "\n".join(lines)
-
-    lines = [
-        f"Health: {'ok' if snapshot.get('ok') else 'failed'}",
-        f"Latest: {latest.get('id', '(none)')} · {latest.get('state', 'unknown')} · {latest.get('summary', '')}",
-        f"Recent: jobs={metrics.get('count', 0)} success={metrics.get('success_rate', 0)}%"
-        f" rate_limits={metrics.get('rate_limit_hits', 0)}",
-        f"Offline: {offline_status}",
-    ]
-    if triage:
-        lines.append("Triage:")
-        lines.extend(str(item) for item in triage[:4])
-    else:
-        lines.append("Triage: No failing checks.")
-    return "\n".join(lines)
-
-
-async def _health(msg, port, _runner, _settings, arg):
-    raw = arg.lower().split()
-    compact_json = "json" in raw
-    full = "full" in raw
-    try:
-        snapshot = health_snapshot(
-            ".env",
-            "conveyor-telegram-bot",
-            "1 hour ago",
-            metrics_limit=20,
-            include_security=full and "nosecurity" not in raw,
-            include_offline=full,
-        )
-    except Exception as exc:
-        await port.reply(msg, f"health 没跑成：{truncate(str(exc), 1200)}")
-        return
-    if compact_json:
-        await port.reply(msg, json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")))
-        return
-    await port.reply(msg, _health_summary(snapshot))
-
-
-async def _smoke(msg, port, _runner, _settings, _arg):
-    await port.reply(msg, "开始 smoke。它会跑一条最小 Codex 端到端测试。")
-    try:
-        code = await run_smoke(".env", "conveyor-telegram-bot", notify=False)
-    except Exception as exc:
-        await port.reply(msg, f"smoke 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, "smoke 通过。" if code == 0 else "smoke 失败，发 /doctor 看细节。")
-
-
-async def _editcheck(msg, port, _runner, _settings, _arg):
-    await port.reply(msg, "开始 editcheck。它会建临时 repo，让 Codex 真改一个文件，然后自动验收和清理。")
-    try:
-        outcome = await run_edit_harness(".env", notify=False)
-    except Exception as exc:
-        await port.reply(msg, f"editcheck 没跑成：{truncate(str(exc), 1200)}")
-        return
-    await port.reply(msg, outcome.summary)
 
 
 async def _memory(msg, port, runner, _settings, arg):
@@ -463,228 +295,6 @@ async def _journal(msg, port, runner, _settings, arg):
         size = path.stat().st_size
         lines.append(f"  {path.name}  ({size} bytes)")
     await port.reply(msg, "\n".join(lines))
-
-
-async def _diagnose(msg, port, runner, settings, arg):
-    from handlers.tools.runner import handle_diagnose_command
-    await handle_diagnose_command(msg, port, runner, settings, arg)
-
-
-async def _restart(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import _invoke_tool
-    unit = resolve_restart_alias(arg)
-    if unit is None:
-        await port.reply(msg, RESTART_USAGE)
-        return
-    await _invoke_tool(msg, port, settings, "service_restart", unit)
-
-
-async def _audit_tools(msg, port, _runner, settings, arg):
-    from handlers.tools.audit import read_audit_tail
-    from conveyor.core.redaction import redact_text, truncate
-    n = _int_arg(arg.strip().split()[0] if arg.strip() else "", default=10, lo=1, hi=50)
-    records = read_audit_tail(settings, n)
-    if not records:
-        await port.reply(msg, "暂无工具审计日志。")
-        return
-    lines = [f"工具审计 (最近 {len(records)} 条):", ""]
-    for rec in records:
-        ts = rec.get("timestamp", "?")
-        action = rec.get("action", "?")
-        tool = rec.get("tool_name", "?")
-        danger = rec.get("danger", "?")
-        arg_preview = rec.get("arg", "")
-        line = f"  {ts} | {action} | {tool} ({danger})"
-        if arg_preview:
-            line += f" arg={arg_preview}"
-        lines.append(truncate(redact_text(line), 500))
-    lines.append("\n路径: audit/tools.log（已 redact）")
-    await port.reply(msg, truncate("\n".join(lines)))
-
-
-async def _deploy_status(msg, port, _runner, settings, _arg):
-    """Show last deploy status from .deploy-status.json + live service info."""
-    import subprocess
-    import shutil
-    from pathlib import Path
-
-    status_file = Path(".deploy-status.json")
-    lines = ["📦 部署状态", ""]
-
-    # Read .deploy-status.json
-    if status_file.exists():
-        try:
-            data = json.loads(status_file.read_text(encoding="utf-8"))
-            lines.append(f"部署时间: {data.get('deployed_at', '—')}")
-            lines.append(f"来源: {data.get('source', '—')}")
-            lines.append(f"Git SHA: {data.get('git_sha', '—')}")
-            ref = data.get("git_ref", "")
-            if ref:
-                lines.append(f"Git Ref: {ref}")
-            run_id = data.get("run_id", "")
-            if run_id:
-                lines.append(f"Run ID: {run_id}")
-            lines.append(f"Smoke: {data.get('smoke', '—')}")
-            svc = data.get("services", {})
-            lines.append(f"Telegram: {svc.get('telegram', '—')}")
-            lines.append(f"Feishu: {svc.get('feishu', '—')}")
-            if data.get("rollback_attempted"):
-                lines.append("⚠️ 上次部署触发了回滚")
-        except (json.JSONDecodeError, OSError) as exc:
-            lines.append(f"状态文件读取失败: {exc}")
-    else:
-        lines.append("暂无部署状态记录")
-
-    # Live runtime info
-    lines.append("")
-    lines.append("── 当前运行时 ──")
-
-    # Git info
-    try:
-        sha = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-        lines.append(f"当前 Git SHA: {sha}")
-    except Exception:
-        lines.append("当前 Git SHA: (unknown)")
-
-    try:
-        ref = subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-        lines.append(f"当前分支: {ref}")
-    except Exception:
-        pass
-
-    # Progress mode
-    lines.append(f"Progress mode: {settings.conveyor_progress_mode}")
-
-    # Live service status (safe, read-only)
-    if shutil.which("systemctl"):
-        for svc_name in ("conveyor-telegram-bot", "conveyor-feishu-bot"):
-            try:
-                result = subprocess.run(
-                    ["systemctl", "is-active", svc_name],
-                    text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    timeout=5, check=False,
-                )
-                state = (result.stdout or "").strip() or "unknown"
-            except Exception:
-                state = "(timeout)"
-            lines.append(f"{svc_name}: {state}")
-    else:
-        lines.append("systemctl 不可用，服务状态未知")
-
-    await port.reply(msg, "\n".join(lines))
-
-
-async def _deploy_verify(msg, port, _runner, settings, _arg):
-    """P5.2 deployment-readiness check for desktop screenshot observe."""
-    import subprocess
-    from conveyor.desktop.desktop_screenshot import (
-        helper_configuration_error,
-        latest_screenshot_metadata,
-        resolve_helper_path,
-        resolve_screenshot_dir,
-    )
-    from handlers.tools.executors import exec_desktop_screenshot_status
-    from nodes.registry import list_nodes
-    from nodes.types import NodeStatus, NodeType
-
-    lines = ["P5.2/P5.3 Deploy Verify", ""]
-
-    try:
-        sha = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-        lines.append(f"Git SHA: {sha}")
-    except Exception:
-        lines.append("Git SHA: (unknown)")
-
-    helper_error = helper_configuration_error(settings)
-    if helper_error == "screenshot_helper_not_configured":
-        lines.append("Helper: not configured")
-    elif helper_error == "screenshot_helper_path_not_absolute":
-        lines.append("Helper: configured but path is not absolute")
-    else:
-        helper = resolve_helper_path(settings)
-        lines.append(f"Helper: configured ({helper})")
-
-    screenshot_dir = resolve_screenshot_dir(settings)
-    lines.append(
-        f"Screenshot dir: {'exists' if screenshot_dir.is_dir() else 'missing'} "
-        f"({screenshot_dir})"
-    )
-
-    from handlers.tools.observe_tools import upload_temp_dir_configuration_error, resolve_upload_temp_dir
-    temp_dir_err = upload_temp_dir_configuration_error(settings)
-    upload_dir = resolve_upload_temp_dir(settings)
-    if temp_dir_err:
-        lines.append(f"Upload temp dir: invalid ({temp_dir_err})")
-    else:
-        lines.append(
-            f"Upload temp dir: {'exists' if upload_dir.is_dir() else 'missing'} "
-            f"({upload_dir})"
-        )
-
-    latest = latest_screenshot_metadata(settings)
-    if latest:
-        lines.append(f"Latest metadata: {latest.get('screenshot_id', '?')}")
-        if latest.get("created_at"):
-            lines.append(f"  created: {latest['created_at']}")
-        if latest.get("bytes") is not None:
-            lines.append(f"  bytes: {latest['bytes']}")
-    else:
-        lines.append("Latest metadata: (none)")
-
-    desktop_nodes = [n for n in list_nodes(settings) if n.node_type == NodeType.DESKTOP]
-    if desktop_nodes:
-        node = desktop_nodes[0]
-        state = "online" if node.status == NodeStatus.ONLINE else "offline"
-        lines.append(f"Desktop node: {state} ({node.node_id})")
-    else:
-        lines.append("Desktop node: not enabled")
-
-    from conveyor.desktop.desktop_observe_requests import observe_requests_path
-
-    observe_path = observe_requests_path(settings)
-    lines.append(f"Observe request store: {observe_path}")
-
-    lines.extend([
-        "",
-        "This command does not capture a screenshot.",
-        "Local one-shot: python desktop_agent.py --observe-once",
-        "Remote observe: /observe_request (chat) + python desktop_agent.py --poll-observe (Mac)",
-        "",
-        "── Screenshot / observe status detail ──",
-    ])
-
-    status_text = await exec_desktop_screenshot_status(settings, "")
-    lines.append(status_text)
-    await port.reply(msg, truncate("\n".join(lines), 3500))
-
-
-async def _tool_disk(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "disk", arg))
-
-
-async def _tool_logs(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "logs", arg))
-
-
-async def _tool_service_status(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "service_status", arg))
-
-
-async def _tool_git_status(msg, port, _runner, settings, arg):
-    from handlers.tools.runner import run_tool
-    await port.reply(msg, await run_tool(settings, "git_status", arg))
 
 
 async def _context(msg, port, _runner, settings, _arg):
