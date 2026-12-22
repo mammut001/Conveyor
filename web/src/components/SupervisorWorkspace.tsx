@@ -1,4 +1,4 @@
-import { Fragment, FormEvent, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChatPanel, type TaskSuggestion } from './ChatPanel'
 import {
   NARROW_DISCUSSION_HINT,
@@ -19,806 +19,104 @@ import { SupervisorDiffView, useSupervisorDiff } from './SupervisorDiff'
 import { goalRoundTaskTitle, parseGoalRoundTask, goalRoundKey } from '../taskText'
 import { useMediaQuery } from '../ux/shellNav'
 import { readDispatchDraft, writeDispatchDraft } from './supDrafts'
-import type { WorkerCheck } from './WorkersPanel'
 // Only the project page uses these styles: ship them with its lazy chunk.
 import '../ux/supervisor.css'
 
-/** The subset of GET /api/workers the role badges need: does Pi actually work right now. */
-export type SupervisorWorkersData = {
-  workers?: Array<{ id: string; installed: boolean; last_check?: WorkerCheck | null }>
-  active?: string | null
-} | null
+import {
+  MISSING_WORKTREE_NOTE,
+  activityTimestamp,
+  formatShortTime,
+  isMissingWorktree,
+  shortSha,
+  worktreeBadgeInfo,
+} from '../supervisor/format'
+import {
+  DEPLOY_STAGE_ORDER,
+  ROLE_META,
+  SUP_ROLE_SHORT_LABELS,
+  supCoordinatorLabel,
+  supExecutionSwitchNotes,
+  supExecutorLabel,
+  supFriendlyTaskError,
+  supIsQuotaFailure,
+  supPrStatusLabel,
+  supResolvedRoleExecutorLabel,
+  supStageLabel,
+  supStateLabel,
+  supTaskRoleExecutors,
+} from '../supervisor/labels'
+import { pickMostRecentContext } from '../supervisor/landing'
+import { SupervisorRoleBar } from '../supervisor/RoleBar'
+import {
+  PROJECT_INTRO_DISMISSED_KEY,
+  computeFingerprint,
+  generateRequestId,
+  loadPendingDispatch,
+  loadSavedContext,
+  saveContext,
+  savePendingDispatch,
+} from '../supervisor/storage'
+import {
+  DIFF_VISIBLE_STATES,
+  MERGE_DONE_STATES,
+  WORKTREE_INFLIGHT_TASK_STATES,
+  isAttentionTask,
+  isTaskInWorktreeContext,
+  isTerminalTaskState,
+  normalizeChangedFiles,
+  onlyObjects,
+  taskNeedsValidationSetup,
+  taskResultNote,
+  taskStateLocksWorktree,
+} from '../supervisor/taskState'
+import type {
+  DeploymentStageKey,
+  PendingDispatch,
+  RoleOverrideEntry,
+  RoleOverrides,
+  SupervisorCapabilities,
+  SupervisorDeployment,
+  SupervisorExecution,
+  SupervisorNavigationRequest,
+  SupervisorRepo,
+  SupervisorRoleKey,
+  SupervisorTask,
+  SupervisorTaskDetail,
+  SupervisorWorkersData,
+  SupervisorWorktree,
+  WorktreeDataSnapshot,
+  WorktreeDraft,
+} from '../supervisor/types'
+import { SupervisorMissingWorktreeCard, SupervisorReadOnlyWorktreeCard } from '../supervisor/WorktreeCards'
 
-export type SupervisorExecutorModel = { id: string; name: string }
-
-export type SupervisorExecutorInfo = {
-  name: string
-  label: string
-  available: boolean
-  reason?: string
-  models?: SupervisorExecutorModel[]
-}
-
-export type SupervisorRoleConfig = {
-  executor: string
-  model: string | null
-  available: boolean
-  reason?: string
-}
-
-export type SupervisorRoleKey = 'analyst' | 'implementer' | 'reviewer'
-
-export type SupervisorCapabilities = {
-  enabled: boolean
-  missing_search_tools?: string[]
-  coordinator: { executor: string; model: string | null }
-  roles: Record<SupervisorRoleKey, SupervisorRoleConfig>
-  executors: SupervisorExecutorInfo[]
-  deployment: {
-    configured: boolean
-    can_start: boolean
-    reason?: string
-    source_machine?: string
-    target_machine?: string
-  }
-  source_machine?: string
-}
-
-export type SupervisorWorktree = {
-  id: string
-  path: string
-  branch: string
-  head: string
-  is_main: boolean
-  managed: boolean
-  locked: boolean
-  active_task_id?: string
-  active_task_state?: string | null
-  chat_session_id?: string
-  /** 创建工作目录的时间；老服务器不带这个字段，读的时候按「没有」处理。 */
-  created_at?: string
-  /** "ready" = 文件夹在位；"missing" = 文件夹丢了，改动还在分支上（可以「恢复工作目录」）。 */
-  state?: string
-  /** 文件夹丢了的快捷判断（老服务器不带这个字段，按在位处理）。 */
-  missing?: boolean
-  /** 文件夹丢了时：分支比主分支多出来的提交数。 */
-  ahead_of_base?: number
-}
-
-export type SupervisorRepo = {
-  id: string
-  name: string
-  path: string
-  worktrees: SupervisorWorktree[]
-  source_machine?: string
-  /** "env" = server admin configured, "repo" = owner picked, "none" = nothing selected. */
-  validation_source?: 'env' | 'repo' | 'none'
-  archived_at?: string | null
-}
-
-export type SupervisorTask = {
-  id: string
-  goal: string
-  repo_path?: string
-  worktree_path?: string
-  branch?: string
-  base_sha?: string
-  current_sha?: string
-  state: string
-  stage?: string
-  repair_round?: number
-  max_repair_rounds?: number
-  created_at?: string
-  updated_at?: string
-  error?: string | null
-  metadata?: {
-    repo_id?: string
-    worktree_id?: string
-    acceptance_criteria?: string
-    roles?: Record<string, { executor?: string; model?: string | null } | string>
-    session_id?: string
-    result_summary?: string
-    changed_files?: Array<string | { path?: string; file?: string; name?: string; status?: string }>
-    pr_status?: string
-    [key: string]: unknown
-  } | null
-}
-
-export type SupervisorHandoff = {
-  id?: string | number
-  from_role?: string
-  to_role?: string
-  stage?: string
-  summary?: string
-  created_at?: string
-  [key: string]: unknown
-}
-
-export type SupervisorExecution = {
-  id?: string | number
-  role?: string
-  executor?: string
-  model?: string
-  stage?: string
-  status?: string
-  output?: string
-  error?: string
-  started_at?: string
-  finished_at?: string
-  [key: string]: unknown
-}
-
-export type SupervisorAcceptance = {
-  passed?: boolean
-  status?: string
-  criteria?: string
-  summary?: string
-  checks?: Array<{ name?: string; status?: string; detail?: string }>
-  [key: string]: unknown
-}
-
-export type SupervisorTaskDetail = SupervisorTask & {
-  handoffs?: SupervisorHandoff[]
-  acceptance?: SupervisorAcceptance | null
-  executions?: SupervisorExecution[]
-  summary?: string
-}
-
-export type DeploymentStageKey = 'local_ci' | 'tailscale_transfer' | 'vps_verify' | 'service_switch' | 'health_check'
-
-export type SupervisorDeploymentStage = {
-  stage: string
-  status: string
-  detail?: string
-  started_at?: string
-  finished_at?: string
-}
-
-export type SupervisorDeployment = {
-  id: string
-  task_id?: string | null
-  source_machine?: string | null
-  target_machine?: string | null
-  build_version?: string | null
-  live_version?: string | null
-  stage?: string | null
-  status: string
-  started_at?: string | null
-  finished_at?: string | null
-  error?: string | null
-  metadata?: Record<string, unknown> | null
-  stages?: SupervisorDeploymentStage[]
-}
-
-export type RoleOverrideEntry = {
-  executor: string
-  model: string
-}
-
-export type RoleOverrides = Record<SupervisorRoleKey, RoleOverrideEntry>
-
-type WorktreeDraft = {
-  goal: string
-  acceptanceCriteria: string
-  preparedSessionId?: string
-  fromSuggestion?: boolean
-  handoffMode?: 'review' | 'read_only' | 'retry'
-  roleOverrides?: Partial<RoleOverrides>
-}
-
-type PendingDispatch = {
-  fingerprint: string
-  requestId: string
-  taskId?: string
-}
-
-type WorktreeDataSnapshot = {
-  tasks: SupervisorTask[]
-  selectedTaskId: string
-  userSelected?: boolean
-  taskDetail: SupervisorTaskDetail | null
-  deployments: SupervisorDeployment[]
-  loaded: boolean
-  error: string
-}
-
-const CONTEXT_STORAGE_KEY = 'conveyor-supervisor-context-v1'
-const PENDING_DISPATCH_PREFIX = 'conveyor-supervisor-pending-dispatch:v1:'
-/** N20: the one-paragraph 项目 intro stays closed once the owner has read it. */
-const PROJECT_INTRO_DISMISSED_KEY = 'conveyor-supervisor-intro-dismissed'
-
-const ROLE_META: { key: SupervisorRoleKey; label: string; hint: string }[] = [
-  { key: 'analyst', label: '分析', hint: '先想清楚要改成什么样' },
-  { key: 'implementer', label: '动手改', hint: '在工作目录里改代码并自测' },
-  { key: 'reviewer', label: '检查', hint: '照验收标准逐条检查' },
-]
-
-export const DEPLOY_STAGE_ORDER: { key: DeploymentStageKey; label: string }[] = [
-  { key: 'local_ci', label: '构建与测试' },
-  { key: 'tailscale_transfer', label: '传输产物' },
-  { key: 'vps_verify', label: '校验版本' },
-  { key: 'service_switch', label: '切换服务' },
-  { key: 'health_check', label: '健康检查' },
-]
-
-const SUP_STATE_LABELS: Record<string, string> = {
-  created: '待派发',
-  pending_dispatch: '待派发',
-  pending: '等待中',
-  queued: '排队中',
-  dispatching: '派发中',
-  dispatched: '已派发',
-  running: '执行中',
-  analyzing: '分析中',
-  implementing: '实现中',
-  reviewing: '审查中',
-  verifying: '验收中',
-  repair_pending: '待修复',
-  repairing: '修复中',
-  waiting_user: '等待确认',
-  waiting_for_user: '等待确认',
-  waiting_for_human: '等待人工',
-  needs_attention: '需要处理',
-  blocked: '受阻',
-  cancelling: '取消中',
-  cancelled: '已取消',
-  completed: '已完成',
-  succeeded: '已完成',
-  ok: '已通过',
-  passed: '已通过',
-  failed: '失败',
-  error: '失败',
-  interrupted: '已中断',
-  skipped: '已跳过',
-  unknown: '未知',
-}
-
-const SUP_STAGE_LABELS: Record<string, string> = {
-  created: '准备中',
-  pending_dispatch: '待派发',
-  queued: '排队等待',
-  dispatching: '派发中',
-  analysis: '需求分析',
-  analyzing: '需求分析',
-  analyst: '需求分析',
-  plan: '规划方案',
-  planning: '规划方案',
-  implementation: '代码实现',
-  implementing: '代码实现',
-  implementer: '代码实现',
-  coding: '代码实现',
-  code: '代码实现',
-  review: '代码审查',
-  reviewing: '代码审查',
-  reviewer: '代码审查',
-  acceptance: '验收检查',
-  verify: '验收检查',
-  verification: '验收检查',
-  repair_pending: '待修复',
-  repair: '问题修复',
-  repairing: '问题修复',
-  waiting_user: '等待确认',
-  waiting_for_user: '等待确认',
-  completed: '已完成',
-  done: '已完成',
-  cancelled: '已取消',
-  failed: '执行失败',
-  interrupted: '已中断',
-  recovered: '重启后已恢复',
-  repair_limit_exceeded: '修复次数用完',
-  supervisor_error: '调度出错',
-  unexpected_error: '意外出错',
-  coordinator: '讨论',
-  failure_check: '失败检查',
-  goal_evaluation: '目标评估',
-  impl: '代码实现',
-  implement: '代码实现',
-  validation: '验收检查',
-  local_ci: '构建与测试',
-  tailscale_transfer: '传输产物',
-  vps_verify: '校验版本',
-  service_switch: '切换服务',
-  health_check: '健康检查',
-  needs_validation: '待配置自动检查',
-}
-
-export function supStateLabel(state?: string | null): string {
-  const key = (state || 'unknown').trim().toLowerCase()
-  return SUP_STATE_LABELS[key] || state || '未知'
-}
-
-const SUP_EXECUTOR_LABELS: Record<string, string> = {
-  claude: 'Claude Code',
-  antigravity: 'Antigravity',
-  'command-code': 'Command Code',
-  codex: 'Codex CLI',
-  pool: '执行者池',
-  pi: 'Pi（内置）',
-  // The coordinator is the chat model itself: 讨论 never spawns a CLI (QA N29).
-  chat: '内置对话模型',
-}
-
-export function supExecutorLabel(name?: string | null): string {
-  const raw = (name || '').trim()
-  if (!raw) return '未指定执行者'
-  return SUP_EXECUTOR_LABELS[raw.toLowerCase()] || raw
-}
-
-/** Owner picked pool; progress line shows resolved worker without hiding pool intent. */
-export function supResolvedRoleExecutorLabel(
-  configured?: string | null,
-  actual?: string | null,
-): string {
-  const configuredKey = (configured || '').trim().toLowerCase()
-  const actualLabel = supExecutorLabel(actual)
-  const actualKey = (actual || '').trim().toLowerCase()
-  if (configuredKey === 'pool') {
-    if (actualKey && actualKey !== 'pool') return `执行者池（${actualLabel}）`
-    return '执行者池'
-  }
-  return actualLabel
-}
-
-function supTaskRoleExecutors(
-  roles: SupervisorTask['metadata'] extends { roles?: infer R } ? R : unknown,
-): Partial<Record<SupervisorRoleKey, string>> {
-  if (!roles || typeof roles !== 'object') return {}
-  const out: Partial<Record<SupervisorRoleKey, string>> = {}
-  for (const key of ROLE_META.map(m => m.key)) {
-    const row = (roles as Record<string, unknown>)[key]
-    if (typeof row === 'string') out[key] = row
-    else if (row && typeof row === 'object' && 'executor' in row) {
-      const exec = (row as { executor?: string }).executor
-      if (exec) out[key] = exec
-    }
-  }
-  return out
-}
-
-/**
- * The coordinator (讨论) is the chat model itself. The owner reads one plain Chinese line;
- * an executor we have no Chinese name for still reads 内置对话模型, and the raw code plus
- * the model id stay behind 技术详情 (QA N29).
- */
-export function supCoordinatorLabel(executor?: string | null): string {
-  const raw = (executor || '').trim()
-  if (!raw) return '内置对话模型'
-  const label = supExecutorLabel(raw)
-  return /[\u4e00-\u9fff]/.test(label) ? label : '内置对话模型'
-}
-
-const SUP_QUOTA_PATTERN = /quota|usage limit|rate limit|resource_exhausted|429|credit balance|额度|配额/i
-
-export function supIsQuotaFailure(text?: string | null): boolean {
-  return SUP_QUOTA_PATTERN.test(String(text || ''))
-}
-
-function supIsFailedExecution(ex: SupervisorExecution): boolean {
-  const key = (ex.status || '').trim().toLowerCase()
-  return key === 'failed' || key === 'timeout'
-}
-
-// Derived from consecutive execution rows only (no extra persistence): when the row before
-// row i failed for the same role on a different executor, row i gets a Chinese switch note.
-export function supExecutionSwitchNotes(executions: SupervisorExecution[]): Map<number, string> {
-  const notes = new Map<number, string>()
-  for (let i = 1; i < executions.length; i += 1) {
-    const prev = executions[i - 1]
-    const cur = executions[i]
-    if (!prev || !cur || typeof prev !== 'object' || typeof cur !== 'object') continue
-    if (!supIsFailedExecution(prev)) continue
-    if ((prev.role || '') !== (cur.role || '')) continue
-    if (!prev.executor || !cur.executor || prev.executor === cur.executor) continue
-    const from = supExecutorLabel(prev.executor)
-    const to = supExecutorLabel(cur.executor)
-    const cause = supIsQuotaFailure(prev.error) ? `${from} 额度用完` : `${from} 执行失败`
-    notes.set(i, `${cause}，已换成 ${to}`)
-  }
-  return notes
-}
-
-// Maps raw backend failure strings (agent_supervisor.py / supervisor_service.py) to short Chinese
-// causes. Order matters: the first matching rule wins. Unknown text falls back to a generic line.
-export function supFriendlyTaskError(raw?: string | null): string {
-  const text = String(raw || '').trim()
-  if (!text) return '执行没有完成'
-  if (supIsQuotaFailure(text)) return '执行者的额度或用量已用完，任务没有完成'
-  if (/cancel/i.test(text)) return '任务已被取消'
-  if (/timed out|timeout/i.test(text)) return '执行超时，任务没有完成'
-  if (/unavailable|not found|not installed|not implemented|binary/i.test(text)) return '执行器不可用（未安装或暂时无法使用）'
-  if (/verdict|invalid review|review executor|review produced|review envelope|reviewer/i.test(text)) return '审查结果无效或审查失败，任务没有通过审查'
-  if (/max repair rounds/i.test(text)) return '自动修了几轮还是没通过检查'
-  if (/validation/i.test(text)) return '自动验收检查没有通过'
-  if (/worktree|\bgit\b|symlink|target identity|lock/i.test(text)) return '代码工作区（git worktree）出现问题'
-  if (/restarted|gone|ended before|interrupted/i.test(text)) return '执行过程被意外中断'
-  return '执行没有完成'
-}
-
-const SUP_ROLE_SHORT_LABELS: Record<SupervisorRoleKey, string> = {
-  analyst: '分析',
-  implementer: '实现',
-  reviewer: '审阅',
-}
-
-export function supStageLabel(stage?: string | null, fallbackState?: string | null): string {
-  if (stage && stage.trim()) {
-    const key = stage.trim().toLowerCase()
-    if (SUP_STAGE_LABELS[key]) {
-      return SUP_STAGE_LABELS[key]
-    }
-    // Key not in map
-    if (/^[a-z0-9_]+$/.test(key)) {
-      // Raw key format
-      if (fallbackState && fallbackState.trim()) {
-        const stateKey = fallbackState.trim().toLowerCase()
-        if (SUP_STAGE_LABELS[stateKey]) return SUP_STAGE_LABELS[stateKey]
-      }
-      return '其他阶段'
-    }
-    // Human text
-    return stage
-  }
-  // No stage, check fallback
-  if (fallbackState && fallbackState.trim()) {
-    const stateKey = fallbackState.trim().toLowerCase()
-    if (SUP_STAGE_LABELS[stateKey]) return SUP_STAGE_LABELS[stateKey]
-  }
-  return '未指定阶段'
-}
-
-export function isTerminalTaskState(state?: string | null): boolean {
-  const key = (state || '').trim().toLowerCase()
-  return ['completed', 'succeeded', 'failed', 'cancelled', 'interrupted'].includes(key)
-}
-
-/** Task states that block starting a *new* task while one is in flight (not waiting for owner). */
-const WORKTREE_INFLIGHT_TASK_STATES = new Set([
-  'queued',
-  'dispatching',
-  'dispatched',
-  'running',
-  'analyzing',
-  'implementing',
-  'reviewing',
-  'verifying',
-  'repair_pending',
-  'repairing',
-  'cancelling',
-])
-
-/** Task states that hold a worktree lock on the API (see agent_supervisor.has_active_task_for_worktree). */
-const WORKTREE_LOCKING_TASK_STATES = new Set([
-  'pending_dispatch',
-  ...WORKTREE_INFLIGHT_TASK_STATES,
-  'waiting_user',
-  'waiting_for_user',
-  'waiting_for_human',
-])
-
-export function taskStateLocksWorktree(state?: string | null): boolean {
-  return WORKTREE_LOCKING_TASK_STATES.has((state || '').trim().toLowerCase())
-}
-
-/** 这些状态才显示「改动」：这一轮已经跑完（成或败）或在等你确认，改动不会再有变化。 */
-const DIFF_VISIBLE_STATES = [
-  'completed', 'succeeded', 'ok', 'passed',
-  'failed', 'error',
-  'waiting_user', 'waiting_for_user', 'waiting_for_human',
-  'needs_attention', 'blocked',
-]
-
-/** 这些状态才算「这一轮做完了」：任务与结果页的「合并到主分支」入口只看这一个状态。 */
-const MERGE_DONE_STATES = ['completed', 'succeeded', 'ok', 'passed']
-
-// 后端 summary() 那段多行原始摘要（任务 id / 仓库 path / Worktree path / 分支 / SHA /
-// 内容指纹 / 修复轮次 / 验收 @ sha）对老板没有意义：看得见的那一行用字段现算，原文进「技术细节」。
-const RAW_SUMMARY_PATTERN = /(任务|目标|状态|仓库|Worktree|分支|代码版本|内容指纹|修复轮次|验收)[:：]/
-
-/** 是不是后端那段多行原始摘要（不是的话就是执行者自己写的一句话，可以照常显示）。 */
-export function supIsRawTaskSummary(text?: string | null): boolean {
-  const raw = (text || '').trim()
-  if (!raw) return false
-  if (!raw.includes('\n')) return false
-  return RAW_SUMMARY_PATTERN.test(raw)
-}
-
-/** 执行者自己写的结论（不是原始摘要时）——一句话，原样给老板看。 */
-function taskResultNote(taskDetail: SupervisorTaskDetail | null, task: SupervisorTask): string {
-  const raw = (taskDetail?.summary || task.metadata?.result_summary || '').trim()
-  if (!raw || supIsRawTaskSummary(raw)) return ''
-  const firstLine = raw.split('\n').map(line => line.trim()).find(line => line.length > 0) || ''
-  return firstLine.length > 200 ? `${firstLine.slice(0, 200)}…` : firstLine
-}
-
-export function isAttentionTask(task: SupervisorTask): boolean {
-  const key = (task.state || '').trim().toLowerCase()
-  if (key === 'cancelled') return false
-  return (
-    ['failed', 'blocked', 'waiting_user', 'waiting_for_user', 'waiting_for_human', 'needs_attention', 'interrupted'].includes(key)
-    || Boolean(task.error && String(task.error).trim())
-  )
-}
-
-/** 监督者在仓库里还没勾选自动检查时，任务会停在 needs_validation。 */
-export function taskNeedsValidationSetup(
-  task: SupervisorTask | null | undefined,
-  detail?: SupervisorTaskDetail | null,
-): boolean {
-  if (!task) return false
-  const stage = (detail?.stage ?? task.stage ?? '').trim().toLowerCase()
-  if (stage === 'needs_validation') return true
-  const state = (task.state || '').trim().toLowerCase()
-  if (!['waiting_user', 'waiting_for_user', 'waiting_for_human'].includes(state)) return false
-  const validationStatus = String(detail?.metadata?.validation_status ?? task.metadata?.validation_status ?? '').trim().toLowerCase()
-  return validationStatus === 'needs_validation'
-}
+export type {
+  SupervisorWorkersData,
+  SupervisorExecutorModel,
+  SupervisorExecutorInfo,
+  SupervisorRoleConfig,
+  SupervisorRoleKey,
+  SupervisorCapabilities,
+  SupervisorWorktree,
+  SupervisorRepo,
+  SupervisorTask,
+  SupervisorHandoff,
+  SupervisorExecution,
+  SupervisorAcceptance,
+  SupervisorTaskDetail,
+  DeploymentStageKey,
+  SupervisorDeploymentStage,
+  SupervisorDeployment,
+  RoleOverrideEntry,
+  RoleOverrides,
+  SupervisorNavigationRequest,
+} from '../supervisor/types'
+export type { NormalizedChangedFile } from '../supervisor/taskState'
 
 function focusAutoChecksCard(): void {
   const el = document.getElementById('sup-auto-checks')
   if (!(el instanceof HTMLDetailsElement)) return
   el.open = true
   el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-}
-
-export function isTaskInWorktreeContext(
-  task: SupervisorTask,
-  repo: SupervisorRepo,
-  worktree: SupervisorWorktree,
-): boolean {
-  const raw = task as SupervisorTask & { repo_id?: string; worktree_id?: string }
-  const taskWtId = raw.worktree_id || task.metadata?.worktree_id
-  const taskRepoId = raw.repo_id || task.metadata?.repo_id
-  if (taskWtId && taskWtId !== worktree.id) return false
-  if (taskRepoId && taskRepoId !== repo.id) return false
-  const taskWtPath = task.worktree_path || (typeof task.metadata?.worktree_path === 'string' ? task.metadata.worktree_path : '')
-  if (taskWtPath && worktree.path && taskWtPath !== worktree.path) return false
-  const taskRepoPath = task.repo_path || (typeof task.metadata?.repo_path === 'string' ? task.metadata.repo_path : '')
-  if (taskRepoPath && repo.path && taskRepoPath !== repo.path && (!worktree.path || taskRepoPath !== worktree.path)) {
-    return false
-  }
-  return true
-}
-
-function generateRequestId(): string {
-  const bytes = new Uint8Array(16)
-  window.crypto.getRandomValues(bytes)
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-}
-
-function computeFingerprint(value: unknown): string {
-  const text = JSON.stringify(value)
-  let hash = 2166136261
-  for (let i = 0; i < text.length; i += 1) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
-  }
-  return `${text.length}:${(hash >>> 0).toString(16)}`
-}
-
-function loadPendingDispatch(contextKey: string): PendingDispatch | null {
-  try {
-    const raw = window.sessionStorage.getItem(`${PENDING_DISPATCH_PREFIX}${contextKey}`)
-    return raw ? (JSON.parse(raw) as PendingDispatch) : null
-  } catch {
-    return null
-  }
-}
-
-function savePendingDispatch(contextKey: string, pending: PendingDispatch | null): void {
-  try {
-    const key = `${PENDING_DISPATCH_PREFIX}${contextKey}`
-    if (!pending) window.sessionStorage.removeItem(key)
-    else window.sessionStorage.setItem(key, JSON.stringify(pending))
-  } catch {
-    // Ignore storage quota / privacy errors; in-memory ref still protects retry.
-  }
-}
-
-function loadSavedContext(): { repoId: string; worktreeId: string } {
-  try {
-    const raw = window.localStorage.getItem(CONTEXT_STORAGE_KEY)
-    if (!raw) return { repoId: '', worktreeId: '' }
-    const parsed = JSON.parse(raw) as { repoId?: string; worktreeId?: string }
-    return { repoId: parsed.repoId || '', worktreeId: parsed.worktreeId || '' }
-  } catch {
-    return { repoId: '', worktreeId: '' }
-  }
-}
-
-function saveContext(repoId: string, worktreeId: string): void {
-  try {
-    if (!repoId && !worktreeId) window.localStorage.removeItem(CONTEXT_STORAGE_KEY)
-    else window.localStorage.setItem(CONTEXT_STORAGE_KEY, JSON.stringify({ repoId, worktreeId }))
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-/** ISO 时间戳 → 毫秒；读不到（或老服务器不带这个字段）就当 0。 */
-function activityTimestamp(value?: string | null): number {
-  if (!value) return 0
-  const ms = Date.parse(value)
-  return Number.isNaN(ms) ? 0 : ms
-}
-
-/**
- * 没有保存的上下文（或保存的那个仓库 / 工作目录已经不在）时，老板应该落在
- * 「最近还在忙」的地方：先按目标和任务最近的 updated_at 挑一个受托管的工作目录，
- * 一点活动都没有就按工作目录自己的创建时间，最后才退回列表里的第一个仓库。
- */
-export function pickMostRecentContext(
-  repos: SupervisorRepo[],
-  goals: Goal[],
-  tasks: SupervisorTask[],
-): { repoId: string; worktreeId: string } {
-  const activity = new Map<string, number>()
-  const bump = (repoId: string, worktreeId: string, at?: string | null) => {
-    if (!repoId || !worktreeId) return
-    const key = `${repoId}:${worktreeId}`
-    const ms = activityTimestamp(at)
-    if (ms > (activity.get(key) || 0)) activity.set(key, ms)
-  }
-  for (const goal of goals || []) {
-    bump(goal.repo_id || '', goal.worktree_id || '', goal.updated_at || goal.created_at)
-  }
-  for (const task of tasks || []) {
-    const meta = task.metadata || {}
-    bump(meta.repo_id || '', meta.worktree_id || '', task.updated_at || task.created_at)
-  }
-
-  let busiest: { repoId: string; worktreeId: string; at: number; locked: boolean } | null = null
-  let newest: { repoId: string; worktreeId: string; at: number; locked: boolean } | null = null
-  // 时间戳相同时，没锁定的工作目录赢（和旧实现「优先选没锁定的」保持一致）。
-  const better = (
-    current: { at: number; locked: boolean } | null,
-    candidate: { at: number; locked: boolean },
-  ) => !current || candidate.at > current.at || (candidate.at === current.at && current.locked && !candidate.locked)
-  for (const repo of repos) {
-    if (repo.archived_at) continue
-    for (const wt of repo.worktrees || []) {
-      // 主分支和未托管目录都只读，不能作为「接着干活」的落点。
-      if (wt.is_main || !wt.managed) continue
-      const at = activity.get(`${repo.id}:${wt.id}`) || 0
-      if (at > 0) {
-        const busy = { repoId: repo.id, worktreeId: wt.id, at, locked: Boolean(wt.locked) }
-        if (better(busiest, busy)) busiest = busy
-      }
-      const fresh = {
-        repoId: repo.id,
-        worktreeId: wt.id,
-        at: activityTimestamp(wt.created_at),
-        locked: Boolean(wt.locked),
-      }
-      if (better(newest, fresh)) newest = fresh
-    }
-  }
-  if (busiest) return { repoId: busiest.repoId, worktreeId: busiest.worktreeId }
-  if (newest) return { repoId: newest.repoId, worktreeId: newest.worktreeId }
-  const firstActive = repos.find(r => !r.archived_at)
-  return { repoId: firstActive?.id || '', worktreeId: '' }
-}
-
-/**
- * 只读工作目录（主分支 / 未托管目录）上代替派发 / 目标表单的那一张卡：
- * 一句话说清为什么不能在这里改，一个主按钮去新建工作目录，
- * 再把这个仓库已有的受托管工作目录列出来，一键跳过去。
- */
-export function SupervisorReadOnlyWorktreeCard({
-  repo,
-  worktree,
-  busy,
-  error,
-  onCreateWorktree,
-  onSelectWorktree,
-}: {
-  repo: SupervisorRepo
-  worktree: SupervisorWorktree
-  busy?: boolean
-  error?: string
-  onCreateWorktree: (repoId: string) => void | Promise<unknown>
-  onSelectWorktree?: (repoId: string, worktreeId: string) => void
-}) {
-  const kindLabel = worktree.is_main ? '主分支' : '未托管目录'
-  const managed = (repo.worktrees || []).filter(w => !w.is_main && w.managed).slice(0, 3)
-  return (
-    <section className="sup-card sup-readonly-card" aria-label="只读工作目录">
-      <div className="sup-readonly-card-text">
-        <strong>这是只读的{kindLabel}，不能直接在这里改。</strong>
-        <span>新建一个工作目录，在独立副本里改；这个目录里的内容仍然可以随便看。</span>
-      </div>
-      <div className="sup-readonly-card-actions">
-        <button
-          type="button"
-          className="shell-button primary"
-          disabled={busy}
-          onClick={() => { void onCreateWorktree(repo.id) }}
-        >
-          {busy ? '正在新建…' : '新建工作目录并开始'}
-        </button>
-        {managed.map(w => (
-          <button
-            key={w.id}
-            type="button"
-            className="shell-button"
-            onClick={() => onSelectWorktree?.(repo.id, w.id)}
-          >
-            去 {w.branch}
-          </button>
-        ))}
-      </div>
-      {error && (
-        <div className="sup-banner sup-banner--error" role="alert">
-          <strong>没有新建成功</strong>
-          <span>{error}</span>
-        </div>
-      )}
-    </section>
-  )
-}
-
-/**
- * 文件夹丢了的工作目录上代替派发 / 目标表单的这一张卡：
- * 一句话说清改动还在分支上，一个主按钮「恢复工作目录」（同一个路径恢复，
- * 之前的目标和任务都还指着它）。恢复失败也在这里说，不猜原因。
- */
-export function SupervisorMissingWorktreeCard({
-  worktree,
-  busy,
-  error,
-  onRestore,
-}: {
-  worktree: SupervisorWorktree
-  busy?: boolean
-  error?: string
-  onRestore: (worktreeId: string) => void | Promise<unknown>
-}) {
-  const branch = worktree.branch || 'detached'
-  return (
-    <section className="sup-card sup-missing-card" aria-label="工作目录文件夹丢了">
-      <div className="sup-readonly-card-text">
-        <strong>{MISSING_WORKTREE_NOTE} <code>{branch}</code> 上</strong>
-        <span>
-          服务器上这个工作目录的文件夹不在了，Git 分支和上面的提交都还在。恢复后会回到原来的位置，之前的目标和任务都还能找到它。
-        </span>
-      </div>
-      <div className="sup-readonly-card-actions">
-        <button
-          type="button"
-          className="shell-button primary"
-          disabled={busy}
-          onClick={() => { void onRestore(worktree.id) }}
-        >
-          {busy ? '正在恢复…' : '恢复工作目录'}
-        </button>
-      </div>
-      {error && (
-        <div className="sup-banner sup-banner--error" role="alert">
-          <strong>没有恢复成功</strong>
-          <span>{error}</span>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function shortSha(sha?: string | null): string {
-  if (!sha) return ''
-  return sha.trim().slice(0, 7)
-}
-
-/** 文件夹丢了：分支和上面的提交都还在，恢复之后就能继续（老服务器不带这些字段时按在位处理）。 */
-export function isMissingWorktree(wt: SupervisorWorktree): boolean {
-  return Boolean(wt.missing || (wt.state || '') === 'missing')
-}
-
-/** 文件夹丢了的统一说法：分支还在，改动就还在。 */
-export const MISSING_WORKTREE_NOTE = '文件夹丢了，改动还在分支'
-
-function formatShortTime(value?: string | null): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.valueOf())) return value
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 export function MachineIcon({ kind }: { kind: 'laptop' | 'network' | 'server' }) {
@@ -851,18 +149,6 @@ export function MachineIcon({ kind }: { kind: 'laptop' | 'network' | 'server' })
       <path d="M12 7.5h5M12 16.5h5" />
     </svg>
   )
-}
-
-function worktreeBadgeInfo(wt: SupervisorWorktree): { label: string; tone: 'readonly' | 'locked' | 'ready' | 'missing' } {
-  if (wt.is_main) return { label: '主分支（只看）', tone: 'readonly' }
-  if (isMissingWorktree(wt)) return { label: '文件夹丢了', tone: 'missing' }
-  if (!wt.managed) return { label: '未托管（只看）', tone: 'readonly' }
-  const activeState = (wt.active_task_state || '').trim().toLowerCase()
-  if (activeState === 'waiting_user' || activeState === 'waiting_for_user' || activeState === 'waiting_for_human') {
-    return { label: '等待确认', tone: 'ready' }
-  }
-  if (wt.locked || wt.active_task_id) return { label: '执行中 · 已锁定', tone: 'locked' }
-  return { label: '可以开始', tone: 'ready' }
 }
 
 function SupervisorRepoSidebar({
@@ -1363,236 +649,6 @@ function SupervisorRepoSidebar({
   )
 }
 
-export function SupervisorRoleBar({
-  capabilities,
-  effectiveRoles,
-  onChangeRole,
-  onOpenWorkers,
-  disabled,
-  apiCall,
-  workersData,
-}: {
-  capabilities: SupervisorCapabilities | null
-  effectiveRoles: RoleOverrides
-  onChangeRole: (role: SupervisorRoleKey, patch: Partial<RoleOverrideEntry>) => void
-  onOpenWorkers?: () => void
-  disabled?: boolean
-  /** Runs POST /api/workers/pi/check for the inline 测试一下 link (optional). */
-  apiCall?: <T>(path: string, init?: RequestInit) => Promise<T>
-  /** Live workers payload from App.tsx; when present the Pi/pool badge reflects Pi's last 测试. */
-  workersData?: SupervisorWorkersData
-}) {
-  const executors = capabilities?.executors || []
-  // Pi (built-in) only serves 对话 and 任务, so it never appears here; say what the Supervisor needs instead.
-  const noRoleExecutorReady = capabilities !== null && !executors.some(exec => exec.available)
-  const coordinatorExec = capabilities?.coordinator?.executor || '当前主对话'
-  const coordinatorModel = capabilities?.coordinator?.model || '默认模型'
-  // The coordinator card shows the plain Chinese label; the raw executor code and model id are
-  // technical detail (QA N29).
-  const coordinatorLabel = supCoordinatorLabel(coordinatorExec)
-  const coordinatorTech = [coordinatorExec, coordinatorModel].filter(Boolean).join(' · ')
-
-  // Inline 测试一下: run it once and remember the result so the badge updates without a reload.
-  // `undefined` = not overridden yet (read from workersData); `null`/value = the fresh result.
-  const [piCheckOverride, setPiCheckOverride] = useState<WorkerCheck | null | undefined>(undefined)
-  const [checkingPi, setCheckingPi] = useState(false)
-  const piWorker = workersData?.workers?.find(w => w.id === 'pi') || null
-  const piCheck = piCheckOverride !== undefined ? piCheckOverride : (piWorker?.last_check ?? null)
-  const runPiCheck = useCallback(async () => {
-    if (!apiCall) return
-    setCheckingPi(true)
-    try {
-      const res = await apiCall<{ check?: WorkerCheck; workers?: Array<{ id: string; last_check?: WorkerCheck | null }> }>(
-        '/api/workers/pi/check',
-        { method: 'POST', body: JSON.stringify({}) },
-      )
-      const next = res?.check ?? res?.workers?.find(w => w.id === 'pi')?.last_check ?? null
-      setPiCheckOverride(next ?? null)
-    } catch {
-      // Keep the previous badge; the owner can tap 测试一下 again.
-    } finally {
-      setCheckingPi(false)
-    }
-  }, [apiCall])
-
-  const getExecutorInfo = (execName: string): SupervisorExecutorInfo | undefined =>
-    executors.find(item => item.name === execName)
-
-  const getRoleAvailability = (role: SupervisorRoleKey, selectedExecutor: string): { available: boolean; reason?: string } => {
-    const execInfo = getExecutorInfo(selectedExecutor)
-    const defaultRole = capabilities?.roles?.[role]
-    if (execInfo) {
-      return {
-        available: execInfo.available,
-        reason: execInfo.reason || (defaultRole?.executor === selectedExecutor ? defaultRole.reason : undefined),
-      }
-    }
-    if (defaultRole && defaultRole.executor === selectedExecutor) {
-      return { available: defaultRole.available, reason: defaultRole.reason }
-    }
-    return { available: Boolean(capabilities), reason: capabilities ? undefined : '能力元数据未就绪' }
-  }
-
-  return (
-    <div className="sup-roles-panel" aria-label="谁来干活">
-      {noRoleExecutorReady && (
-        <p className="sup-role-guidance" role="status">
-          {executors.some(exec => exec.name === 'pi')
-            ? '内置 Pi 可以承担分析、改代码和检查，但需要先在「模型设置」里配置服务商密钥；配置完成前无法「开始执行」。'
-            : '项目需要至少一个已就绪的执行者（执行者池、Pi、Claude Code、Antigravity 或 Command Code）。'}
-          {onOpenWorkers && <> <button type="button" className="sup-role-guidance-link" onClick={onOpenWorkers}>去执行者页</button></>}
-          {executors.find(exec => exec.name === 'pi' && !exec.available)?.reason && (
-            <> {executors.find(exec => exec.name === 'pi')!.reason}</>
-          )}
-        </p>
-      )}
-      {!noRoleExecutorReady && (capabilities?.missing_search_tools?.length ?? 0) > 0 && (
-        <p className="sup-role-guidance sup-search-tools-notice" role="status">
-          这台服务器缺少代码搜索工具（ripgrep / fd），执行者只能整页读文件，用量会高很多。管理员可以运行：sudo apt-get install ripgrep fd-find
-        </p>
-      )}
-      <div className="sup-roles-grid">
-        <div className="sup-role-card sup-role-card--coordinator">
-          <div className="sup-role-head">
-            <span className="sup-role-title">讨论</span>
-            <span className="sup-role-badge is-ok">先聊方案</span>
-          </div>
-          <div className="sup-role-Static">
-            <strong>{coordinatorLabel}</strong>
-            <small>用「模型设置」里的对话模型聊方案</small>
-            <details className="sup-role-tech">
-              <summary>技术详情</summary>
-              <span>{coordinatorTech}</span>
-            </details>
-          </div>
-        </div>
-
-        {ROLE_META.map(({ key, label, hint }) => {
-          const current = effectiveRoles[key]
-          const status = getRoleAvailability(key, current.executor)
-          const optionNames = new Set(executors.map(e => e.name))
-          const extraOption = current.executor && !optionNames.has(current.executor) ? current.executor : null
-          // When this role runs on Pi or the pool, the badge must be honest: 「已就绪」 only means
-          // "installed", so derive it from Pi's last 测试 (once live workers data is available).
-          const isPiOrPool = current.executor === 'pi' || current.executor === 'pool'
-          const deriveFromCheck = Boolean(workersData) && isPiOrPool && status.available
-          const checkOk = piCheck !== null && piCheck.ok === true
-          const checkFailed = piCheck !== null && piCheck.ok === false
-          let badgeNode: ReactNode
-          if (deriveFromCheck && checkOk) {
-            badgeNode = <span className="sup-role-badge is-ok">已测试可用</span>
-          } else if (deriveFromCheck && checkFailed) {
-            badgeNode = <span className="sup-role-badge is-err" title={piCheck!.message || '上次测试没有通过'}>上次测试失败</span>
-          } else if (deriveFromCheck) {
-            badgeNode = (
-              <span className="sup-role-badge-wrap">
-                <span className="sup-role-badge is-ok">已就绪</span>
-                {apiCall && (
-                  <button
-                    type="button"
-                    className="sup-role-test-link"
-                    disabled={checkingPi || disabled}
-                    onClick={() => { void runPiCheck() }}
-                  >
-                    {checkingPi ? '测试中…' : '测试一下'}
-                  </button>
-                )}
-              </span>
-            )
-          } else {
-            badgeNode = (
-              <span className={`sup-role-badge ${status.available ? 'is-ok' : 'is-err'}`}>
-                {status.available ? '已就绪' : '不可用'}
-              </span>
-            )
-          }
-          return (
-            <div key={key} className={`sup-role-card ${!status.available ? 'is-unavailable' : ''}`}>
-              <div className="sup-role-head">
-                <label htmlFor={`sup-role-exec-${key}`} className="sup-role-title">{label}</label>
-                {badgeNode}
-              </div>
-              <small className="sup-role-hint">{hint}</small>
-              <select
-                id={`sup-role-exec-${key}`}
-                aria-label={`${label}执行器`}
-                value={current.executor}
-                disabled={disabled || (!executors.length && !extraOption)}
-                onChange={e => {
-                  const nextExec = e.target.value
-                  const defaultRole = capabilities?.roles?.[key]
-                  const nextModel = defaultRole && defaultRole.executor === nextExec ? (defaultRole.model || '') : ''
-                  onChangeRole(key, { executor: nextExec, model: nextModel })
-                }}
-              >
-                {extraOption && (
-                  <option value={extraOption}>{extraOption}{!status.available ? '（不可用）' : ''}</option>
-                )}
-                {/* Unavailable executors are hidden unless this role currently uses them (then kept with the reason). */}
-                {executors
-                  .filter(exec => exec.available || exec.name === current.executor)
-                  .map(exec => (
-                    <option key={exec.name} value={exec.name}>
-                      {exec.label || exec.name}{exec.name === 'pool' && exec.available ? '（推荐）' : ''}{!exec.available ? '（不可用）' : ''}
-                    </option>
-                  ))}
-                {!extraOption && executors.length === 0 && (
-                  <option value="">未配置执行器</option>
-                )}
-              </select>
-              {!status.available && status.reason && (
-                <small className="sup-role-reason" role="status">{status.reason}</small>
-              )}
-            </div>
-          )
-        })}
-      </div>
-
-      <details className="sup-role-advanced">
-        <summary>高级设置</summary>
-        <div className="sup-role-advanced-body">
-          <div className="sup-model-overrides-grid">
-            {ROLE_META.map(({ key, label }) => {
-              const current = effectiveRoles[key]
-              const execInfo = getExecutorInfo(current.executor)
-              const fetchedModels = execInfo?.models && execInfo.models.length > 0 ? execInfo.models : null
-              return (
-                <div key={key} className="sup-form-field">
-                  <label htmlFor={`sup-role-model-${key}`}>{label}模型（{current.executor || '未选'}）</label>
-                  {fetchedModels ? (
-                    <select
-                      id={`sup-role-model-${key}`}
-                      aria-label={`${label}模型`}
-                      value={current.model}
-                      disabled={disabled}
-                      onChange={e => onChangeRole(key, { model: e.target.value })}
-                    >
-                      <option value="">默认模型{capabilities?.roles?.[key]?.model ? `（${capabilities.roles[key].model}）` : ''}</option>
-                      {fetchedModels.map(m => (
-                        <option key={m.id} value={m.id}>{m.name || m.id}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      id={`sup-role-model-${key}`}
-                      aria-label={`${label}模型`}
-                      type="text"
-                      placeholder={capabilities?.roles?.[key]?.model ? `默认：${capabilities.roles[key].model}` : '留空使用默认模型，或输入模型名称'}
-                      value={current.model}
-                      disabled={disabled}
-                      onChange={e => onChangeRole(key, { model: e.target.value })}
-                    />
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      </details>
-    </div>
-  )
-}
-
 function SupervisorRunHistory({
   worktreeId,
   tasks,
@@ -1758,11 +814,6 @@ function SupervisorRunHistory({
   )
 }
 
-/** Drop anything that is not a plain object so downstream field access never throws. */
-function onlyObjects<T>(items: T[] | undefined | null): T[] {
-  return (Array.isArray(items) ? items : []).filter((item): item is T => Boolean(item) && typeof item === 'object')
-}
-
 // Always-visible summary under the task progress: which worker ran each role (latest attempt wins)
 // plus any executor switch notes. The full execution list stays in 技术细节.
 function SupervisorTaskExecutors({
@@ -1806,37 +857,6 @@ function SupervisorTaskExecutors({
       ))}
     </div>
   )
-}
-
-export type NormalizedChangedFile = { path: string; status: string }
-
-/**
- * metadata.changed_files arrives in two shapes from the supervisor backend: the live git
- * path (supervisor_service._enrich_task_dict) returns a list of plain strings such as
- * "calc.py", while other payloads carry {path|file|name, status} objects. Normalize both to
- * {path, status} so ChangedFileList never receives a bare string, and drop any entry that
- * has no usable path. Pure + exported so it can be unit-tested.
- */
-export function normalizeChangedFiles(raw: unknown): NormalizedChangedFile[] {
-  if (!Array.isArray(raw)) return []
-  const out: NormalizedChangedFile[] = []
-  for (const entry of raw) {
-    if (typeof entry === 'string') {
-      const path = entry.trim()
-      if (path) out.push({ path, status: 'M' })
-      continue
-    }
-    if (entry && typeof entry === 'object') {
-      const obj = entry as { path?: unknown; file?: unknown; name?: unknown; status?: unknown }
-      const rawPath = obj.path ?? obj.file ?? obj.name
-      const path = typeof rawPath === 'string' ? rawPath.trim() : ''
-      if (path) {
-        const status = typeof obj.status === 'string' && obj.status.trim() ? obj.status : 'M'
-        out.push({ path, status })
-      }
-    }
-  }
-  return out
 }
 
 function SupervisorTechnicalDetails({
@@ -1946,18 +966,6 @@ function SupervisorTechnicalDetails({
       </div>
     </details>
   )
-}
-
-export function supPrStatusLabel(rawStatus?: string | null): string {
-  if (!rawStatus) return '未核验'
-  const s = String(rawStatus).trim()
-  if (!s || s.toLowerCase() === 'unknown' || s.toLowerCase() === 'unverified') return '未核验'
-  const lower = s.toLowerCase()
-  if (lower === 'merged') return '已合并'
-  if (lower === 'open') return '开放中'
-  if (lower === 'closed') return '已关闭'
-  if (lower === 'draft') return '草稿'
-  return s
 }
 
 function resolveStageStatus(deployment: SupervisorDeployment | null, stageKey: DeploymentStageKey): {
@@ -2229,16 +1237,6 @@ function SupervisorDeployView({
       </details>
     </div>
   )
-}
-
-export type SupervisorNavigationRequest = {
-  nonce: number
-  repoId: string
-  worktreeId?: string
-  tab?: 'goals' | 'workspace'
-  goalOutcome?: string
-  goalId?: string
-  showChanges?: boolean
 }
 
 export function SupervisorWorkspace({
