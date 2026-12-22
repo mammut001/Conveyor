@@ -1,0 +1,350 @@
+"""Server-backed chat action execution and merge-branch helpers."""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from typing import Any
+
+from conveyor.agents import intent_decider
+from conveyor.agents import supervisor_goals as goals_mod
+from conveyor.agents import supervisor_merge as merge_mod
+from conveyor.agents import supervisor_service as svc
+
+from . import store
+from .cards import (
+    _build_duration_picker_card,
+    _build_merge_confirmation_card,
+    _build_timed_goal_confirmation_card,
+)
+from .delivery import _persist_follow_up_message
+from .formatting import _format_duration_zh
+from .goal_flow import _dispatch_decider_choice
+from .repos import _find_repo_by_id, _safe_list_repos
+from .start_flow import _execute_create_project_now, _start_timed_goal_from_action
+from .store import (
+    _decode_json_dict,
+    _row_to_card,
+    _set_pending_state,
+    _set_recent_repo,
+)
+
+_NAVIGATION_ONLY_ACTIONS = frozenset({
+    "open_project",
+    "open_goal_progress",
+    "open_workers",
+    "open_code",
+})
+
+
+def _resolve_merge_branches(
+    settings: Any,
+    worktree_id: str,
+    fallback_source: str,
+    fallback_target: str,
+) -> tuple[str, str]:
+    source_branch = fallback_source.strip()
+    target_branch = fallback_target.strip()
+    if worktree_id:
+        try:
+            scope = merge_mod._resolve_scope(settings, worktree_id)
+            live_source = merge_mod._current_branch(settings, str(scope["worktree_path"]))
+            live_target = merge_mod._target_branch(settings, scope)
+            if live_source:
+                source_branch = live_source
+            if live_target:
+                target_branch = live_target
+        except Exception:
+            pass
+    return source_branch or "当前工作分支", target_branch or "main"
+
+
+def execute_action(
+    server: Any,
+    settings: Any,
+    action_id: str,
+) -> tuple[int, dict[str, Any]]:
+    """Atomically claim and execute a server-stored action button by ID.
+
+    Only ``action_id`` from the client is trusted; all action routing and
+    parameters come from ``chat_action_buttons`` in SQLite. Replays return 409.
+    Navigation-only buttons never mark a card used and remain usable even after
+    an action button on the same card has been claimed.
+    """
+    clean_id = (action_id or "").strip()
+    if not clean_id:
+        return HTTPStatus.BAD_REQUEST, {"error": "缺少操作编号", "error_code": "invalid_action_id"}
+
+    current_card: dict[str, Any] | None = None
+    conn = store._connect(settings)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        btn = conn.execute(
+            """SELECT b.id AS btn_id, b.card_id, b.label, b.action,
+                      b.client_payload_json, b.server_payload_json,
+                      c.session_id, c.used, c.outcome
+               FROM chat_action_buttons b
+               JOIN chat_action_cards c ON c.id = b.card_id
+               WHERE b.id = ?""",
+            (clean_id,),
+        ).fetchone()
+        if btn is None:
+            conn.rollback()
+            return HTTPStatus.NOT_FOUND, {"error": "找不到对应的操作，可能已过期", "error_code": "action_not_found"}
+
+        card_id = str(btn["card_id"])
+        session_id = str(btn["session_id"])
+        action = str(btn["action"])
+        is_nav_only = action in _NAVIGATION_ONLY_ACTIONS
+
+        if is_nav_only:
+            current_card = _row_to_card(conn, card_id)
+            conn.rollback()
+        else:
+            if int(btn["used"]) != 0:
+                conn.rollback()
+                return HTTPStatus.CONFLICT, {
+                    "error": "这个操作已经处理过了，不能重复使用",
+                    "error_code": "action_already_used",
+                }
+            # Claim the whole card immediately inside transaction so concurrent requests cannot double-fire.
+            cur = conn.execute(
+                "UPDATE chat_action_cards SET used = 1, outcome = ? WHERE id = ? AND used = 0",
+                (f"已选择「{btn['label']}」", card_id),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return HTTPStatus.CONFLICT, {
+                    "error": "这个操作已经处理过了，不能重复使用",
+                    "error_code": "action_already_used",
+                }
+            conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    client_payload = _decode_json_dict(btn["client_payload_json"])
+    if is_nav_only:
+        return HTTPStatus.OK, {
+            "ok": True,
+            "card_id": card_id,
+            "outcome": str(btn["outcome"] or ""),
+            "card": current_card,
+            "client_action": {"type": action, "payload": client_payload},
+        }
+
+    server_payload = _decode_json_dict(btn["server_payload_json"])
+
+    outcome = f"已选择「{btn['label']}」"
+    follow_up_text = ""
+    follow_up_card: dict[str, Any] | None = None
+    client_action: dict[str, Any] | None = None
+    deferred_report_goal: dict[str, Any] | None = None
+
+    if action == "cancel_action":
+        outcome = str(server_payload.get("outcome") or "已取消")
+    elif action == "prefill_create_project":
+        outcome = "请在输入框中补充项目名称"
+        client_action = {"type": "prefill_chat", "text": str(server_payload.get("prompt") or "帮我创建一个项目叫 ")}
+    elif action == "prefill_timed_goal":
+        repo_id = str(server_payload.get("repo_id") or "")
+        repo_name = str(server_payload.get("repo_name") or "")
+        if repo_id:
+            _set_recent_repo(settings, session_id, repo_id)
+        outcome = f"已准备在 {repo_name} 上设定定时任务" if repo_name else "已准备设定定时任务"
+        prefix = f"在 {repo_name} 上持续改进 2 小时：" if repo_name else "持续改进 2 小时："
+        client_action = {"type": "prefill_chat", "text": prefix}
+    elif action == "create_hosted_project":
+        pname = str(server_payload.get("project_name") or "").strip()
+        if not pname:
+            _set_pending_state(settings, session_id, "awaiting_project_name", {})
+            outcome = "等待输入项目名称"
+            follow_up_text = "项目叫什么名字？（英文字母、数字、短横线）"
+        else:
+            follow_up_text, follow_up_card = _execute_create_project_now(settings, session_id, pname)
+            outcome = f"已处理本地托管项目「{pname}」"
+    elif action == "pick_project":
+        repo_id = str(server_payload.get("repo_id") or "")
+        raw_dur = server_payload.get("duration_minutes")
+        duration_minutes = int(raw_dur) if raw_dur is not None else 60
+        raw_orig = server_payload.get("original_duration_minutes")
+        original_duration_minutes = int(raw_orig) if isinstance(raw_orig, int) and raw_orig > 0 else None
+        goal_text = str(server_payload.get("goal_text") or "")
+        repo = _find_repo_by_id(_safe_list_repos(settings), repo_id)
+        if repo is None:
+            outcome = "找不到所选项目"
+            follow_up_text = "找不到所选项目，请到「项目」页面确认。"
+        else:
+            _set_recent_repo(settings, session_id, repo_id)
+            outcome = f"已选择项目「{repo['name']}」"
+            if duration_minutes <= 0:
+                follow_up_text, follow_up_card = _build_duration_picker_card(
+                    settings,
+                    session_id,
+                    repo,
+                    goal_text,
+                )
+            else:
+                follow_up_text, follow_up_card = _build_timed_goal_confirmation_card(
+                    settings,
+                    session_id,
+                    repo,
+                    duration_minutes,
+                    original_duration_minutes,
+                    goal_text,
+                )
+    elif action == "pick_timed_goal_duration":
+        repo_id = str(server_payload.get("repo_id") or "")
+        duration_minutes = int(server_payload.get("duration_minutes") or 60)
+        goal_text = str(server_payload.get("goal_text") or "")
+        repo = _find_repo_by_id(_safe_list_repos(settings), repo_id)
+        if repo is None:
+            outcome = "找不到所选项目"
+            follow_up_text = "找不到所选项目，请到「项目」页面确认。"
+        else:
+            _set_recent_repo(settings, session_id, repo_id)
+            outcome = f"已选择持续 {_format_duration_zh(duration_minutes)}"
+            follow_up_text, follow_up_card = _build_timed_goal_confirmation_card(
+                settings,
+                session_id,
+                repo,
+                duration_minutes,
+                None,
+                goal_text,
+            )
+    elif action == "confirm_stop_goal":
+        goal_id = str(server_payload.get("goal_id") or "")
+        repo_name = str(server_payload.get("repo_name") or "当前项目")
+        try:
+            stopped_goal = goals_mod.stop_goal(server, settings, goal_id, post_report=False)
+        except svc.SupervisorServiceError as exc:
+            outcome = f"停止失败：{exc.message}"
+            follow_up_text = exc.message
+        else:
+            outcome = f"已停止「{repo_name}」的目标"
+            follow_up_text = f"已停止 {repo_name} 的目标，已经做好的改动会保留。"
+            deferred_report_goal = stopped_goal
+    elif action == "confirm_clarified_intent":
+        intent_choice = str(server_payload.get("intent_choice") or "")
+        raw_text = str(server_payload.get("raw_text") or "")
+        outcome = f"已确认：{intent_decider.INTENT_ACTION_LABELS.get(intent_choice, btn['label'])}"
+        follow_up_text, follow_up_card = _dispatch_decider_choice(settings, session_id, intent_choice, raw_text)
+        if not follow_up_text and follow_up_card is None:
+            follow_up_text = "好的，你可以直接补充更多细节。"
+    elif action == "reject_clarified_intent":
+        raw_text = str(server_payload.get("raw_text") or "")
+        outcome = "好的，按普通对话回答"
+        if raw_text:
+            _set_pending_state(settings, session_id, "skip_decider_once", {"text": raw_text})
+            client_action = {"type": "normal_chat", "text": raw_text}
+    elif action == "confirm_start_timed_goal":
+        outcome, follow_up_text, follow_up_card = _start_timed_goal_from_action(
+            server,
+            settings,
+            session_id,
+            server_payload,
+            enable_check_script=True,
+        )
+    elif action == "confirm_start_timed_goal_manual":
+        outcome, follow_up_text, follow_up_card = _start_timed_goal_from_action(
+            server,
+            settings,
+            session_id,
+            server_payload,
+            enable_check_script=False,
+        )
+    elif action == "edit_timed_goal":
+        outcome = "已转到「项目 › 目标」修改"
+        client_action = {"type": "edit_timed_goal", "payload": client_payload}
+    elif action == "request_merge_worktree":
+        worktree_id = str(server_payload.get("worktree_id") or "")
+        repo_id = str(server_payload.get("repo_id") or "")
+        branch_display, target_display = _resolve_merge_branches(
+            settings,
+            worktree_id,
+            str(server_payload.get("source_branch") or ""),
+            str(server_payload.get("target_branch") or ""),
+        )
+        outcome = f"准备把 {branch_display} 合并到 {target_display}"
+        follow_up_text, follow_up_card = _build_merge_confirmation_card(
+            settings,
+            session_id,
+            worktree_id=worktree_id,
+            repo_id=repo_id,
+            source_branch=branch_display,
+            target_branch=target_display,
+        )
+    elif action == "confirm_merge_worktree":
+        worktree_id = str(server_payload.get("worktree_id") or "")
+        source_branch = str(server_payload.get("source_branch") or "当前分支")
+        target_branch = str(server_payload.get("target_branch") or "main")
+        try:
+            merge_res = merge_mod.merge_worktree(settings, worktree_id, {"confirm": True})
+        except svc.SupervisorServiceError as exc:
+            err_msg = str(exc.message or "合并失败，请到「项目」页面检查后再试。")
+            if isinstance(exc, merge_mod.SupervisorMergeError) and exc.extra.get("conflicts"):
+                conflicts = "、".join(str(p) for p in exc.extra["conflicts"][:5])
+                err_msg = f"{err_msg}（冲突文件：{conflicts}）"
+            outcome = f"合并失败：{exc.message}"
+            follow_up_text = err_msg
+        else:
+            merged_target = str(merge_res.get("target_branch") or target_branch)
+            files_changed = int(merge_res.get("files_changed") or 0)
+            outcome = f"已把 {source_branch} 合并到 {merged_target}"
+            follow_up_text = (
+                f"已经把 {source_branch} 合并到 {merged_target}（改了 {files_changed} 个文件）。"
+                if files_changed > 0
+                else f"已经把 {source_branch} 合并到 {merged_target}。"
+            )
+    elif action == "rerun_goal_one_hour":
+        goal_id = str(server_payload.get("goal_id") or "").strip()
+        rerun_payload = dict(server_payload)
+        rerun_payload["duration_minutes"] = 60
+        if goal_id:
+            try:
+                stored_goal = goals_mod._get_goal_row(settings, goal_id)
+                if stored_goal.get("repo_id"):
+                    rerun_payload["repo_id"] = str(stored_goal["repo_id"])
+                if stored_goal.get("worktree_id"):
+                    rerun_payload["worktree_id"] = str(stored_goal["worktree_id"])
+                if stored_goal.get("outcome"):
+                    rerun_payload["goal_text"] = str(stored_goal["outcome"])
+            except Exception:
+                pass
+        outcome, follow_up_text, follow_up_card = _start_timed_goal_from_action(
+            server,
+            settings,
+            session_id,
+            rerun_payload,
+            enable_check_script=False,
+        )
+    else:
+        outcome = f"已执行「{btn['label']}」"
+
+    # Update final outcome string on the card.
+    conn = store._connect(settings)
+    try:
+        conn.execute("UPDATE chat_action_cards SET outcome = ? WHERE id = ?", (outcome, card_id))
+        conn.commit()
+        updated_card = _row_to_card(conn, card_id)
+    finally:
+        conn.close()
+
+    follow_up_msg = None
+    if follow_up_text:
+        follow_up_msg = _persist_follow_up_message(settings, session_id, follow_up_text, follow_up_card)
+    if deferred_report_goal is not None:
+        goals_mod.post_finish_report(settings, deferred_report_goal)
+
+    resp: dict[str, Any] = {
+        "ok": True,
+        "card_id": card_id,
+        "outcome": outcome,
+        "card": updated_card,
+    }
+    if follow_up_msg is not None:
+        resp["follow_up_message"] = follow_up_msg
+    if client_action is not None:
+        resp["client_action"] = client_action
+    return HTTPStatus.OK, resp
