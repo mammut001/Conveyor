@@ -40,7 +40,7 @@ from typing import Any
 import uuid
 
 from conveyor.core.config import Settings
-from conveyor.desktop.desktop_computer_requests import (
+from conveyor.desktop.desktop_computer_policy import (
     action_enforces_app_allowlist,
     check_app_allowlist_blocklist,
     redact_computer_action,
