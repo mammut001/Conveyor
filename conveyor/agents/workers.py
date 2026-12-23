@@ -65,6 +65,8 @@ _detection_generation: int = 0
 _detection_lock = threading.Lock()
 # Cache publish only. clear_detection_cache must not wait out the CLI probes.
 _detection_cache_lock = threading.Lock()
+# True while a stale-cache background refresh runs. Guarded by _detection_cache_lock.
+_detection_refreshing = False
 
 
 def _fresh_detections(now: float) -> dict[str, dict[str, Any]] | None:
@@ -110,7 +112,43 @@ def detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
         return results
 
 
-async def async_detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
+def detections_cached() -> bool:
+    with _detection_cache_lock:
+        return bool(_detection_cache)
+
+
+def _refresh_detections() -> None:
+    global _detection_refreshing
+    try:
+        detect_all_workers()
+    except Exception:
+        logger.debug("background worker detection failed", exc_info=True)
+    finally:
+        with _detection_cache_lock:
+            _detection_refreshing = False
+
+
+def _stale_detections(now: float) -> dict[str, dict[str, Any]] | None:
+    """The cache at any age, or None when empty. Starts one refresh once it is past 60 s."""
+    global _detection_refreshing
+    with _detection_cache_lock:
+        if not _detection_cache:
+            return None
+        cached = _detection_cache
+        start = now - _detection_cached_at >= 60.0 and not _detection_refreshing
+        if start:
+            _detection_refreshing = True
+    if start:
+        # A daemon thread, not an asyncio task: asyncio.run would cancel the task.
+        threading.Thread(target=_refresh_detections, name="worker-detect-refresh", daemon=True).start()
+    return cached
+
+
+async def async_detect_all_workers(force: bool = False, *, stale_ok: bool = False) -> dict[str, dict[str, Any]]:
+    if stale_ok and not force:
+        cached = _stale_detections(time.time())
+        if cached is not None:
+            return cached
     return await asyncio.to_thread(detect_all_workers, force)
 
 
@@ -275,8 +313,13 @@ def get_workers_payload(settings: Any, force_detect: bool = False) -> dict[str, 
     return _assemble_workers_payload(settings, detections)
 
 
-async def async_get_workers_payload(settings: Any, force_detect: bool = False) -> dict[str, Any]:
-    detections = await async_detect_all_workers(force=force_detect)
+async def async_get_workers_payload(
+    settings: Any, force_detect: bool = False, *, stale_ok: bool = False,
+) -> dict[str, Any]:
+    if stale_ok:
+        detections = await async_detect_all_workers(force=force_detect, stale_ok=True)
+    else:
+        detections = await async_detect_all_workers(force=force_detect)
     return _assemble_workers_payload(settings, detections)
 
 

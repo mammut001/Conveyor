@@ -476,6 +476,76 @@ class WorkerUnitTests(unittest.TestCase):
         workers.detect_all_workers(force=True)
         self.assertGreater(mock_run.call_count, initial_calls)
 
+    def _stale_cache(self) -> dict:
+        old = {"old": {"installed": True, "version": "0", "path": "/bin/old", "auth": "ok"}}
+        workers._detection_cache = old
+        workers._detection_cached_at = time.time() - 120
+        return old
+
+    def _wait_refresh_done(self) -> None:
+        deadline = time.time() + 2
+        while workers._detection_refreshing and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(workers._detection_refreshing)
+
+    def test_stale_ok_serves_old_cache_and_refreshes_once_in_background(self) -> None:
+        old = self._stale_cache()
+        release = threading.Event()
+        calls: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            calls.append(worker_def["id"])
+            release.wait(2)
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                first = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                second = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                self.assertIs(first, old)
+                self.assertIs(second, old)
+                release.set()
+                self._wait_refresh_done()
+        finally:
+            release.set()
+        self.assertEqual(sorted(calls), sorted(item["id"] for item in workers.CATALOG))
+        self.assertNotIn("old", workers._detection_cache)
+
+    def test_stale_ok_is_opt_in(self) -> None:
+        old = self._stale_cache()
+        fresh = {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+        with patch("conveyor.agents.workers.detect_worker", return_value=fresh):
+            result = asyncio.run(workers.async_detect_all_workers())
+        self.assertIsNot(result, old)
+        self.assertNotIn("old", result)
+
+    def test_stale_ok_with_an_empty_cache_probes_and_waits(self) -> None:
+        fresh = {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+        with patch("conveyor.agents.workers.detect_worker", return_value=fresh):
+            result = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+        self.assertEqual(set(result), {item["id"] for item in workers.CATALOG})
+
+    def test_background_refresh_started_before_a_clear_does_not_write_back(self) -> None:
+        self._stale_cache()
+        release = threading.Event()
+        started = threading.Event()
+
+        def fake(worker_def: dict) -> dict:
+            started.set()
+            release.wait(2)
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                self.assertTrue(started.wait(2))
+                workers.clear_detection_cache()
+                release.set()
+                self._wait_refresh_done()
+        finally:
+            release.set()
+        self.assertEqual(workers._detection_cache, {})
+
     def test_detect_all_workers_probes_in_parallel_and_keeps_catalog_order(self) -> None:
         ids = [item["id"] for item in workers.CATALOG]
         started = {wid: threading.Event() for wid in ids}
