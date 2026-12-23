@@ -119,27 +119,29 @@ test('folded 定时任务 does not poll until opened, pauses while hidden, and r
 
   // The list is up, so mount effects have already run. The folded block is still closed.
   await expect(page.getByRole('list', { name: '待处理' })).toContainText('修好登录页')
-  expect(counts.goals).toBe(1)
-  expect(counts.inbox).toBe(1)
+  await expect.poll(() => counts.goals).toBe(1)
+  await expect.poll(() => counts.inbox).toBe(1)
   expect(counts.routines).toBe(0)
   expect(counts.reminders).toBe(0)
   await expect(page.locator('.kn-inbox')).toHaveCount(0)
 
   await page.clock.fastForward(16_000)
-  expect(counts.goals).toBe(2)
-  expect(counts.inbox).toBe(2)
+  await expect.poll(() => counts.goals).toBe(2)
+  await expect.poll(() => counts.inbox).toBe(2)
   expect(counts.routines).toBe(0)
   expect(counts.reminders).toBe(0)
 
   await openPendingRoutines(page)
   await expect(page.locator('.kn-inbox')).toBeVisible()
   await expect.poll(() => counts.routines).toBe(1)
-  expect(counts.reminders).toBe(1)
-  expect(counts.inbox).toBe(3)
+  await expect.poll(() => counts.reminders).toBe(1)
+  await expect.poll(() => counts.inbox).toBe(3)
   expect(counts.goals).toBe(2)
 
   await setTabVisibility(page, 'hidden')
   await page.clock.fastForward(46_000)
+  // Nothing may grow here, so let any stray request land before checking.
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))))
   expect(counts.inbox).toBe(3)
   expect(counts.routines).toBe(1)
   expect(counts.reminders).toBe(1)
@@ -147,8 +149,8 @@ test('folded 定时任务 does not poll until opened, pauses while hidden, and r
 
   await setTabVisibility(page, 'visible')
   await expect.poll(() => counts.routines).toBe(2)
-  expect(counts.reminders).toBe(2)
-  expect(counts.inbox).toBe(4)
+  await expect.poll(() => counts.reminders).toBe(2)
+  await expect.poll(() => counts.inbox).toBe(4)
   // The page list does not refresh on visibility, only on its own 15 s tick.
   expect(counts.goals).toBe(2)
 
@@ -186,6 +188,7 @@ test('reminders are fetched once when 定时任务 opens before system status ar
   const summary = page.locator('details.pending-routines > summary')
   await expect(summary).toHaveText('定时任务')
   await expect(page.getByText('现在没有要处理的事。')).toBeVisible()
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))))
   expect(counts.reminders).toBe(0)
   expect(counts.routines).toBe(0)
   expect(counts.inbox).toBe(0)

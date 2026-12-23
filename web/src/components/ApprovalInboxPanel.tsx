@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isStale } from '../approvalFreshness';
 import { approvalAsIsBody, postApprovalInbox, postError } from '../pending/actions';
 import { OutboundDraftCard } from './OutboundDraftCard';
@@ -345,9 +345,10 @@ export function ApprovalInboxPanel({
 
       {items.map((item) => {
         if (item.draft_card && item.draft && item.draft_hash) {
-          return <div id={'pwa-review-' + item.id} key={item.id}><OutboundDraftCard item={item} token={token} onDone={() => {
+          return <div id={'pwa-review-' + item.id} key={item.id}><OutboundDraftCard item={item} token={token} onDone={(outcome) => {
             fetchGen.current++;
-            dropItem(item.id);
+            // An uncertain send stays on screen with its warning, as the server's incident.
+            if (outcome !== 'needs_reconciliation') dropItem(item.id);
             onApprovalDecided?.();
             void fetchItems();
           }} /></div>;

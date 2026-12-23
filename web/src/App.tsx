@@ -20,6 +20,8 @@ import { useMobileOverlays } from './ux/useMobileOverlays'
 import { useShellHistory } from './ux/useShellHistory'
 import { useShellKeyboard } from './ux/useShellKeyboard'
 
+const CONDITIONAL_PATHS = new Set(['/api/sessions', '/api/jobs', '/api/agents'])
+
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('conveyor-token') || storedToken())
   const [rememberToken, setRememberToken] = useState(() => Boolean(storedToken()))
@@ -342,17 +344,38 @@ export default function App() {
     selectSession(session.id, session.latest_job?.id)
   }, [agentState.enabled, selectSession, view])
 
+  // The three polled lists answer 304 when nothing changed. Returning the stored body object
+  // lets React skip re-rendering. A new map per token keeps a late reply for the old token out.
+  const etagCacheRef = useRef(new Map<string, { etag: string; body: unknown }>())
+  const sessionSplitRef = useRef<{ source: Session[]; task: Session[]; chat: Session[]; anyMessages: boolean } | null>(null)
+  useEffect(() => { etagCacheRef.current = new Map() }, [token])
+
   const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
     if (!token || isLockedRef.current) throw new DOMException('Aborted', 'AbortError')
     const signal = init?.signal || pollAbortRef.current.signal
-    const response = await fetch(path, {
+    const cache = etagCacheRef.current
+    const cacheable = CONDITIONAL_PATHS.has(path) && (init?.method || 'GET').toUpperCase() === 'GET'
+    // Read the entry once: a 304 means the body its ETag was sent for, not whatever
+    // an overlapping poll stored while this request was in flight.
+    const cached = cacheable ? cache.get(path) : undefined
+    const send = (etag?: string) => fetch(path, {
       ...init,
       signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init?.headers || {}) },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(etag ? { 'If-None-Match': etag } : {}), ...(init?.headers || {}) },
     })
-    if (response.status === 401) { forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
+    let response = await send(cached?.etag)
+    if (cacheable && response.status === 304) {
+      if (cached) return cached.body as T
+      response = await send()
+    }
+    if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
     const body = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(body.error || body.message || `Request failed (${response.status})`)
+    if (cacheable) {
+      const etag = response.headers.get('ETag')
+      if (etag) cache.set(path, { etag, body })
+      else cache.delete(path)
+    }
     return body as T
   }, [token, system?.features?.pwa])
 
@@ -429,10 +452,21 @@ export default function App() {
       setPollFailed(false)
       // 服务器认下了这个令牌：解锁表单再也不需要出现。
       setCheckingStoredToken(false)
-      const taskSessions = taskSessionsOnly(sessionData.sessions)
-      // 对话 (webchat) sessions are filtered out of the 任务 list, but a message there still counts as the first message.
-      setAnySessionHasMessages(sessionData.sessions.some(s => (s.message_count || 0) > 0 || (s.job_count || 0) > 0))
-      setChatSessions(chatSessionsOnly(sessionData.sessions))
+      // A 304 hands back the same sessions array: filter once so the setters get identical arrays.
+      let split = sessionSplitRef.current
+      if (split?.source !== sessionData.sessions) {
+        split = {
+          source: sessionData.sessions,
+          task: taskSessionsOnly(sessionData.sessions),
+          chat: chatSessionsOnly(sessionData.sessions),
+          // 对话 (webchat) sessions are filtered out of the 任务 list, but a message there still counts as the first message.
+          anyMessages: sessionData.sessions.some(s => (s.message_count || 0) > 0 || (s.job_count || 0) > 0),
+        }
+        sessionSplitRef.current = split
+      }
+      const taskSessions = split.task
+      setAnySessionHasMessages(split.anyMessages)
+      setChatSessions(split.chat)
       setSessions(taskSessions); setJobs(jobData.jobs); setApprovals(approvalData.approvals)
       setAuthenticated(true); setTokenDraft(''); setError('')
       setAgentState(agentData)

@@ -6,9 +6,10 @@ import {
 } from '../pending/actions'
 import {
   applyHandled, rowsFromApprovals, rowsFromBrowser, rowsFromGoals, rowsFromInbox, splitRows,
-  type PendingActionKind, type PendingRow,
+  type PendingActionKind, type PendingG3Preview, type PendingRow,
 } from '../pending/rows'
 import { pendingAnchorFromLocation, type PendingAnchor } from '../ux/shellNav'
+import { OutboundDraftCard, type DraftOutcome } from './OutboundDraftCard'
 
 export type PendingFlags = {
   inbox: boolean
@@ -158,27 +159,39 @@ export function PendingPanel({
   const anchor = pendingAnchorFromLocation()
   const anchorSource = anchor?.source
   const anchorId = anchor?.id
+  const anchorKey = anchor ? `${anchor.source}:${anchor.id || ''}` : ''
+  // A push link scrolls to its row once. Polls reorder the list, so the effect re-runs, but
+  // the same link never scrolls twice; a new hash or ?approval= is a new key.
+  const locatedAnchor = useRef('')
   useEffect(() => {
-    if (!loaded) return
+    if (!loaded || !anchorKey || locatedAnchor.current === anchorKey) return
     const row = locateRow(anchorSource ? { source: anchorSource, id: anchorId } : null, open, history)
     if (!row) {
       setLocatedId('')
       return
     }
-    if (!row.open && !historyOpen) {
-      setHistoryOpen(true)
-      return
-    }
+    locatedAnchor.current = anchorKey
+    if (!row.open) setHistoryOpen(true)
     setLocatedId(row.domId)
-    const timer = window.setTimeout(() => {
-      document.getElementById(row.domId)?.scrollIntoView({ block: 'center' })
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [loaded, anchorSource, anchorId, open, history, historyOpen])
+  }, [loaded, anchorKey, anchorSource, anchorId, open, history])
+
+  // Scroll once the row is on screen (a 历史 row renders only after its section opens).
+  useEffect(() => {
+    if (!locatedId) return
+    document.getElementById(locatedId)?.scrollIntoView({ block: 'center' })
+  }, [locatedId])
 
   const finish = (row: PendingRow, outcome: string) => {
     setHandled(prev => [...prev.filter(item => item.key !== row.key), { ...row, open: false, outcome }])
     setRowError(null)
+  }
+
+  // An uncertain send is not 已处理: the card keeps its warning up, and the next poll turns the
+  // row into the server's read-only incident instead of a duplicate send.
+  const onDraftFinished = (row: PendingRow, outcome: DraftOutcome) => {
+    if (outcome === 'needs_reconciliation') return
+    finish(row, outcome === 'sent' ? '已发送' : '已拒绝')
+    void load()
   }
 
   const run = async (row: PendingRow, kind: PendingActionKind) => {
@@ -249,14 +262,14 @@ export function PendingPanel({
     {!loaded && <p className="pending-empty">加载中…</p>}
     {loaded && open.length === 0 && <p className="pending-empty">现在没有要处理的事。</p>}
     {open.length > 0 && <ul className="pending-list" aria-label="待处理">
-      {open.map(row => <Row key={row.key} row={row} located={locatedId === row.domId} busy={busyKey === row.key} error={rowError?.key === row.key ? rowError : null} onAction={kind => void run(row, kind)} />)}
+      {open.map(row => <Row key={row.key} row={row} token={token} located={locatedId === row.domId} busy={busyKey === row.key} error={rowError?.key === row.key ? rowError : null} onAction={kind => void run(row, kind)} onDraftDone={outcome => onDraftFinished(row, outcome)} />)}
     </ul>}
     <details className="pending-history" open={historyOpen} onToggle={event => setHistoryOpen((event.currentTarget as HTMLDetailsElement).open)}>
       <summary>历史{history.length > 0 ? `（${history.length}）` : ''}</summary>
       {history.length === 0
         ? <p className="pending-empty">还没有处理过的事。</p>
         : <ul className="pending-list" aria-label="历史">
-          {history.map(row => <Row key={row.key} row={row} located={locatedId === row.domId} busy={false} error={null} onAction={kind => void run(row, kind)} />)}
+          {history.map(row => <Row key={row.key} row={row} token={token} located={locatedId === row.domId} busy={false} error={null} onAction={kind => void run(row, kind)} onDraftDone={outcome => onDraftFinished(row, outcome)} />)}
         </ul>}
     </details>
     {routines && <details className="pending-routines" onToggle={event => {
@@ -279,14 +292,19 @@ function locateRow(anchor: PendingAnchor | null, open: PendingRow[], history: Pe
   return rows.find(row => row.source === 'inbox') || null
 }
 
-function Row({ row, located, busy, error, onAction }: {
+function Row({ row, token, located, busy, error, onAction, onDraftDone }: {
   row: PendingRow
+  token: string
   located: boolean
   busy: boolean
   error: { text: string; detail?: string } | null
   onAction: (kind: 'approve' | 'reject' | 'open' | 'reply') => void
+  onDraftDone: (outcome: DraftOutcome) => void
 }) {
   const when = row.at ? formatWhen(row.at) : ''
+  // 批准 posts the preview hash, so a missing preview must stop it, not just be mentioned.
+  const approveDisabled = busy || Boolean(row.approveBlocked)
+  const card = row.draftCard
   return <li id={row.domId} className={`pending-row${row.open ? '' : ' is-history'}${located ? ' is-located' : ''}`} data-source={row.source} data-open={row.open ? 'true' : 'false'}>
     <div className="pending-row-copy">
       <div className="pending-row-head">
@@ -295,6 +313,17 @@ function Row({ row, located, busy, error, onAction }: {
         {when && <time dateTime={new Date(row.at).toISOString()}>{when}</time>}
       </div>
       <p>{row.detail}</p>
+      {row.preview && <G3Preview preview={row.preview} readOnly={Boolean(row.reconciliation)} />}
+      {row.approveBlocked && <p className="pending-blocked" role="status">{row.approveBlocked}</p>}
+      {row.extra && row.extra.length > 0 && <details className="pending-detail">
+        <summary>查看详情</summary>
+        <dl>
+          {row.extra.map(item => <div key={item.label}>
+            <dt>{item.label}</dt>
+            <dd>{item.long ? <pre className="pending-value-long">{item.value}</pre> : item.value}</dd>
+          </div>)}
+        </dl>
+      </details>}
       {row.outcome && <span className="pending-outcome">{row.outcome}</span>}
       {row.technical && <details className="pending-tech">
         <summary>技术细节</summary>
@@ -305,9 +334,46 @@ function Row({ row, located, busy, error, onAction }: {
         {error.detail && <details className="pending-tech"><summary>技术细节</summary><pre>{error.detail}</pre></details>}
       </p>}
     </div>
-    {(row.primary || row.secondary) && <div className="pending-actions">
+    {card && row.approvalId && row.open && <div className="pending-draft">
+      {/* Send / deny go to the draft endpoint, which /approve and /reject refuse. */}
+      <OutboundDraftCard
+        item={{
+          id: row.approvalId,
+          tool_name: card.toolName,
+          draft: card.draft,
+          draft_hash: card.hash,
+          expires_at: card.expiresAt,
+          save_only: card.saveOnly,
+          repo_editable: card.repoEditable,
+        }}
+        token={token}
+        onDone={onDraftDone}
+      />
+    </div>}
+    {row.primary && <div className="pending-actions">
       {row.secondary && <button type="button" className="pending-button" disabled={busy} onClick={() => onAction(row.secondary!.kind)}>{busy ? '处理中…' : row.secondary.label}</button>}
-      {row.primary && <button type="button" className="pending-button pending-button-primary" disabled={busy} onClick={() => onAction(row.primary!.kind)}>{busy ? '处理中…' : row.primary.label}</button>}
+      <button type="button" className="pending-button pending-button-primary" disabled={approveDisabled} onClick={() => onAction(row.primary!.kind)}>
+        {busy ? '处理中…' : row.primary.label}
+      </button>
     </div>}
   </li>
+}
+
+/** The exact form the server holds: target, method, the field values it sends, the hash and the shot. */
+function G3Preview({ preview, readOnly }: { preview: PendingG3Preview; readOnly: boolean }) {
+  return <div className="pending-preview">
+    <p><strong>提交地址</strong> {preview.method} {preview.target}</p>
+    {preview.url && <p><strong>来源页面</strong> {preview.url}</p>}
+    {preview.fields.length > 0 && <>
+      <p><strong>{readOnly ? '当时提交的字段' : '将原样提交的字段'}</strong></p>
+      <dl className="pending-fields">
+        {preview.fields.map(([name, value], index) => <div key={`${name}-${index}`}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>)}
+      </dl>
+    </>}
+    <p className="pending-hash"><strong>SHA-256</strong> {preview.hash}</p>
+    <img src={preview.screenshot} alt="批准前截取的页面截图" />
+  </div>
 }

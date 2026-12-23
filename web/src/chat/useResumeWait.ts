@@ -1,4 +1,4 @@
-import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useState } from 'react';
+import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatMessage, HistoryMessage } from './types';
 import { mapHistoryMessages } from './history';
 
@@ -25,6 +25,10 @@ export function useResumeWait({
   loadHistory: (sid: string) => Promise<HistoryMessage[] | null>;
 }) {
   const [resumeWaiting, setResumeWaiting] = useState(false);
+  // The effect below only runs while a session is open, so a late answer for a
+  // conversation the owner has left must not raise the wait in the new one.
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
 
   const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
     const lastMessage = [...msgs].reverse().find(m => !m.notice);
@@ -32,6 +36,7 @@ export function useResumeWait({
     const now = new Date();
     const created = new Date(lastMessage.created_at);
     if (isNaN(created.getTime()) || (now.getTime() - created.getTime()) > RESUME_LOOKBACK_MS) return;
+    const askedFor = sessionIdRef.current;
 
     try {
       const res = await fetch('/api/jobs', {
@@ -40,7 +45,7 @@ export function useResumeWait({
       if (!res.ok) return;
       const data = await res.json();
       const job = data.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage.text);
-      if (job && !sendingRef.current) setResumeWaiting(true);
+      if (job && !sendingRef.current && sessionIdRef.current === askedFor) setResumeWaiting(true);
     } catch { }
   }, [token, sendingRef]);
   // Assigned during render so the initial-load effect declared earlier can call it.
@@ -143,5 +148,5 @@ export function useResumeWait({
     };
   }, [resumeWaiting, sessionId, token, loadHistory, setMessages]);
 
-  return { resumeWaiting };
+  return { resumeWaiting: resumeWaiting && Boolean(sessionId) };
 }

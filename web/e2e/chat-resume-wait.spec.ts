@@ -201,6 +201,49 @@ test('a resume tick still waiting when opening another conversation never shows 
   await expect(page.getByText(RUNNING_USER_TEXT)).toHaveCount(0)
 })
 
+test('a late jobs answer does not raise the resume wait in a new empty conversation', async ({ page }) => {
+  let holdJobs = false
+  const jobsHeld = deferred()
+  const releaseJobs = deferred()
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => {
+      // The jobs check that follows the history load is the one to hold.
+      holdJobs = true
+      return json(route, {
+        session_id: S1,
+        messages: [{ role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) }],
+      })
+    },
+    onJobs: async route => {
+      if (holdJobs) {
+        jobsHeld.resolve()
+        await releaseJobs.promise
+      }
+      return json(route, {
+        jobs: [{ id: 'j1', channel: 'web', state: 'running', metadata: { original_text: RUNNING_USER_TEXT } }],
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  await expect(page.getByText(RUNNING_USER_TEXT)).toBeVisible()
+  await jobsHeld.promise
+
+  await page.getByRole('button', { name: '新会话', exact: true }).click()
+  await expect(page.getByText(RUNNING_USER_TEXT)).toHaveCount(0)
+
+  const releasedResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/jobs')
+  releaseJobs.resolve()
+  await releasedResponse
+  await page.waitForTimeout(100)
+
+  await expect(page.getByText('还在回复，好了会自动显示…')).toHaveCount(0)
+})
+
 test('no second resume-wait request starts while one is in flight (and background sync waits)', async ({ page }) => {
   const firstPollStarted = deferred()
   const releaseFirstPoll = deferred()
