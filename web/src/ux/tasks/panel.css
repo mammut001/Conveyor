@@ -1,0 +1,241 @@
+/* ==========================================================================
+   Right-hand context panel
+   Tokens: surface #fff · border #e5e7eb · text #1f2328 · muted #646b78 ·
+   accent #b45539 (hover #a94c34) · danger #b42318 · success #15803d · warning #b54708
+   ========================================================================== */
+
+/* The panel follows DOM order: 人工接管 → 确认卡片 → 改动 → 助手设定 → 运行记录 → 运行详情 → 系统.
+   The legacy :first-of-type / :has() ordering and the sticky 改动 card are neutralised here,
+   so a long diff never covers the rest of the panel. */
+.primary-interface .context-panel > :is(.agent-card, .approval-card, .context-section, .takeover-active-slot) {
+  order: 0 !important;
+}
+.primary-interface .context-panel .takeover-active-slot { display: contents; }
+/* Tablet widths lay the panel out as two columns: headers and decisions span both. */
+.primary-interface .context-panel > :is(.agent-card, .approval-card) { grid-column: 1 / -1; }
+
+.primary-interface .context-panel > .context-section,
+.primary-interface .context-panel .takeover-active-slot > .takeover-context {
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: none;
+  color: #1f2328;
+  font-size: 13px;
+}
+.primary-interface .context-panel > .context-section--changes {
+  position: relative;
+  top: auto;
+  z-index: auto;
+  border-color: #e5e7eb;
+  box-shadow: none;
+}
+
+/* Section titles: plain 12px grey, no caps, no monospace. */
+.primary-interface .context-panel .context-section-header,
+.primary-interface .context-panel .takeover-context > .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  margin: 0 0 10px;
+  color: #646b78;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.primary-interface .context-panel .context-section-toggle {
+  justify-content: flex-start;
+  gap: 6px;
+  min-height: 24px;
+  margin: -2px 0;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+}
+.primary-interface .context-panel .context-section-toggle:hover { opacity: 1; color: #1f2328; }
+.primary-interface .context-panel .context-section-toggle:focus-visible { outline: 2px solid #b45539; outline-offset: 2px; }
+.primary-interface .context-panel .context-collapse-icon { margin-left: auto; color: #9ca3af; font-size: 12px; }
+.primary-interface .context-panel .context-section-meta { color: #1f2328; font-weight: 500; }
+.primary-interface .context-panel .context-section-meta::before { content: "·"; margin-right: 6px; color: #9ca3af; }
+.primary-interface .context-panel > .context-section.is-collapsed .context-section-header { margin-bottom: 0; }
+
+.primary-interface .context-panel .empty {
+  padding: 2px 0 0;
+  color: #646b78;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+
+.primary-interface .context-panel .key-value {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .context-panel .key-value > span { flex: none; color: #646b78; }
+.primary-interface .context-panel .key-value > strong {
+  min-width: 0;
+  color: #1f2328;
+  font-weight: 500;
+  text-align: right;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel .key-value > strong.mono { font-size: 12px; font-weight: 400; }
+
+/* Buttons inside the panel: primary = accent fill, secondary = white + grey border, danger = white + red. */
+.primary-interface .context-panel .action-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.primary-interface .context-panel .action-row button,
+.primary-interface .context-panel .job-stop,
+.primary-interface .context-panel .emergency,
+.primary-interface .context-panel .screen-capture-button {
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.primary-interface .context-panel .action-row button:hover:not(:disabled),
+.primary-interface .context-panel .screen-capture-button:hover:not(:disabled) { border-color: #b9c0cb; background: #f9fafb; }
+.primary-interface .context-panel .action-row button.primary {
+  border-color: #b45539;
+  background: #b45539;
+  color: #fff;
+}
+.primary-interface .context-panel .action-row button.primary:hover:not(:disabled) { border-color: #a94c34; background: #a94c34; }
+.primary-interface .context-panel .action-row button.danger,
+.primary-interface .context-panel .job-stop,
+.primary-interface .context-panel .emergency {
+  border-color: #f1b5ae;
+  background: #fff;
+  color: #b42318;
+}
+.primary-interface .context-panel .action-row button.danger:hover:not(:disabled),
+.primary-interface .context-panel .job-stop:hover:not(:disabled),
+.primary-interface .context-panel .emergency:hover:not(:disabled) { border-color: #b42318; background: #fef3f2; }
+.primary-interface .context-panel :is(button, a, summary, pre):focus-visible { outline: 2px solid #b45539; outline-offset: 2px; }
+
+/* ---------- Agent card: compact header + 详情 / 资料 / 电脑 tabs ---------- */
+.primary-interface .context-panel > .agent-card--compact {
+  display: grid;
+  gap: 10px;
+  justify-items: stretch;
+  min-width: 0;
+  padding: 4px 2px 0;
+  text-align: left;
+}
+.primary-interface .agent-card--compact .agent-card-header { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.primary-interface .agent-card--compact .agent-card-title { display: grid; gap: 1px; min-width: 0; }
+.primary-interface .agent-card--compact h2 {
+  margin: 0;
+  overflow: hidden;
+  color: #1f2328;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-card--compact .agent-card-tag {
+  margin: 0;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-card--compact .agent-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border-radius: 9px;
+  background: #eaecf0;
+}
+.primary-interface .agent-card--compact .agent-tabs button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.primary-interface .agent-card--compact .agent-tabs button:hover { color: #1f2328; }
+.primary-interface .agent-card--compact .agent-tabs button.active {
+  background: #fff;
+  color: #1f2328;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- Approval cards ---------- */
+.primary-interface .context-panel > .approval-card {
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #fedf89;
+  border-radius: 10px;
+  background: #fffcf5;
+  box-shadow: none;
+}
+.primary-interface .context-panel > .approval-card h3 {
+  margin: 0 0 4px;
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel > .approval-card p {
+  margin: 0 0 4px;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .context-panel > .approval-card p.approval-expiry { color: #646b78; font-size: 12px; overflow-wrap: anywhere; }
+.primary-interface .context-panel > .approval-card code { font-size: 12px; }
+.primary-interface .context-panel > .approval-card .approval-arg {
+  max-height: 160px;
+  margin: 6px 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid #f5e6c8;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel > .approval-card .action-row { margin-top: 10px; }

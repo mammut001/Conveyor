@@ -1,0 +1,103 @@
+/* ---------- 电脑 ---------- */
+.primary-interface .context-panel .computer-status-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.primary-interface .context-panel .computer-status-text { flex: 1; display: grid; gap: 1px; min-width: 0; }
+.primary-interface .context-panel .computer-status-text span { color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .computer-status-text strong { color: #1f2328; font-size: 13px; font-weight: 500; }
+.primary-interface .context-panel .computer-status-text strong.on { color: #15803d; }
+.primary-interface .context-panel .emergency {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  margin: 0;
+  font-weight: 600;
+}
+.primary-interface .context-panel .emergency::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.primary-interface .context-panel .live-screen-card { gap: 8px; margin-bottom: 12px; }
+.primary-interface .context-panel .host-screen-heading strong { color: #1f2328; font-size: 13px; font-weight: 600; }
+.primary-interface .context-panel .host-screen-heading small { color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .live-screen-pill { font-size: 12px; }
+.primary-interface .context-panel .live-screen-thumb { border-color: #e5e7eb; border-radius: 10px; }
+.primary-interface .context-panel .host-screen-card {
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+.primary-interface .context-panel .screen-capture-button { flex: none; padding: 4px 12px; }
+.primary-interface .context-panel .screen-empty { min-height: 0; gap: 4px; padding: 14px 10px; border-color: #e5e7eb; }
+.primary-interface .context-panel .screen-empty strong { color: #1f2328; font-size: 13px; font-weight: 500; }
+.primary-interface .context-panel .screen-empty p { max-width: 260px; color: #646b78; font-size: 12px; overflow-wrap: anywhere; }
+.primary-interface .context-panel .screen-image-trigger span { font-size: 12px; }
+.primary-interface .context-panel .host-screen-preview figcaption { color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .host-screen-off { margin: 0 0 12px; }
+.primary-interface .context-panel .node-list { display: grid; gap: 6px; }
+.primary-interface .context-panel .computer-subhead { margin: 0; color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .node-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #eef0f2;
+  border-radius: 8px;
+  background: #fff;
+}
+.primary-interface .context-panel .node-card .node-dot { margin: 0; }
+.primary-interface .context-panel .node-card .node-dot.offline,
+.primary-interface .context-panel .node-card .node-dot.unknown { background: #d0d5dd; }
+.primary-interface .context-panel .node-card strong { min-width: 0; overflow: hidden; color: #1f2328; font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.primary-interface .context-panel .node-card small { grid-column: 2; margin: 0; color: #646b78; font-family: inherit; font-size: 12px; line-height: 1.45; }
+
+/* 人工接管: idle card inside 电脑, an open takeover at the top of the panel. */
+.primary-interface .context-panel .takeover-slot > .takeover-context {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: none;
+}
+.primary-interface .context-panel .takeover-context > .eyebrow { margin-bottom: 8px; color: #1f2328; font-size: 13px; font-weight: 600; }
+.primary-interface .context-panel .takeover-active-slot > .takeover-context { border-color: #fedf89; background: #fffcf5; }
+.primary-interface .context-panel .takeover-idle,
+.primary-interface .context-panel .takeover-active-heading { gap: 8px; margin-bottom: 10px; }
+.primary-interface .context-panel .takeover-idle strong,
+.primary-interface .context-panel .takeover-active-heading strong { color: #1f2328; font-size: 13px; }
+.primary-interface .context-panel :is(.takeover-idle p, .takeover-active-heading p, .takeover-secret-note) { color: #646b78; font-size: 12px; line-height: 1.5; }
+.primary-interface .context-panel .takeover-status-grid { font-size: 12px; }
+.primary-interface .context-panel .takeover-status-grid span { color: #646b78; }
+.primary-interface .context-panel :is(.takeover-actions button, .takeover-primary, .takeover-open) {
+  min-height: 36px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.primary-interface .context-panel .takeover-error { font-size: 12px; }
+.primary-interface .context-panel .takeover-error small { display: block; margin-top: 2px; color: #646b78; overflow-wrap: anywhere; }
+/* Floating pill instead of a full-width bar pinned under the old 32px strip: it no longer
+   depends on what sits above the top bar. */
+.takeover-privacy-banner {
+  top: 10px;
+  right: auto;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  min-height: 0;
+  padding: 7px 14px;
+  border: 1px solid #f2d7cd;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(62, 37, 29, .12);
+  font-size: 13px;
+  transform: translateX(-50%);
+}

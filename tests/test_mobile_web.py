@@ -269,7 +269,7 @@ class TestMobileUiRegressions(unittest.TestCase):
     def test_closed_drawers_hidden_and_no_horizontal_scroll(self) -> None:
         # The phone frame (≤820px) lives in the shell layer; the old ≤760px copies in primary.css are gone,
         # so the shell no longer needs !important to win.
-        css = self._read("web/src/ux/shell.css")
+        css = self._read("web/src/ux/shell/phone.css")
         self.assertIn("overflow-x: clip;", css)
         self.assertIn("visibility: hidden;", css)
         self.assertIn("visibility: visible;", css)

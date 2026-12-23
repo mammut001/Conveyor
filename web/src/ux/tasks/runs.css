@@ -1,0 +1,79 @@
+/* ---------- 运行记录 ---------- */
+.primary-interface .context-panel .session-chain-summary {
+  gap: 2px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid #f2d7cd;
+  border-radius: 8px;
+  background: #fff9f6;
+}
+.primary-interface .context-panel .session-chain-summary strong { color: #a94c34; font-size: 13px; font-weight: 600; }
+.primary-interface .context-panel .session-chain-summary small { color: #646b78; font-size: 12px; opacity: 1; }
+.primary-interface .context-panel .session-run-list { gap: 2px; max-height: 280px; }
+.primary-interface .context-panel .session-run { gap: 3px; padding: 8px 10px; border-radius: 8px; }
+.primary-interface .context-panel .session-run:hover { background: #f9fafb; }
+.primary-interface .context-panel .session-run.selected { border-color: #e5e7eb; background: #f3f4f6; }
+.primary-interface .context-panel .session-run:focus-visible { outline: 2px solid #b45539; }
+.primary-interface .context-panel .session-run-heading strong { color: #1f2328; font-size: 13px; font-weight: 500; }
+.primary-interface .context-panel .session-run small { color: #646b78; font-size: 12px; opacity: 1; }
+
+/* ---------- 运行详情 ---------- */
+.primary-interface .context-panel .job-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.primary-interface .context-panel .job-mode { color: #4b5563; font-size: 13px; }
+.primary-interface .context-panel .job-stop { margin-left: auto; min-height: 30px; padding: 4px 14px; }
+.primary-interface .status-badge {
+  gap: 6px;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.primary-interface .context-panel .runtime-owner-card {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #eef0f2;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+.primary-interface .context-panel .runtime-owner-card > div { display: flex; justify-content: space-between; gap: 10px; }
+.primary-interface .context-panel .runtime-owner-card > div > strong { color: #646b78; font-size: 13px; font-weight: 400; }
+.primary-interface .context-panel .runtime-owner-card span {
+  max-width: 60%;
+  color: #1f2328;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: right;
+}
+.primary-interface .context-panel .runtime-owner-card small { color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .telemetry-drawer {
+  margin-top: 12px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+}
+.primary-interface .context-panel .telemetry-summary {
+  min-height: 34px;
+  padding: 6px 10px;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: 0;
+  list-style: none;
+  text-transform: none;
+}
+.primary-interface .context-panel .telemetry-summary::-webkit-details-marker { display: none; }
+.primary-interface .context-panel .telemetry-summary b { color: #9ca3af; font-weight: 400; transition: transform .15s ease; }
+.primary-interface .context-panel .telemetry-drawer[open] .telemetry-summary b { transform: rotate(180deg); }
+.primary-interface .context-panel .telemetry-list { max-height: 260px; padding: 4px 10px; }
+.primary-interface .context-panel .telemetry-item { font-family: inherit; font-size: 12px; }
+.primary-interface .context-panel .telemetry-pill { padding: 1px 6px; font-size: 12px; }
+.primary-interface .context-panel .telemetry-item time { color: #9ca3af; font-size: 12px; }
+.primary-interface .context-panel :is(.telemetry-text, .telemetry-error) { font-size: 12px; line-height: 1.5; }
+.primary-interface .context-panel .telemetry-error { color: #b42318; overflow-wrap: anywhere; }
