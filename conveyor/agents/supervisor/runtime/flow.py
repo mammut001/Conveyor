@@ -76,6 +76,9 @@ from .tasks import (
     task_cancelled,
     transition,
 )
+from .threads import (
+    run_blocking,
+)
 from .worktree import (
     create_worktree,
     validate_worktree,
@@ -87,6 +90,26 @@ log = logging.getLogger("agent_supervisor")
 # ---------------------------------------------------------------------------
 # Orchestration: coordinator -> analysis -> implement -> review -> (repair)
 # ---------------------------------------------------------------------------
+
+
+def _scan_round_for_leaks(
+    worktree_path: str,
+    *,
+    base_sha: str,
+    repo_path: str,
+    settings: Any,
+    goal: str,
+) -> list[str]:
+    # Look up flow globals at call time so tests can patch either function on flow.
+    round_diff_text = _collect_round_diff_text(worktree_path, base_sha=base_sha)
+    return scan_diff_for_leaks(
+        round_diff_text,
+        worktree_path=worktree_path,
+        repo_path=repo_path,
+        settings=settings,
+        goal=goal,
+    )
+
 
 async def _invoke_role_executor(
     executor: Any,
@@ -196,9 +219,11 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
 
         # Frozen per-task project notes snapshot (computed once at task start,
         # stored in task metadata 'project_notes_snapshot' so retries/repairs reuse it).
-        project_notes_snapshot = _resolve_project_notes_snapshot(
-            settings, task_id, meta, repo_path
+        project_notes_snapshot = await run_blocking(
+            _resolve_project_notes_snapshot, settings, task_id, meta, repo_path
         )
+        if task_cancelled(settings, task_id):
+            raise SupervisorCancelledError("cancelled before dispatch")
         project_notes_context = format_project_notes(project_notes_snapshot)
 
         # Resolve validation command definitions up front. Operator env/settings
@@ -208,7 +233,7 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
         wp = _canonical_path(raw_wp) if raw_wp else ""
         if not wp:
             flow_error_kind = "worktree_unavailable"
-            wp = create_worktree(settings, repo_path, task_id)
+            wp = await run_blocking(create_worktree, settings, repo_path, task_id)
             flow_error_kind = ""
         wp = _canonical_path(wp)
 
@@ -217,10 +242,12 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             raise SupervisorCancelledError("cancelled before dispatch")
         from_task_meta = task.get("metadata") or {}
         accepted_criteria = str(from_task_meta.get("acceptance_criteria") or acceptance_criteria)
-        ok, reason = validate_worktree(settings, repo_path, wp)
+        ok, reason = await run_blocking(validate_worktree, settings, repo_path, wp)
         if not ok:
             flow_error_kind = "worktree_unavailable"
             raise SupervisorStateError(reason)
+        if task_cancelled(settings, task_id):
+            raise SupervisorCancelledError("cancelled before dispatch")
 
         # Verify availability for all CLI-bound roles before running stages.
         for role_name in ("analyst", "implementer", "reviewer"):
@@ -242,7 +269,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             coordinator_available, coord_reason = executors.get_executor(settings, "chat").available()
 
         task = dispatch_task(settings, task_id, worktree_path=wp)
-        base_identity = target_identity(wp)
+        base_identity = await run_blocking(target_identity, wp)
+        if task_cancelled(settings, task_id):
+            raise SupervisorCancelledError("cancelled before coordinator")
         base_sha = base_identity["sha"]
 
         # Coordinator (optional refinement). Failures degrade gracefully; cancellation does not.
@@ -306,7 +335,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             "impact scope, and explicit acceptance criteria based on the current content.\n"
             "Do not modify any files: you have read-only access and will be audited against this."
         )
-        reading_guide = build_reading_guide(wp, role="analyst")
+        reading_guide = await run_blocking(build_reading_guide, wp, role="analyst")
+        if task_cancelled(settings, task_id):
+            raise SupervisorCancelledError("cancelled before analysis")
         if reading_guide:
             analysis_prompt += f"\n{reading_guide}\n"
         if coordinator_summary:
@@ -342,7 +373,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             flow_error_kind = _execution_error_kind(a_result) or "executor_error"
             raise SupervisorStateError(f"analysis failed: {a_result.error}")
 
-        post_analysis_identity = target_identity(wp)
+        post_analysis_identity = await run_blocking(target_identity, wp)
+        if task_cancelled(settings, task_id):
+            raise SupervisorCancelledError("cancelled after analysis")
         if (
             post_analysis_identity["sha"] != base_sha
             or post_analysis_identity["fingerprint"] != base_identity["fingerprint"]
@@ -375,7 +408,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             impl_prompt = (
                 "You are the implementer.\n"
             )
-            reading_guide = build_reading_guide(wp, role="implementer")
+            reading_guide = await run_blocking(build_reading_guide, wp, role="implementer")
+            if task_cancelled(settings, task_id):
+                raise SupervisorCancelledError("cancelled before implementation")
             if reading_guide:
                 impl_prompt += f"{reading_guide}\n"
             impl_prompt += (
@@ -429,7 +464,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                 )
                 return get_task(settings, task_id) or {}
 
-            new_identity = target_identity(wp)
+            new_identity = await run_blocking(target_identity, wp)
+            if task_cancelled(settings, task_id):
+                raise SupervisorCancelledError("cancelled after implementation")
             candidate_sha = new_identity["sha"]
             candidate_fp = new_identity["fingerprint"]
             transition(
@@ -484,14 +521,16 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
             # Deterministic leak check before invoking the model reviewer:
             # any hit fails the round immediately without calling the model reviewer.
             review_identity = new_identity
-            round_diff_text = _collect_round_diff_text(wp, base_sha=base_sha)
-            leak_issues = scan_diff_for_leaks(
-                round_diff_text,
-                worktree_path=wp,
+            leak_issues = await run_blocking(
+                _scan_round_for_leaks,
+                wp,
+                base_sha=base_sha,
                 repo_path=repo_path,
                 settings=settings,
                 goal=goal,
             )
+            if task_cancelled(settings, task_id):
+                raise SupervisorCancelledError("cancelled before review")
             if leak_issues:
                 issues = [*leak_issues, *validation_issue_msgs]
                 record_acceptance(
@@ -526,7 +565,8 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                     name == "check-script" or tuple(argv) == ("sh", "scripts/check.sh")
                     for name, argv in val_specs
                 )
-                reviewer_prompt = build_reviewer_prompt(
+                reviewer_prompt = await run_blocking(
+                    build_reviewer_prompt,
                     goal=goal,
                     worktree_path=wp,
                     base_sha=base_sha,
@@ -540,6 +580,8 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                     project_notes=project_notes_context,
                     uses_check_script=uses_check_script,
                 )
+                if task_cancelled(settings, task_id):
+                    raise SupervisorCancelledError("cancelled before review")
                 rev_ctx = ExecutionContext(
                     task_id=task_id,
                     repo_path=repo_path,
@@ -557,7 +599,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                     if format_attempt > 0:
                         if task_cancelled(settings, task_id):
                             raise SupervisorCancelledError("cancelled during review")
-                        pre_retry_identity = target_identity(wp)
+                        pre_retry_identity = await run_blocking(target_identity, wp)
+                        if task_cancelled(settings, task_id):
+                            raise SupervisorCancelledError("cancelled during review")
                         if (
                             pre_retry_identity["sha"] != candidate_sha
                             or pre_retry_identity["fingerprint"] != candidate_fp
@@ -584,7 +628,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                     if r_result.cancelled or task_cancelled(settings, task_id):
                         raise SupervisorCancelledError("cancelled during review")
 
-                    review_identity = target_identity(wp)
+                    review_identity = await run_blocking(target_identity, wp)
+                    if task_cancelled(settings, task_id):
+                        raise SupervisorCancelledError("cancelled during review")
                     if review_identity["sha"] != candidate_sha or review_identity["fingerprint"] != candidate_fp:
                         flow_error_kind = "worktree_mutated"
                         raise SupervisorStateError("code changed during review; reviewer violation")
@@ -595,12 +641,15 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                         break
 
                     try:
-                        parsed = parse_review_verdict(
+                        parsed = await run_blocking(
+                            parse_review_verdict,
                             r_result.output,
                             expected_sha=review_identity["sha"],
                             expected_fingerprint=review_identity["fingerprint"],
                             worktree_path=wp,
                         )
+                        if task_cancelled(settings, task_id):
+                            raise SupervisorCancelledError("cancelled during review")
                         break
                     except ReviewEnvelopeError as exc:
                         last_format_error = str(exc)
@@ -773,7 +822,9 @@ async def run_supervisor_flow(settings: Any, task_id: str, *,
                     )
 
                     if effective_passed:
-                        final_identity = target_identity(wp)
+                        final_identity = await run_blocking(target_identity, wp)
+                        if task_cancelled(settings, task_id):
+                            raise SupervisorCancelledError("cancelled before completion")
                         if (
                             final_identity["sha"] != review_identity["sha"]
                             or final_identity["fingerprint"] != review_identity["fingerprint"]

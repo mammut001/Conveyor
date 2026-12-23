@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-from typing import Any, Callable
+from typing import Any
 
 from conveyor.agents import agent_supervisor as ags
 from conveyor.core.redaction import redact_text, truncate
 
+from ..runtime.threads import run_blocking as _to_thread
 from .constants import (
     DECISIONS,
     MAX_NEXT_PROMPT_CHARS,
@@ -140,27 +140,6 @@ def _prepare_evaluator_call(
     prompt = _build_eval_prompt(goal, iterations, settings, retry_message=retry_message)
     timeout = max(30, min(int(ags.task_timeout(settings)), 600))
     return True, "", executor, coordinator, prompt, timeout
-
-
-async def _to_thread(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Run a synchronous goal/DB step in a worker thread.
-
-    If the caller task is cancelled while the thread step is in flight, wait for
-    it to finish before propagating ``CancelledError`` so ``SupervisorWorkerManager.stop()``
-    never returns while SQLite writes are still active.
-    """
-    fut = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
-    try:
-        return await asyncio.shield(fut)
-    except asyncio.CancelledError:
-        while not fut.done():
-            try:
-                await asyncio.shield(fut)
-            except asyncio.CancelledError:
-                pass
-            except BaseException:
-                break
-        raise
 
 
 async def _ask_evaluator(

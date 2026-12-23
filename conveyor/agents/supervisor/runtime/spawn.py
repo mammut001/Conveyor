@@ -75,6 +75,9 @@ from .store import (
 from .tasks import (
     task_cancelled,
 )
+from .threads import (
+    run_blocking,
+)
 from .worktree import (
     is_git_worktree,
     validate_worktree,
@@ -685,9 +688,21 @@ async def _spawn_cli(
     sha, fingerprint = "", ""
     if cwd and location == "worktree":
         try:
-            identity = target_identity(cwd)
+            identity = await run_blocking(target_identity, cwd)
             sha = identity["sha"]
             fingerprint = identity["fingerprint"]
+        except asyncio.CancelledError:
+            if registered_in_db and not db_finalized:
+                with contextlib.suppress(Exception):
+                    _update_execution_with_retry(
+                        settings,
+                        execution_id,
+                        status="cancelled",
+                        error="execution coroutine cancelled",
+                        metadata={"cancellation_requested": "coroutine_cancelled"},
+                    )
+                    db_finalized = True
+            raise
         except SupervisorStateError:
             pass
 

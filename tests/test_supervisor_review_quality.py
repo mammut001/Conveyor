@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -414,6 +416,197 @@ class ReviewerPromptAndFlowTests(unittest.TestCase):
         self.assertIsNotNone(acc)
         self.assertFalse(acc["passed"])
         self.assertTrue(any("INTRO.md 第 1 行写进了服务器内部路径 /srv/conveyor/…" in msg for msg in acc["issues"]))
+
+
+class FlowOffloadTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="sup-flow-offload-"))
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.repo, self.wt, self.head = _make_repo_and_worktree(self.tmp)
+        self._val_cmd = (
+            "check-readme",
+            (sys.executable, "-c", "import pathlib; assert pathlib.Path('README.md').is_file()"),
+        )
+        self._active_executor: _LeakFlowExecutor = _LeakFlowExecutor(self.wt, leak_line="clean intro\n")
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._executor_patch = patch_get_executor(lambda _settings, _name: self._active_executor)
+        self._executor_patch.start()
+        self.addCleanup(self._executor_patch.stop)
+
+    def _queue_and_claim(self, settings: Settings) -> dict:
+        task = ags.create_task(
+            settings,
+            goal="给 README 加一段项目介绍",
+            repo_path=str(self.repo),
+            worktree_path=str(self.wt),
+            base_sha=self.head,
+        )
+        ags.queue_task(settings, task["id"], worktree_path=str(self.wt))
+        ags.claim_task(settings)
+        return task
+
+    @staticmethod
+    async def _run_with_heartbeat(coro) -> tuple[dict, float]:
+        gaps: list[float] = []
+        stop = asyncio.Event()
+
+        async def _beat() -> None:
+            last = time.monotonic()
+            while not stop.is_set():
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        beat_task = asyncio.create_task(_beat())
+        try:
+            result = await coro
+        finally:
+            stop.set()
+            await beat_task
+        return result, max(gaps, default=0.0)
+
+    @staticmethod
+    def _lock_held(settings: Settings, worktree_path: str, task_id: str) -> bool:
+        from conveyor.agents.supervisor.runtime.store import _connect_ro
+
+        conn = _connect_ro(settings)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM supervisor_locks WHERE worktree_path = ? AND task_id = ?",
+                (str(Path(worktree_path).resolve()), task_id),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def test_slow_target_identity_does_not_stall_event_loop(self) -> None:
+        settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
+        task = self._queue_and_claim(settings)
+        real_identity = ags.target_identity
+        calls = 0
+
+        def slow_identity(wp: str) -> dict[str, str]:
+            nonlocal calls
+            calls += 1
+            time.sleep(0.5)
+            return real_identity(wp)
+
+        with patch("conveyor.agents.supervisor.runtime.flow.target_identity", side_effect=slow_identity):
+            final, max_gap = asyncio.run(
+                self._run_with_heartbeat(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+            )
+
+        self.assertEqual(final["state"], "completed")
+        self.assertGreaterEqual(calls, 4)
+        self.assertLess(max_gap, 0.2, f"event loop stalled for {max_gap:.3f}s during target_identity")
+
+    def test_slow_scan_diff_for_leaks_does_not_stall_event_loop(self) -> None:
+        settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
+        task = self._queue_and_claim(settings)
+        real_scan = ags.scan_diff_for_leaks
+        calls = 0
+
+        def slow_scan(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            time.sleep(0.5)
+            return real_scan(*args, **kwargs)
+
+        with patch("conveyor.agents.supervisor.runtime.flow.scan_diff_for_leaks", side_effect=slow_scan):
+            final, max_gap = asyncio.run(
+                self._run_with_heartbeat(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+            )
+
+        self.assertEqual(final["state"], "completed")
+        self.assertEqual(calls, 1)
+        self.assertLess(max_gap, 0.2, f"event loop stalled for {max_gap:.3f}s during scan_diff_for_leaks")
+
+    def test_cancel_during_target_identity_waits_for_thread_before_releasing_lock(self) -> None:
+        settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
+        task = self._queue_and_claim(settings)
+        real_identity = ags.target_identity
+        real_release = ags.release_worktree_lock
+        entered = threading.Event()
+        release = threading.Event()
+        events: list[str] = []
+
+        def blocking_identity(wp: str) -> dict[str, str]:
+            entered.set()
+            release.wait(timeout=2.0)
+            res = real_identity(wp)
+            events.append("thread_finished")
+            return res
+
+        def tracking_release(s, wp: str, tid: str | None = None) -> bool:
+            events.append("lock_released")
+            return real_release(s, wp, tid)
+
+        async def _drive() -> None:
+            flow_task = asyncio.create_task(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2.0))
+            self.assertTrue(self._lock_held(settings, str(self.wt), task["id"]))
+
+            flow_task.cancel()
+            await asyncio.sleep(0.1)
+            self.assertFalse(flow_task.done())
+            self.assertTrue(self._lock_held(settings, str(self.wt), task["id"]))
+            self.assertNotIn("lock_released", events)
+
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await flow_task
+
+        with (
+            patch("conveyor.agents.supervisor.runtime.flow.target_identity", side_effect=blocking_identity),
+            patch("conveyor.agents.supervisor.runtime.flow.release_worktree_lock", side_effect=tracking_release),
+        ):
+            asyncio.run(_drive())
+
+        self.assertEqual(ags.get_task(settings, task["id"])["state"], "cancelled")
+        self.assertFalse(self._lock_held(settings, str(self.wt), task["id"]))
+        self.assertEqual(events, ["thread_finished", "lock_released"])
+
+    def test_file_changed_during_review_still_fails_worktree_mutated(self) -> None:
+        settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
+        inner = _LeakFlowExecutor(self.wt, leak_line="clean intro\n")
+
+        class _MutatingReviewerExecutor(_LeakFlowExecutor):
+            async def run(self, *, role: ags.RoleConfig, prompt: str, worktree_path: str, timeout_seconds: int) -> ags.ExecutionResult:
+                res = await inner.run(
+                    role=role, prompt=prompt, worktree_path=worktree_path, timeout_seconds=timeout_seconds
+                )
+                if role.name == "reviewer":
+                    (self.worktree / "mutated.txt").write_text("tampered\n", encoding="utf-8")
+                return res
+
+        self._active_executor = _MutatingReviewerExecutor(self.wt, leak_line="clean intro\n")
+        task = self._queue_and_claim(settings)
+        final = asyncio.run(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+
+        self.assertEqual(final["state"], "failed")
+        self.assertEqual((final.get("metadata") or {}).get("error_kind"), "worktree_mutated")
+        self.assertIn("code changed during review", final["error"])
+
+    def test_cancel_during_final_identity_check_does_not_complete(self) -> None:
+        settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
+        task = self._queue_and_claim(settings)
+        real_identity = ags.target_identity
+        cancelled_during_final = False
+
+        def cancel_on_final_identity(wp: str) -> dict[str, str]:
+            nonlocal cancelled_during_final
+            acc = ags.latest_acceptance(settings, task["id"])
+            if acc and acc.get("passed") is True and not cancelled_during_final:
+                cancelled_during_final = True
+                ags.cancel_task(settings, task["id"], reason="cancel during final identity check")
+            return real_identity(wp)
+
+        with patch("conveyor.agents.supervisor.runtime.flow.target_identity", side_effect=cancel_on_final_identity):
+            final = asyncio.run(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+
+        self.assertTrue(cancelled_during_final)
+        self.assertEqual(final["state"], "cancelled")
 
 
 if __name__ == "__main__":
