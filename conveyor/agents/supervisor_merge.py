@@ -86,6 +86,7 @@ from conveyor.agents.supervisor.merge.errors import (
     _error,
 )
 from conveyor.agents.supervisor.merge.git import (
+    GIT_TERMINATE_GRACE_SECONDS,
     GIT_TIMEOUT_CODE,
     GIT_TIMEOUT_SECONDS,
     _branch_exists,
@@ -452,6 +453,21 @@ def _conflicting_paths(settings: Any, main_path: str) -> list[str]:
     return [p for p in out.split("\0") if p]
 
 
+def _merge_head_state(settings: Any, main_path: str) -> bool | None:
+    """True when MERGE_HEAD exists, False when absent, None when unreadable."""
+    try:
+        rc, _out, _ = _git(
+            settings, main_path, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+        )
+    except SupervisorMergeError:
+        return None
+    if rc == 0:
+        return True
+    if rc == 1:
+        return False
+    return None
+
+
 def _merge_in_progress(settings: Any, main_path: str) -> bool:
     """True when the main checkout is in the middle of a merge."""
     rc, _out, _ = _git(
@@ -460,15 +476,32 @@ def _merge_in_progress(settings: Any, main_path: str) -> bool:
     return rc == 0
 
 
-def _untracked_paths(settings: Any, path: str) -> list[str]:
-    """Untracked (not ignored) paths of one checkout, `-z` so names stay exact."""
-    rc, out, _ = _git(settings, path, ["status", "--porcelain", "-z", "--untracked-files=normal"])
+def _git_index_lock_path(settings: Any, main_path: str) -> Path | None:
+    rc, out, _ = _git(settings, main_path, ["rev-parse", "--git-path", "index.lock"])
     if rc != 0:
-        return []
+        return None
+    raw = out.strip()
+    if not raw:
+        return None
+    lock = Path(raw)
+    return lock if lock.is_absolute() else Path(main_path) / lock
+
+
+def _untracked_paths_checked(settings: Any, path: str) -> tuple[bool, list[str]]:
+    """Untracked (not ignored) files of one checkout, `-z` so names stay exact."""
+    rc, out, _ = _git(settings, path, ["status", "--porcelain", "-z", "--untracked-files=all"])
+    if rc != 0:
+        return False, []
     paths = []
     for record in out.split("\0"):
         if record.startswith("?? "):
             paths.append(record[3:])
+    return True, paths
+
+
+def _untracked_paths(settings: Any, path: str) -> list[str]:
+    """Untracked (not ignored) files of one checkout, `-z` so names stay exact."""
+    _ok, paths = _untracked_paths_checked(settings, path)
     return paths
 
 
@@ -495,18 +528,8 @@ def _added_paths(settings: Any, scope: dict[str, Any], target_branch: str) -> se
 
 
 def _clashing_untracked(untracked: list[str], added: set[str]) -> list[str]:
-    """Added paths that would overwrite an untracked path of the main checkout.
-
-    `--untracked-files=normal` reports a whole new directory as `dir/`, so such
-    an entry clashes with every added path inside it.
-    """
-    clashing: list[str] = []
-    for entry in untracked:
-        if entry.endswith("/"):
-            clashing.extend(sorted(p for p in added if p.startswith(entry)))
-        elif entry in added:
-            clashing.append(entry)
-    return list(dict.fromkeys(clashing))
+    """Added paths that would overwrite an untracked path of the main checkout."""
+    return list(dict.fromkeys(entry for entry in untracked if entry in added))
 
 
 def _untracked_overwrite_blockers(
@@ -565,6 +588,127 @@ def _merge_file_count(settings: Any, main_path: str, merge_commit: str) -> int:
     return len([p for p in out.split("\0") if p])
 
 
+def _merge_leftover_issues(
+    settings: Any,
+    main_path: str,
+    *,
+    main_head_before: str,
+    added_paths: set[str],
+    existing_added_before: set[str],
+    untracked_before: set[str] | None,
+) -> list[str]:
+    """Describe anything keeping the main checkout from its pre-merge state."""
+    issues: list[str] = []
+    try:
+        lock_path = _git_index_lock_path(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认 .git/index.lock 状态")
+    else:
+        if lock_path is None:
+            issues.append("无法确认 .git/index.lock 状态")
+        elif os.path.lexists(lock_path):
+            issues.append(".git/index.lock")
+
+    merge_state = _merge_head_state(settings, main_path)
+    if merge_state is None:
+        issues.append("无法确认 MERGE_HEAD 状态")
+    elif merge_state:
+        issues.append("未结束的合并（MERGE_HEAD）")
+
+    try:
+        head_after = _head_sha(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认 HEAD 状态")
+    else:
+        if not head_after or head_after != main_head_before:
+            issues.append("HEAD 位置已变化")
+
+    try:
+        clean = _is_clean(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认已跟踪文件状态")
+    else:
+        if not clean:
+            issues.append("已跟踪文件的未提交改动")
+
+    leftovers = {
+        p for p in added_paths
+        if p not in existing_added_before and os.path.lexists(os.path.join(main_path, p))
+    }
+    try:
+        untracked_ok, untracked_after = _untracked_paths_checked(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认未跟踪文件状态")
+    else:
+        if not untracked_ok:
+            issues.append("无法确认未跟踪文件状态")
+        elif untracked_before is not None:
+            leftovers.update(p for p in untracked_after if p not in untracked_before)
+
+    if leftovers:
+        ordered = sorted(leftovers)
+        shown = "、".join(ordered[:UNTRACKED_OVERWRITE_LIMIT])
+        if len(ordered) > UNTRACKED_OVERWRITE_LIMIT:
+            shown += f" 等 {len(ordered)} 个文件"
+        issues.append(f"残留的未跟踪文件（{shown}）")
+    return issues
+
+
+def _cleanup_after_merge_timeout(
+    settings: Any,
+    scope: dict[str, Any],
+    *,
+    source_branch: str,
+    target_branch: str,
+    main_head_before: str,
+    added_paths: set[str],
+    existing_added_before: set[str],
+    untracked_before: set[str] | None,
+) -> None:
+    main_path = str(scope["main_path"])
+    issues: list[str] = []
+    merge_state = _merge_head_state(settings, main_path)
+    if merge_state is True:
+        try:
+            abort_rc, _abort_out, abort_err = _git(
+                settings, main_path, ["merge", "--abort"],
+            )
+        except SupervisorMergeError as abort_exc:
+            detail = redact_text(str(abort_exc))[:MAX_MESSAGE_CHARS]
+            issues.append(f"撤销合并失败：{detail}" if detail else "撤销合并失败")
+            log.error(
+                "merge of %s into %s timed out and merge --abort failed (worktree %s)",
+                source_branch, target_branch, scope["worktree_id"], exc_info=True,
+            )
+        else:
+            if abort_rc != 0:
+                first_line = next(
+                    (line.strip() for line in (abort_err or "").splitlines() if line.strip()),
+                    "",
+                )
+                detail = redact_text(first_line)[:MAX_MESSAGE_CHARS]
+                issues.append(f"撤销合并失败：{detail}" if detail else "撤销合并失败")
+                log.error(
+                    "merge of %s into %s timed out and merge --abort exited %s (worktree %s): %s",
+                    source_branch, target_branch, abort_rc, scope["worktree_id"], detail,
+                )
+
+    issues.extend(_merge_leftover_issues(
+        settings,
+        main_path,
+        main_head_before=main_head_before,
+        added_paths=added_paths,
+        existing_added_before=existing_added_before,
+        untracked_before=untracked_before,
+    ))
+    if issues:
+        raise _error(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            f"合并超时，没能把主工作目录恢复原状，请手动检查并修复（{'；'.join(issues)}）",
+            code=CODE_MERGE_ABORT_FAILED,
+        )
+
+
 def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, Any]:
     """Rules 6-8 for one already-locked merge attempt.
 
@@ -615,6 +759,12 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
     merge_message = MERGE_MESSAGE_TEMPLATE.format(branch=source_branch)
     # Only a merge this call started may be aborted on failure.
     merge_was_in_progress = _merge_in_progress(settings, main_path)
+    added_paths = _added_paths(settings, scope, target_branch)
+    existing_added_before = {
+        p for p in added_paths if os.path.lexists(os.path.join(main_path, p))
+    }
+    untracked_ok_before, untracked_list_before = _untracked_paths_checked(settings, main_path)
+    untracked_before = set(untracked_list_before) if untracked_ok_before else None
     try:
         rc, _out, err = _git(
             settings,
@@ -628,20 +778,20 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
                 merge_message,
                 f"refs/heads/{source_branch}",
             ],
+            terminate_grace=GIT_TERMINATE_GRACE_SECONDS,
         )
     except SupervisorMergeError as exc:
-        if (
-            exc.code == GIT_TIMEOUT_CODE
-            and not merge_was_in_progress
-            and _merge_in_progress(settings, main_path)
-        ):
-            try:
-                _git(settings, main_path, ["merge", "--abort"])
-            except SupervisorMergeError:
-                log.error(
-                    "merge of %s into %s timed out and merge --abort failed (worktree %s)",
-                    source_branch, target_branch, scope["worktree_id"], exc_info=True,
-                )
+        if exc.code == GIT_TIMEOUT_CODE and not merge_was_in_progress:
+            _cleanup_after_merge_timeout(
+                settings,
+                scope,
+                source_branch=source_branch,
+                target_branch=target_branch,
+                main_head_before=main_head_before,
+                added_paths=added_paths,
+                existing_added_before=existing_added_before,
+                untracked_before=untracked_before,
+            )
         raise
     if rc != 0:
         conflicts = _conflicting_paths(settings, main_path)
