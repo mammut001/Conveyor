@@ -289,3 +289,149 @@ test('resume-wait skips ticks while hidden and runs one when visible', async ({ 
   await expect(page.getByText('切回页面后的回复')).toBeVisible()
   await expect(page.getByText('还在回复，好了会自动显示…')).toBeHidden()
 })
+
+test('a hung resume-wait poll aborts after 15 s and polling continues', async ({ page }) => {
+  const firstPollStarted = deferred()
+  const never = deferred()
+  const failedUrls: string[] = []
+
+  page.on('requestfailed', req => {
+    failedUrls.push(new URL(req.url()).pathname)
+  })
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: async (route, count) => {
+      if (count === 1) {
+        return json(route, {
+          session_id: S1,
+          messages: [{ role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) }],
+        })
+      }
+      if (count === 2) {
+        firstPollStarted.resolve()
+        await never.promise
+        return
+      }
+      return json(route, {
+        session_id: S1,
+        messages: [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '超时后重试拿到的回复', origin_channel: 'web', created_at: iso(0) },
+        ],
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeVisible()
+
+  await page.clock.fastForward(3_100)
+  await firstPollStarted.promise
+  expect(control.s1PollRequests).toBe(1)
+
+  // Past the 15 s per-tick timeout: the hung request is aborted so the next tick can run.
+  await page.clock.fastForward(15_100)
+  await expect.poll(() => failedUrls).toContain('/api/chat/history')
+
+  await page.clock.fastForward(3_100)
+  await expect(page.getByText('超时后重试拿到的回复')).toBeVisible()
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeHidden()
+  expect(control.s1PollRequests).toBe(2)
+
+  // Release the held handler so route teardown does not dangle.
+  never.resolve()
+})
+
+test('hidden time does not count towards the 10-minute resume-wait limit and becoming visible polls at once', async ({ page }) => {
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: async (route, count) => {
+      if (count === 1) {
+        return json(route, {
+          session_id: S1,
+          messages: [{ role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) }],
+        })
+      }
+      return json(route, {
+        session_id: S1,
+        messages: [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '隐藏超过十分钟后的回复', origin_channel: 'web', created_at: iso(0) },
+        ],
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeVisible()
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.clock.fastForward(11 * 60 * 1000)
+  await page.waitForTimeout(100)
+  expect(control.s1PollRequests).toBe(0)
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeVisible()
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(page.getByText('隐藏超过十分钟后的回复')).toBeVisible()
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeHidden()
+  expect(control.s1PollRequests).toBe(1)
+})
+
+test('reaching the 10-minute limit ends the wait and reads history once more even with a hung request', async ({ page }) => {
+  const firstPollStarted = deferred()
+  const never = deferred()
+  let replyReady = false
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: async (route, count) => {
+      if (count === 1) {
+        return json(route, {
+          session_id: S1,
+          messages: [{ role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) }],
+        })
+      }
+      if (!replyReady) {
+        firstPollStarted.resolve()
+        await never.promise
+        return
+      }
+      return json(route, {
+        session_id: S1,
+        messages: [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '超时前最后一次拉到的回复', origin_channel: 'web', created_at: iso(0) },
+        ],
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeVisible()
+
+  await page.clock.fastForward(3_100)
+  await firstPollStarted.promise
+  expect(control.s1PollRequests).toBe(1)
+
+  replyReady = true
+  await page.clock.fastForward(10 * 60 * 1000)
+
+  await expect(page.getByText('超时前最后一次拉到的回复')).toBeVisible()
+  await expect(page.getByText('还在回复，好了会自动显示…')).toBeHidden()
+  expect(control.s1PollRequests).toBe(2)
+
+  never.resolve()
+})

@@ -5,6 +5,7 @@ import { mapHistoryMessages } from './history';
 const RESUME_LOOKBACK_MS = 15 * 60 * 1000;
 const RESUME_WAIT_LIMIT_MS = 10 * 60 * 1000;
 const RESUME_POLL_INTERVAL_MS = 3000;
+const RESUME_TICK_TIMEOUT_MS = 15 * 1000;
 
 export function useResumeWait({
   sessionId,
@@ -53,19 +54,45 @@ export function useResumeWait({
     if (!resumeWaiting || !sessionId) return;
     let alive = true;
     let inFlight = false;
-    const startTime = Date.now();
+    let activeController: AbortController | null = null;
+    // Track only visible time so being hidden past the limit does not end the wait early.
+    let visibleMs = 0;
+    let visibleSince: number | null = document.visibilityState === 'hidden' ? null : Date.now();
+
+    const syncVisibilityClock = (now: number) => {
+      if (document.visibilityState === 'hidden') {
+        if (visibleSince !== null) {
+          visibleMs += now - visibleSince;
+          visibleSince = null;
+        }
+      } else if (visibleSince === null) {
+        visibleSince = now;
+      }
+    };
+
+    const elapsedVisibleMs = (now = Date.now()) => {
+      syncVisibilityClock(now);
+      return visibleMs + (visibleSince === null ? 0 : now - visibleSince);
+    };
 
     const tick = async () => {
-      if (!alive || inFlight) return;
-      if (Date.now() - startTime > RESUME_WAIT_LIMIT_MS) {
+      if (!alive) return;
+      if (elapsedVisibleMs() >= RESUME_WAIT_LIMIT_MS) {
+        alive = false;
+        activeController?.abort();
         setResumeWaiting(false);
+        void loadHistory(sessionId);
         return;
       }
-      if (document.visibilityState === 'hidden') return;
+      if (inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), RESUME_TICK_TIMEOUT_MS);
       try {
         const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
           headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
         });
         if (!alive || !res.ok) return;
         const data = await res.json();
@@ -80,6 +107,7 @@ export function useResumeWait({
 
         const jobsRes = await fetch('/api/jobs', {
           headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
         });
         if (!alive || !jobsRes.ok) return;
         const jobsData = await jobsRes.json();
@@ -91,6 +119,8 @@ export function useResumeWait({
         }
       } catch { }
       finally {
+        window.clearTimeout(timeoutId);
+        if (activeController === controller) activeController = null;
         inFlight = false;
       }
     };
@@ -99,6 +129,7 @@ export function useResumeWait({
       void tick();
     }, RESUME_POLL_INTERVAL_MS);
     const onVisibilityChange = () => {
+      syncVisibilityClock(Date.now());
       if (document.visibilityState === 'visible') {
         void tick();
       }
@@ -106,6 +137,7 @@ export function useResumeWait({
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       alive = false;
+      activeController?.abort();
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
