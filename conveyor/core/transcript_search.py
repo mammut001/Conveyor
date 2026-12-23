@@ -1,0 +1,284 @@
+"""Full-text and LIKE search over stored session transcripts."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any
+
+_SNIPPET_MAX_CHARS = 200
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(text or ""))
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _is_supervisor_worktree_session(
+    session_id: str | None,
+    source_chat_id: str | None,
+    session_channel: str | None,
+) -> bool:
+    sid = str(session_id or "")
+    chat_id = str(source_chat_id or "")
+    ch = str(session_channel or "")
+    return (
+        sid.startswith("supwt-")
+        or ":supwt-" in sid
+        or chat_id.startswith("supwt-")
+        or ch.startswith("supwt")
+        or ch == "supervisor"
+    )
+
+
+def _extract_operator_id(session_id: str | None, row_operator_id: str | None) -> str | None:
+    if row_operator_id:
+        return str(row_operator_id)
+    parts = str(session_id or "").split(":", 2)
+    if len(parts) == 3 and parts[0] and parts[1] and parts[2]:
+        return parts[1]
+    return None
+
+
+def _make_snippet(content: str, query: str, terms: list[str], max_chars: int = _SNIPPET_MAX_CHARS) -> str:
+    clean = re.sub(r"\s+", " ", content or "").strip()
+    if len(clean) <= max_chars:
+        return clean
+    low = clean.lower()
+    needle = (query or "").strip().lower()
+    hit_pos = low.find(needle) if needle else -1
+    hit_len = len(needle) if hit_pos >= 0 else 0
+    if hit_pos < 0:
+        for term in terms:
+            t_low = term.lower()
+            if not t_low:
+                continue
+            pos = low.find(t_low)
+            if pos >= 0:
+                hit_pos = pos
+                hit_len = len(t_low)
+                break
+    if hit_pos < 0:
+        return clean[: max_chars - 1].rstrip() + "…"
+    center = hit_pos + hit_len // 2
+    window = max_chars - 2
+    start = max(0, center - window // 2)
+    end = min(len(clean), start + window)
+    if end == len(clean):
+        start = max(0, end - (max_chars - 1 if start > 0 else max_chars))
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(clean) else ""
+    budget = max_chars - len(prefix) - len(suffix)
+    excerpt = clean[start : start + budget]
+    return (prefix + excerpt + suffix)[:max_chars]
+
+
+class TranscriptSearchMixin:
+    @staticmethod
+    def _session_matches_filters(
+        row: sqlite3.Row,
+        *,
+        channel: str | None,
+        include_archived: bool,
+        operator_id: str | set[str | None] | tuple[str | None, ...] | frozenset[str | None] | None,
+    ) -> bool:
+        if not include_archived and int(row["archived"] or 0) != 0:
+            return False
+        session_id = str(row["session_id"] or "")
+        source_chat_id = row["source_chat_id"]
+        row_channel = row["channel"]
+        is_supwt = _is_supervisor_worktree_session(session_id, source_chat_id, row_channel)
+        req_channel = (channel or "").strip() or None
+        wants_supwt = bool(req_channel and (req_channel.startswith("supwt") or req_channel == "supervisor"))
+        if not wants_supwt:
+            if is_supwt:
+                return False
+            if req_channel is not None:
+                if row_channel != req_channel and not (row_channel is None and session_id.startswith(f"{req_channel}:")):
+                    return False
+        else:
+            if not is_supwt:
+                return False
+            if req_channel not in ("supwt", "supwt-", "supervisor"):
+                if (
+                    row_channel != req_channel
+                    and source_chat_id != req_channel
+                    and session_id != req_channel
+                    and not session_id.endswith(f":{req_channel}")
+                ):
+                    return False
+
+        row_op = _extract_operator_id(session_id, row["operator_id"])
+        if operator_id is None:
+            if row_op and row_op.startswith("import:"):
+                return False
+            return True
+        if isinstance(operator_id, str):
+            return row_op == operator_id
+        return row_op in operator_id
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        channel: str | None = None,
+        include_archived: bool = False,
+        operator_id: str | set[str | None] | tuple[str | None, ...] | frozenset[str | None] | None = None,
+    ) -> list[dict[str, Any]]:
+        from conveyor.core import transcript_store
+        needle = (query or "").strip()[:200]
+        if not needle:
+            return []
+        capped_limit = min(max(1, int(limit)), 200)
+        ws_tokens = [t for t in re.split(r"\s+", needle) if t]
+        fts_tokens = [t for t in re.findall(r"\w+", needle) if t]
+        from personal_tools.long_term_memory import search_terms
+        extra_terms = search_terms(needle)
+        all_terms = list(dict.fromkeys([*ws_tokens, *extra_terms]))[:16] or [needle]
+        has_cjk = _has_cjk(needle)
+        use_fts = bool(self._fts_available and transcript_store._FTS5_AVAILABLE and not has_cjk and fts_tokens)
+
+        candidates: dict[str, tuple[sqlite3.Row, float]] = {}
+        fetch_cap = max(60, capped_limit * 6)
+        conn = self._connect()
+        try:
+            if use_fts:
+                try:
+                    fts_expr = " OR ".join('"' + tok.replace('"', '""') + '"' for tok in fts_tokens[:16])
+                    rows = conn.execute(
+                        """SELECT m.id AS message_id,
+                                  m.session_id AS session_id,
+                                  m.role AS role,
+                                  m.content AS content,
+                                  m.created_at AS created_at,
+                                  COALESCE(s.title, 'New session') AS title,
+                                  s.channel AS channel,
+                                  COALESCE(s.archived, 0) AS archived,
+                                  s.operator_id AS operator_id,
+                                  s.source_chat_id AS source_chat_id,
+                                  bm25(session_messages_fts) AS raw_bm25
+                           FROM session_messages_fts f
+                           JOIN session_messages m ON m.rowid = f.rowid
+                           LEFT JOIN sessions s ON s.id = m.session_id
+                           WHERE session_messages_fts MATCH ?
+                           ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC
+                           LIMIT ?""",
+                        (fts_expr, fetch_cap),
+                    ).fetchall()
+                    for r in rows:
+                        if self._session_matches_filters(
+                            r,
+                            channel=channel,
+                            include_archived=include_archived,
+                            operator_id=operator_id,
+                        ):
+                            raw_bm25 = float(r["raw_bm25"] or 0.0)
+                            candidates[str(r["message_id"])] = (r, max(0.001, -raw_bm25))
+                except sqlite3.OperationalError:
+                    use_fts = False
+
+            if not use_fts or not candidates:
+                like_tokens = ws_tokens or [needle]
+                predicates = " OR ".join("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'" for _ in like_tokens)
+                like_args = [f"%{_escape_like(t)}%" for t in like_tokens]
+                rows = conn.execute(
+                    f"""SELECT m.id AS message_id,
+                               m.session_id AS session_id,
+                               m.role AS role,
+                               m.content AS content,
+                               m.created_at AS created_at,
+                               COALESCE(s.title, 'New session') AS title,
+                               s.channel AS channel,
+                               COALESCE(s.archived, 0) AS archived,
+                               s.operator_id AS operator_id,
+                               s.source_chat_id AS source_chat_id
+                        FROM session_messages m
+                        LEFT JOIN sessions s ON s.id = m.session_id
+                        WHERE ({predicates})
+                        ORDER BY m.created_at DESC, m.id DESC
+                        LIMIT ?""",
+                    [*like_args, fetch_cap],
+                ).fetchall()
+                for r in rows:
+                    if self._session_matches_filters(
+                        r,
+                        channel=channel,
+                        include_archived=include_archived,
+                        operator_id=operator_id,
+                    ):
+                        candidates.setdefault(str(r["message_id"]), (r, 0.0))
+
+                if not candidates and has_cjk and extra_terms:
+                    cjk_terms = extra_terms[:12]
+                    predicates = " OR ".join("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'" for _ in cjk_terms)
+                    like_args = [f"%{_escape_like(t)}%" for t in cjk_terms]
+                    rows = conn.execute(
+                        f"""SELECT m.id AS message_id,
+                                   m.session_id AS session_id,
+                                   m.role AS role,
+                                   m.content AS content,
+                                   m.created_at AS created_at,
+                                   COALESCE(s.title, 'New session') AS title,
+                                   s.channel AS channel,
+                                   COALESCE(s.archived, 0) AS archived,
+                                   s.operator_id AS operator_id,
+                                   s.source_chat_id AS source_chat_id
+                            FROM session_messages m
+                            LEFT JOIN sessions s ON s.id = m.session_id
+                            WHERE ({predicates})
+                            ORDER BY m.created_at DESC, m.id DESC
+                            LIMIT ?""",
+                        [*like_args, fetch_cap],
+                    ).fetchall()
+                    min_hits = 1 if len(cjk_terms) == 1 else 2
+                    for r in rows:
+                        if not self._session_matches_filters(
+                            r,
+                            channel=channel,
+                            include_archived=include_archived,
+                            operator_id=operator_id,
+                        ):
+                            continue
+                        low_text = str(r["content"] or "").lower()
+                        if sum(1 for t in cjk_terms if t.lower() in low_text) >= min_hits:
+                            candidates.setdefault(str(r["message_id"]), (r, 0.0))
+        finally:
+            conn.close()
+
+        low_needle = needle.lower()
+        results: list[dict[str, Any]] = []
+        for row, fts_score in candidates.values():
+            content = str(row["content"] or "")
+            low_content = content.lower()
+            exact_boost = 10.0 if low_needle in low_content else 0.0
+            token_hits = sum(2.0 for t in ws_tokens if t.lower() in low_content)
+            term_hits = sum(1.0 for t in all_terms if t.lower() in low_content)
+            score = round(exact_boost + token_hits + term_hits + fts_score, 6)
+            if score <= 0.0:
+                score = 0.001
+            channel_val = row["channel"]
+            if channel_val is None:
+                parts = str(row["session_id"] or "").split(":", 2)
+                if len(parts) == 3 and parts[0]:
+                    channel_val = parts[0]
+            results.append(
+                {
+                    "session_id": str(row["session_id"]),
+                    "title": str(row["title"] or "New session"),
+                    "channel": channel_val,
+                    "created_at": str(row["created_at"]),
+                    "message_id": str(row["message_id"]),
+                    "role": str(row["role"]),
+                    "snippet": _make_snippet(content, needle, all_terms, _SNIPPET_MAX_CHARS),
+                    "score": score,
+                }
+            )
+        results.sort(
+            key=lambda item: (item["score"], item["created_at"], item["message_id"]),
+            reverse=True,
+        )
+        return results[:capped_limit]
