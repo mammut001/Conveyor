@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, Iterable
 from typing import Any
 
+from conveyor.core.env_flags import env_flag
+
 logger = logging.getLogger("conveyor.security")
 
 BASE = frozenset({
@@ -53,7 +55,7 @@ _PROVIDER = re.compile(
 def enabled(settings: Any = None) -> bool:
     if settings is not None and hasattr(settings, "env_isolation"):
         return bool(settings.env_isolation)
-    return os.environ.get("CONVEYOR_ENV_ISOLATION", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_flag("CONVEYOR_ENV_ISOLATION")
 
 
 def allowed_grant(name: str) -> bool:

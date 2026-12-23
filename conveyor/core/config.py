@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - production installs python-dotenv
 logger = logging.getLogger("conveyor.config")
 
 
+from conveyor.core.env_flags import env_flag, is_true
 from security.secrets import SENSITIVE_SETTING_FIELDS as SENSITIVE_FIELDS
 
 
@@ -584,23 +585,23 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "conveyor_progress_mode": _progress_mode_env(
             "CONVEYOR_PROGRESS_MODE", DEFAULT_PROGRESS_MODE,
         ),
-        "conveyor_session_enabled": os.getenv("CONVEYOR_SESSION_ENABLED", "true").strip().lower() in ("true", "1", "yes"),
+        "conveyor_session_enabled": env_flag("CONVEYOR_SESSION_ENABLED", True),
         "conveyor_session_max_turns": _int_env("CONVEYOR_SESSION_MAX_TURNS", 20),
         "conveyor_session_inject_turns": _int_env("CONVEYOR_SESSION_INJECT_TURNS", 5),
-        "conveyor_apply_allow_high_risk": os.getenv("CONVEYOR_APPLY_ALLOW_HIGH_RISK", "false").strip().lower() in ("true", "1", "yes"),
+        "conveyor_apply_allow_high_risk": env_flag("CONVEYOR_APPLY_ALLOW_HIGH_RISK", False),
         "conveyor_apply_max_untracked_bytes": _int_env("CONVEYOR_APPLY_MAX_UNTRACKED_BYTES", 1048576),
-        "conveyor_feishu_require_allowlist": os.getenv("CONVEYOR_FEISHU_REQUIRE_ALLOWLIST", "false").strip().lower() in ("true", "1", "yes"),
+        "conveyor_feishu_require_allowlist": env_flag("CONVEYOR_FEISHU_REQUIRE_ALLOWLIST", False),
         "conveyor_max_worktrees_bytes": _int_env("CONVEYOR_MAX_WORKTREES_BYTES", 500 * 1024 * 1024),
         "conveyor_max_pending_jobs": _int_env("CONVEYOR_MAX_PENDING_JOBS", 20),
         "conveyor_max_jobs_per_hour": _int_env("CONVEYOR_MAX_JOBS_PER_HOUR", 60),
-        "conveyor_web_enabled": os.getenv("CONVEYOR_WEB_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_web_enabled": env_flag("CONVEYOR_WEB_ENABLED", False),
         "conveyor_web_host": os.getenv("CONVEYOR_WEB_HOST", "127.0.0.1").strip() or "127.0.0.1",
         "conveyor_web_extra_hosts": tuple(
             h.strip() for h in os.getenv("CONVEYOR_WEB_EXTRA_HOSTS", "").split(",") if h.strip()
         ),
         "conveyor_web_port": _int_env("CONVEYOR_WEB_PORT", 8787),
         "conveyor_web_token": os.getenv("CONVEYOR_WEB_TOKEN") or None,
-        "conveyor_web_allow_plaintext": os.getenv("CONVEYOR_WEB_ALLOW_PLAINTEXT", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_web_allow_plaintext": env_flag("CONVEYOR_WEB_ALLOW_PLAINTEXT", False),
         "conveyor_event_retention_per_job": _int_env("CONVEYOR_EVENT_RETENTION_PER_JOB", 2000),
         # Gmail App Password backend (P3.3)
         "gmail_backend": os.getenv("GMAIL_BACKEND") or None,
@@ -620,7 +621,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "github_default_repo": os.getenv("GITHUB_DEFAULT_REPO") or None,
         "github_api_base": os.getenv("GITHUB_API_BASE", "https://api.github.com"),
         # Web Fetch (P4.1)
-        "web_fetch_enabled": os.getenv("WEB_FETCH_ENABLED", "true").strip().lower() in ("true", "1", "yes"),
+        "web_fetch_enabled": env_flag("WEB_FETCH_ENABLED", True),
         "web_fetch_timeout_seconds": _int_env("WEB_FETCH_TIMEOUT_SECONDS", 10),
         "web_fetch_max_bytes": _int_env("WEB_FETCH_MAX_BYTES", 2000000),
         "web_fetch_max_redirects": _int_env("WEB_FETCH_MAX_REDIRECTS", 3),
@@ -639,19 +640,19 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "chat_base_url": (os.getenv("CONVEYOR_CHAT_BASE_URL") or os.getenv("MINIMAX_BASE_URL") or None),
         "chat_api_key": (os.getenv("CONVEYOR_CHAT_API_KEY") or os.getenv("MINIMAX_API_KEY") or None),
         "chat_model": (os.getenv("CONVEYOR_CHAT_MODEL") or os.getenv("MINIMAX_CHAT_MODEL") or None),
-        "chat_vision": os.getenv("CONVEYOR_CHAT_VISION", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "chat_vision": env_flag("CONVEYOR_CHAT_VISION", False),
         "chat_history_turns": _int_env("CONVEYOR_CHAT_HISTORY_TURNS", 6),
         "chat_timeout_seconds": _int_env("CONVEYOR_CHAT_TIMEOUT_SECONDS", 60),
         "chat_max_tokens": _int_env("CONVEYOR_CHAT_MAX_TOKENS", 1500),
         "chat_reasoning_effort": _reasoning_effort_env(),
-        "chat_tools_enabled": os.getenv("CONVEYOR_CHAT_TOOLS", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "chat_tools_enabled": env_flag("CONVEYOR_CHAT_TOOLS", False),
         "chat_tool_max_steps": _int_env("CONVEYOR_CHAT_TOOL_MAX_STEPS", 6),
-        "chat_tool_condense": os.getenv("CONVEYOR_CHAT_TOOL_CONDENSE", "true").strip().lower() in ("true", "1", "yes", "on"),
+        "chat_tool_condense": env_flag("CONVEYOR_CHAT_TOOL_CONDENSE", True),
         "chat_tools_network_allow": tuple(
             t.strip() for t in os.getenv("CONVEYOR_CHAT_TOOLS_NETWORK_ALLOW", "").split(",") if t.strip()
         ),
         # File Search / Knowledge Base (P4.2)
-        "file_search_enabled": os.getenv("FILE_SEARCH_ENABLED", "true").strip().lower() in ("true", "1", "yes"),
+        "file_search_enabled": env_flag("FILE_SEARCH_ENABLED", True),
         "file_search_allowed_roots": os.getenv("FILE_SEARCH_ALLOWED_ROOTS") or None,
         "file_search_max_file_bytes": _int_env("FILE_SEARCH_MAX_FILE_BYTES", 1000000),
         "file_search_max_results": _int_env("FILE_SEARCH_MAX_RESULTS", 10),
@@ -661,7 +662,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         # Execution nodes (phase 0). All optional; default is
         # VPS-only with Computer Use stubbed. None of these affect
         # existing Telegram/Feishu/Codex behaviour.
-        "conveyor_desktop_node_enabled": os.getenv("CONVEYOR_DESKTOP_NODE_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_desktop_node_enabled": env_flag("CONVEYOR_DESKTOP_NODE_ENABLED", False),
         "conveyor_desktop_node_id": os.getenv("CONVEYOR_DESKTOP_NODE_ID") or None,
         "conveyor_desktop_node_name": os.getenv("CONVEYOR_DESKTOP_NODE_NAME") or None,
         "conveyor_desktop_agent_token": os.getenv("CONVEYOR_DESKTOP_AGENT_TOKEN") or None,
@@ -673,9 +674,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "conveyor_desktop_screenshot_helper": os.getenv("CONVEYOR_DESKTOP_SCREENSHOT_HELPER") or None,
         "conveyor_desktop_screenshot_dir": os.getenv("CONVEYOR_DESKTOP_SCREENSHOT_DIR") or None,
         "conveyor_desktop_screenshot_max_bytes": _int_env("CONVEYOR_DESKTOP_SCREENSHOT_MAX_BYTES", 5000000),
-        "conveyor_desktop_screenshot_allow_upload": os.getenv(
-            "CONVEYOR_DESKTOP_SCREENSHOT_ALLOW_UPLOAD", "false"
-        ).strip().lower() in ("true", "1", "yes"),
+        "conveyor_desktop_screenshot_allow_upload": env_flag("CONVEYOR_DESKTOP_SCREENSHOT_ALLOW_UPLOAD", False),
         # P5.3 remote observe request
         "conveyor_desktop_observe_request_ttl_seconds": _int_env(
             "CONVEYOR_DESKTOP_OBSERVE_REQUEST_TTL_SECONDS", 300,
@@ -686,7 +685,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "conveyor_desktop_observe_max_pending": _int_env(
             "CONVEYOR_DESKTOP_OBSERVE_MAX_PENDING", 3,
         ),
-        "conveyor_desktop_upload_enabled": os.getenv("CONVEYOR_DESKTOP_UPLOAD_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_desktop_upload_enabled": env_flag("CONVEYOR_DESKTOP_UPLOAD_ENABLED", False),
         "conveyor_desktop_upload_kind": os.getenv("CONVEYOR_DESKTOP_UPLOAD_KIND", "thumbnail").strip().lower(),
         "conveyor_desktop_upload_max_bytes": _int_env("CONVEYOR_DESKTOP_UPLOAD_MAX_BYTES", 750000),
         "conveyor_desktop_upload_max_width": _int_env("CONVEYOR_DESKTOP_UPLOAD_MAX_WIDTH", 1280),
@@ -695,25 +694,15 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "conveyor_desktop_upload_temp_dir": os.getenv("CONVEYOR_DESKTOP_UPLOAD_TEMP_DIR") or None,
         "conveyor_desktop_upload_retention_seconds": _int_env("CONVEYOR_DESKTOP_UPLOAD_RETENTION_SECONDS", 600),
         # P5.4.3 auto thumbnail delivery after explicit observe/screenshot request
-        "conveyor_desktop_auto_thumbnail_on_observe": os.getenv(
-            "CONVEYOR_DESKTOP_AUTO_THUMBNAIL_ON_OBSERVE", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_desktop_auto_thumbnail_on_observe": env_flag("CONVEYOR_DESKTOP_AUTO_THUMBNAIL_ON_OBSERVE", True),
         "conveyor_desktop_auto_thumbnail_timeout_seconds": _int_env(
             "CONVEYOR_DESKTOP_AUTO_THUMBNAIL_TIMEOUT_SECONDS", 45,
         ),
         # P5.6 Direct Computer Use (Cua backend). All disabled by default.
-        "conveyor_computer_use_enabled": os.getenv(
-            "CONVEYOR_COMPUTER_USE_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "conveyor_computer_direct_enabled": os.getenv(
-            "CONVEYOR_COMPUTER_DIRECT_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "conveyor_computer_always_direct": os.getenv(
-            "CONVEYOR_COMPUTER_ALWAYS_DIRECT", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "conveyor_computer_allow_login_passwords": os.getenv(
-            "CONVEYOR_COMPUTER_ALLOW_LOGIN_PASSWORDS", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_computer_use_enabled": env_flag("CONVEYOR_COMPUTER_USE_ENABLED", False),
+        "conveyor_computer_direct_enabled": env_flag("CONVEYOR_COMPUTER_DIRECT_ENABLED", False),
+        "conveyor_computer_always_direct": env_flag("CONVEYOR_COMPUTER_ALWAYS_DIRECT", False),
+        "conveyor_computer_allow_login_passwords": env_flag("CONVEYOR_COMPUTER_ALLOW_LOGIN_PASSWORDS", False),
         "conveyor_computer_max_steps": _int_env("CONVEYOR_COMPUTER_MAX_STEPS", 20),
         "conveyor_computer_max_seconds": _int_env("CONVEYOR_COMPUTER_MAX_SECONDS", 600),
         "conveyor_cua_driver_cmd": os.getenv(
@@ -751,42 +740,22 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
             ).split(",")
             if a.strip()
         ),
-        "conveyor_takeover_enabled": os.getenv(
-            "CONVEYOR_TAKEOVER_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "agents_enabled": os.getenv(
-            "CONVEYOR_AGENTS_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "conveyor_takeover_enabled": env_flag("CONVEYOR_TAKEOVER_ENABLED", False),
+        "agents_enabled": env_flag("CONVEYOR_AGENTS_ENABLED", False),
         "agent_parallel_jobs": max(1, min(4, _int_env("CONVEYOR_AGENT_PARALLEL_JOBS", 1))),
-        "agent_desktops_enabled": os.getenv(
-            "CONVEYOR_AGENT_DESKTOPS_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "agent_desktops_enabled": env_flag("CONVEYOR_AGENT_DESKTOPS_ENABLED", False),
         "agent_desktop_size": os.getenv("CONVEYOR_AGENT_DESKTOP_SIZE", "1440x900").strip() or "1440x900",
-        "live_screen_enabled": os.getenv(
-            "CONVEYOR_LIVE_SCREEN_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "live_screen_control_enabled": os.getenv(
-            "CONVEYOR_LIVE_SCREEN_CONTROL", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "live_screen_enabled": env_flag("CONVEYOR_LIVE_SCREEN_ENABLED", False),
+        "live_screen_control_enabled": env_flag("CONVEYOR_LIVE_SCREEN_CONTROL", True),
         "live_screen_fps": max(0.5, min(10.0, float(os.getenv("CONVEYOR_LIVE_SCREEN_FPS", "4") or 4))),
         "live_screen_quality": max(20, min(90, _int_env("CONVEYOR_LIVE_SCREEN_QUALITY", 60))),
         "live_screen_display": os.getenv("CONVEYOR_LIVE_SCREEN_DISPLAY", "").strip(),
-        "routines_enabled": os.getenv(
-            "CONVEYOR_ROUTINES_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "webhooks_enabled": os.getenv(
-            "CONVEYOR_WEBHOOKS_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "hooks_enabled": os.getenv("CONVEYOR_HOOKS_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"),
-        "workers_enabled": os.getenv(
-            "CONVEYOR_WORKERS_ENABLED", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "workers_install_enabled": os.getenv(
-            "CONVEYOR_WORKERS_INSTALL", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "workers_unsandboxed": os.getenv(
-            "CONVEYOR_WORKERS_UNSANDBOXED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "routines_enabled": env_flag("CONVEYOR_ROUTINES_ENABLED", False),
+        "webhooks_enabled": env_flag("CONVEYOR_WEBHOOKS_ENABLED", False),
+        "hooks_enabled": env_flag("CONVEYOR_HOOKS_ENABLED", False),
+        "workers_enabled": env_flag("CONVEYOR_WORKERS_ENABLED", True),
+        "workers_install_enabled": env_flag("CONVEYOR_WORKERS_INSTALL", True),
+        "workers_unsandboxed": env_flag("CONVEYOR_WORKERS_UNSANDBOXED", False),
         "workers_usage_interval_seconds": max(
             300, _int_env("CONVEYOR_WORKERS_USAGE_INTERVAL_SECONDS", 3600)
         ),
@@ -796,67 +765,49 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
             300, min(7 * 86_400, _int_env("CONVEYOR_ROUTINES_APPROVAL_TTL_SECONDS", 86_400))
         ),
         # Structured v2 is independently opted in; legacy flag behavior remains unchanged.
-        "memory_v2_enabled": os.getenv("CONVEYOR_MEMORY_V2", "false").lower() in ("1", "true", "yes", "on"),
+        "memory_v2_enabled": env_flag("CONVEYOR_MEMORY_V2", False),
         "memory_v2_recall_k": max(0, min(20, _int_env("CONVEYOR_MEMORY_V2_RECALL_K", 5))),
         "memory_v2_token_cap": max(128, min(4000, _int_env("CONVEYOR_MEMORY_V2_TOKEN_CAP", 1000))),
         # Agent notes: unset/empty = follow the memory flags (see agent_memory.enabled).
         "agent_notes_enabled": (
             None if not os.getenv("CONVEYOR_AGENT_NOTES", "").strip()
-            else os.getenv("CONVEYOR_AGENT_NOTES", "").strip().lower() in ("1", "true", "yes", "on")
+            else is_true(os.getenv("CONVEYOR_AGENT_NOTES"))
         ),
         # Memory nudge cadence: every N-th owner turn; 0 turns the nudge off.
         "agent_notes_nudge_every": max(0, _int_env("CONVEYOR_AGENT_NOTES_NUDGE_EVERY", 8)),
         # Durable cross-chat memory. Off: tools hidden, prompts unchanged.
-        "long_term_memory_enabled": os.getenv(
-            "CONVEYOR_LONG_TERM_MEMORY", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "long_term_memory_enabled": env_flag("CONVEYOR_LONG_TERM_MEMORY", False),
         # Single-operator: one memory shared by web/Telegram/Feishu (false = per operator id).
-        "long_term_memory_shared": os.getenv(
-            "CONVEYOR_LONG_TERM_MEMORY_SHARED", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "long_term_memory_shared": env_flag("CONVEYOR_LONG_TERM_MEMORY_SHARED", True),
         # Group chats get no durable memory (no injection, memory.* refused) unless true.
-        "long_term_memory_groups": os.getenv(
-            "CONVEYOR_LONG_TERM_MEMORY_GROUPS", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "approval_inbox_enabled": os.getenv(
-            "CONVEYOR_APPROVAL_INBOX_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "draft_cards_enabled": os.getenv("CONVEYOR_DRAFT_CARDS", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "long_term_memory_groups": env_flag("CONVEYOR_LONG_TERM_MEMORY_GROUPS", False),
+        "approval_inbox_enabled": env_flag("CONVEYOR_APPROVAL_INBOX_ENABLED", False),
+        "draft_cards_enabled": env_flag("CONVEYOR_DRAFT_CARDS", False),
         "draft_cards_ttl_seconds": max(300, min(7 * 86400, _int_env("CONVEYOR_DRAFT_TTL_SECONDS", 86400))),
         "outbound_allowlist": os.getenv("CONVEYOR_OUTBOUND_ALLOWLIST", "").strip(),
         "mcp_outbound_tools": tuple(s.strip() for s in os.getenv("CONVEYOR_MCP_OUTBOUND_TOOLS", "").split(",") if s.strip()),
         "draft_cards_web_url": os.getenv("CONVEYOR_DRAFT_CARDS_WEB_URL", "").strip(),
-        "skills_enabled": os.getenv(
-            "CONVEYOR_SKILLS_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "workflows_enabled": os.getenv(
-            "CONVEYOR_WORKFLOWS_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "env_isolation": os.getenv("CONVEYOR_ENV_ISOLATION", "true").strip().lower() in ("true", "1", "yes", "on"),
-        "egress_proxy_enabled": os.getenv("CONVEYOR_EGRESS_PROXY", "false").strip().lower() in ("true", "1", "yes", "on"),
+        "skills_enabled": env_flag("CONVEYOR_SKILLS_ENABLED", False),
+        "workflows_enabled": env_flag("CONVEYOR_WORKFLOWS_ENABLED", False),
+        "env_isolation": env_flag("CONVEYOR_ENV_ISOLATION", True),
+        "egress_proxy_enabled": env_flag("CONVEYOR_EGRESS_PROXY", False),
         "egress_allowlist": os.getenv("CONVEYOR_EGRESS_ALLOWLIST", "").strip(),
         "egress_allow_private_cidrs": os.getenv("CONVEYOR_EGRESS_ALLOW_PRIVATE_CIDRS", "").strip(),
         "egress_proxy_port": _int_env("CONVEYOR_EGRESS_PROXY_PORT", 0),
         "secrets_file": Path(os.environ["CONVEYOR_SECRETS_FILE"]).expanduser() if os.getenv("CONVEYOR_SECRETS_FILE") else memory_root / "secrets" / "console_secrets.json",
-        "child_env_scope_provider_keys": os.getenv(
-            "CONVEYOR_CHILD_ENV_SCOPE_PROVIDER_KEYS", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "pwa_enabled": os.getenv("CONVEYOR_PWA", "false").strip().lower() in ("true", "1", "yes", "on"),
-        "web_mobile_ui": os.getenv(
-            "CONVEYOR_WEB_MOBILE_UI", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
-        "mcp_enabled": os.getenv(
-            "CONVEYOR_MCP_ENABLED", "false"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "child_env_scope_provider_keys": env_flag("CONVEYOR_CHILD_ENV_SCOPE_PROVIDER_KEYS", False),
+        "pwa_enabled": env_flag("CONVEYOR_PWA", False),
+        "web_mobile_ui": env_flag("CONVEYOR_WEB_MOBILE_UI", False),
+        "mcp_enabled": env_flag("CONVEYOR_MCP_ENABLED", False),
         "mcp_config_path": (
             Path(os.getenv("CONVEYOR_MCP_CONFIG")).expanduser().resolve()
             if os.getenv("CONVEYOR_MCP_CONFIG")
             else (memory_root / ("mcp_servers.toml" if (memory_root / "mcp_servers.toml").exists() else "mcp_servers.json"))
         ),
         "approval_relay_enabled": (
-            (os.getenv("CONVEYOR_APPROVAL_RELAY_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"))
+            env_flag("CONVEYOR_APPROVAL_RELAY_ENABLED", False)
             and (
-                True if (os.getenv("CONVEYOR_APPROVAL_INBOX_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"))
+                True if env_flag("CONVEYOR_APPROVAL_INBOX_ENABLED", False)
                 else (logger.warning("CONVEYOR_APPROVAL_RELAY_ENABLED is true but CONVEYOR_APPROVAL_INBOX_ENABLED is false; approval relay disabled") or False)
             )
         ),
@@ -873,22 +824,23 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
             else (memory_root / "approval_relay.db")
         ),
         "subagents_enabled": (
-            (os.getenv("CONVEYOR_SUBAGENTS_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on"))
-            and (os.getenv("CONVEYOR_CHAT_TOOLS", "false").strip().lower() in ("true", "1", "yes", "on"))
+            env_flag("CONVEYOR_SUBAGENTS_ENABLED", False)
+            and env_flag("CONVEYOR_CHAT_TOOLS", False)
         ),
         "subagents_max_tasks": max(1, min(6, _int_env("CONVEYOR_SUBAGENTS_MAX_TASKS", 4))),
         "subagents_max_parallel": max(1, min(6, _int_env("CONVEYOR_SUBAGENTS_MAX_PARALLEL", 3))),
         "subagents_timeout_seconds": max(10, min(300, _int_env("CONVEYOR_SUBAGENTS_TIMEOUT_SECONDS", 90))),
         "subagents_max_steps": max(0, min(6, _int_env("CONVEYOR_SUBAGENTS_MAX_STEPS", 3))),
         "subagents_max_output_chars": max(500, min(8000, _int_env("CONVEYOR_SUBAGENTS_MAX_OUTPUT_CHARS", 2500))),
-        "background_subagents_enabled": os.getenv("CONVEYOR_SUBAGENTS", "0").strip().lower() in ("1", "true", "yes", "on"),
+        "background_subagents_enabled": env_flag("CONVEYOR_SUBAGENTS", False),
         "background_subagents_max": max(1, min(32, _int_env("CONVEYOR_SUBAGENTS_MAX", 3))),
         "background_subagents_steps": max(1, min(10, _int_env("CONVEYOR_SUBAGENTS_MAX_STEPS", 3))),
         "background_subagents_tokens": max(128, min(16000, _int_env("CONVEYOR_SUBAGENTS_MAX_TOKENS", 1800))),
         "background_subagents_timeout": max(1, min(600, _int_env("CONVEYOR_SUBAGENTS_TIMEOUT_SECONDS", 90))),
-        "agent_supervisor_enabled": (
-            os.getenv("CONVEYOR_AGENT_SUPERVISOR_ENABLED", os.getenv("CONVEYOR_ANTIGRAVITY_SUPERVISOR_ENABLED", "false"))
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "agent_supervisor_enabled": env_flag(
+            "CONVEYOR_AGENT_SUPERVISOR_ENABLED",
+            env_flag("CONVEYOR_ANTIGRAVITY_SUPERVISOR_ENABLED", False),
+        ),
         "agent_supervisor_chat_model": (os.getenv("CONVEYOR_AGENT_SUPERVISOR_CHAT_MODEL") or os.getenv("CONVEYOR_SUPERVISOR_CHAT_MODEL") or None),
         "agent_supervisor_analysis_model": (os.getenv("CONVEYOR_AGENT_SUPERVISOR_ANALYSIS_MODEL") or os.getenv("CONVEYOR_SUPERVISOR_ANALYSIS_MODEL") or None),
         "agent_supervisor_implementation_executor": (
@@ -917,9 +869,7 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
         "agent_supervisor_validation_timeout_seconds": max(
             5, min(3600, _int_env("CONVEYOR_AGENT_SUPERVISOR_VALIDATION_TIMEOUT_SECONDS", 300))
         ),
-        "teammate_enabled": os.getenv(
-            "CONVEYOR_TEAMMATE_ENABLED", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "teammate_enabled": env_flag("CONVEYOR_TEAMMATE_ENABLED", True),
         "sentry_interval_seconds": max(30, min(86400, _int_env("CONVEYOR_SENTRY_INTERVAL_SECONDS", 300))),
         "sentry_disk_threshold_pct": _float_env("CONVEYOR_SENTRY_DISK_THRESHOLD_PCT", 90.0),
         "sentry_disk_threshold_gb": _float_env("CONVEYOR_SENTRY_DISK_THRESHOLD_GB", 3.0),
@@ -933,13 +883,9 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
             ).split(",") if s.strip()
         ),
         # Owner notifications for goals that need them or finished (goal_notify.py).
-        "goal_notify_enabled": os.getenv(
-            "CONVEYOR_GOAL_NOTIFY", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "goal_notify_enabled": env_flag("CONVEYOR_GOAL_NOTIFY", True),
         # Periodic progress digests for running time-boxed goals (supervisor_goals.py).
-        "goal_digests_enabled": os.getenv(
-            "CONVEYOR_GOAL_DIGESTS", "true"
-        ).strip().lower() in ("true", "1", "yes", "on"),
+        "goal_digests_enabled": env_flag("CONVEYOR_GOAL_DIGESTS", True),
     }
 
 

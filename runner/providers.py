@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from conveyor.core.env_flags import env_flag
+
 from runner.backend import CodexBackend
 from runner.claude_code import ClaudeCodeBackend
 from runner.core import CodexRunner
@@ -29,8 +31,7 @@ def create_agent_backend(settings: Any, provider: str | None = None):
 
 def create_runtime_runner(settings: Any, provider: str | None = None) -> CodexRunner:
     backend_env = os.getenv("CONVEYOR_AGENT_BACKEND", "").strip()
-    workers_env = os.getenv("CONVEYOR_WORKERS_ENABLED", "").strip().lower()
-    workers_explicit_true = workers_env in ("true", "1", "yes", "on")
+    workers_explicit_true = env_flag("CONVEYOR_WORKERS_ENABLED")
 
     use_pool = getattr(settings, "workers_enabled", False) and not provider
     if backend_env and not workers_explicit_true:
