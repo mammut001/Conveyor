@@ -6,6 +6,9 @@ import sqlite3
 from typing import Any, Callable
 
 _SNIPPET_MAX_CHARS = 200
+# Rows one search statement may read; keeps a mostly-filtered search bounded.
+_MAX_SEARCH_SCAN_ROWS = 20_000
+_SEARCH_SCAN_BATCH = 500
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
 
@@ -120,6 +123,68 @@ class TranscriptSearchMixin:
             return row_op == operator_id
         return row_op in operator_id
 
+    @staticmethod
+    def _supwt_sql(alias_s: str, alias_m: str) -> str:
+        """SQL form of _is_supervisor_worktree_session, prefix tests included.
+
+        substr rather than LIKE: LIKE folds ASCII case, and this must not
+        exclude a row the Python filter accepts.
+        """
+        return (
+            f"(substr({alias_m}.session_id, 1, 6) = 'supwt-'"
+            f" OR instr({alias_m}.session_id, ':supwt-') > 0"
+            f" OR substr(COALESCE({alias_s}.source_chat_id, ''), 1, 6) = 'supwt-'"
+            f" OR substr(COALESCE({alias_s}.channel, ''), 1, 5) = 'supwt'"
+            f" OR COALESCE({alias_s}.channel, '') = 'supervisor')"
+        )
+
+    @staticmethod
+    def _search_where_sql(
+        channel: str | None,
+        include_archived: bool,
+        operator_id: str | set[str | None] | tuple[str | None, ...] | frozenset[str | None] | None,
+    ) -> tuple[str, list[Any]]:
+        """WHERE terms that mirror _session_matches_filters for the plain cases.
+
+        The Python filter still runs on every row; these only keep hidden rows
+        from being scanned. Rows whose session row is missing (LEFT JOIN) keep
+        their channel and operator in the session id, so they are never
+        excluded here.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        # Every comparison below is case sensitive, like the Python filter.
+        if not include_archived:
+            clauses.append("COALESCE(s.archived, 0) = 0")
+        req_channel = (channel or "").strip() or None
+        wants_supwt = bool(req_channel and (req_channel.startswith("supwt") or req_channel == "supervisor"))
+        if not wants_supwt:
+            clauses.append(f"NOT {TranscriptSearchMixin._supwt_sql('s', 'm')}")
+            if req_channel is not None:
+                clauses.append(
+                    "(s.channel = ? OR (s.channel IS NULL AND substr(m.session_id, 1, ?) = ?))"
+                )
+                params.extend([req_channel, len(req_channel) + 1, f"{req_channel}:"])
+        else:
+            clauses.append(TranscriptSearchMixin._supwt_sql("s", "m"))
+            if req_channel not in ("supwt", "supwt-", "supervisor"):
+                clauses.append(
+                    "(s.channel = ? OR s.source_chat_id = ? OR m.session_id = ?"
+                    " OR substr(m.session_id, -? ) = ?)"
+                )
+                params.extend([req_channel, req_channel, req_channel, len(req_channel) + 1, f":{req_channel}"])
+        if operator_id is not None:
+            # A None in the set accepts rows without an operator, so no row can be dropped here.
+            ops = [operator_id] if isinstance(operator_id, str) else list(operator_id)
+            known_ops = [op for op in ops if op is not None]
+            if len(known_ops) == len(ops) and known_ops:
+                placeholders = ",".join("?" for _ in known_ops)
+                clauses.append(
+                    f"(s.operator_id IN ({placeholders}) OR s.operator_id IS NULL OR s.operator_id = '')"
+                )
+                params.extend(known_ops)
+        return (" AND ".join(clauses) if clauses else "1=1"), params
+
     def search(
         self,
         query: str,
@@ -144,22 +209,29 @@ class TranscriptSearchMixin:
 
         candidates: dict[str, tuple[sqlite3.Row, float]] = {}
         fetch_cap = max(60, capped_limit * 6)
+        where_sql, where_params = self._search_where_sql(channel, include_archived, operator_id)
         conn = self._connect()
 
-        def read_pages(sql: str, params: list[Any], accept: Callable[[sqlite3.Row], None]) -> None:
-            """Page through rows until enough survive the filters.
+        def read_rows(sql: str, params: list[Any], accept: Callable[[sqlite3.Row], None]) -> None:
+            """Read one ordered scan until enough rows survive the filters.
 
-            A single capped read lets hidden rows (archived, supervisor
-            worktrees, other channels or operators) push matching ones out.
+            The statement runs once and is iterated: paging it with a growing
+            OFFSET re-ran the whole match, join and sort per page, which grows
+            quadratically with the number of matching rows. Rejected rows still
+            count against the scan cap so a nearly all-hidden table stays bounded.
             """
-            offset = 0
-            while len(candidates) < fetch_cap:
-                rows = conn.execute(sql, [*params, fetch_cap, offset]).fetchall()
-                for row in rows:
-                    accept(row)
-                if len(rows) < fetch_cap:
-                    return
-                offset += fetch_cap
+            cursor = conn.execute(sql, params)
+            examined = 0
+            try:
+                while len(candidates) < fetch_cap and examined < _MAX_SEARCH_SCAN_ROWS:
+                    rows = cursor.fetchmany(min(_SEARCH_SCAN_BATCH, _MAX_SEARCH_SCAN_ROWS - examined))
+                    if not rows:
+                        return
+                    examined += len(rows)
+                    for row in rows:
+                        accept(row)
+            finally:
+                cursor.close()
 
         try:
             if use_fts:
@@ -177,8 +249,8 @@ class TranscriptSearchMixin:
                         raw_bm25 = float(r["raw_bm25"] or 0.0)
                         candidates[str(r["message_id"])] = (r, max(0.001, -raw_bm25))
 
-                    read_pages(
-                        """SELECT m.id AS message_id,
+                    read_rows(
+                        f"""SELECT m.id AS message_id,
                                   m.session_id AS session_id,
                                   m.role AS role,
                                   m.content AS content,
@@ -192,10 +264,9 @@ class TranscriptSearchMixin:
                            FROM session_messages_fts f
                            JOIN session_messages m ON m.rowid = f.rowid
                            LEFT JOIN sessions s ON s.id = m.session_id
-                           WHERE session_messages_fts MATCH ?
-                           ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC
-                           LIMIT ? OFFSET ?""",
-                        [fts_expr],
+                           WHERE session_messages_fts MATCH ? AND {where_sql}
+                           ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC""",
+                        [fts_expr, *where_params],
                         accept_fts,
                     )
                 except sqlite3.OperationalError:
@@ -215,7 +286,7 @@ class TranscriptSearchMixin:
                     ):
                         candidates.setdefault(str(r["message_id"]), (r, 0.0))
 
-                read_pages(
+                read_rows(
                     f"""SELECT m.id AS message_id,
                                m.session_id AS session_id,
                                m.role AS role,
@@ -228,10 +299,9 @@ class TranscriptSearchMixin:
                                s.source_chat_id AS source_chat_id
                         FROM session_messages m
                         LEFT JOIN sessions s ON s.id = m.session_id
-                        WHERE ({predicates})
-                        ORDER BY m.created_at DESC, m.id DESC
-                        LIMIT ? OFFSET ?""",
-                    like_args,
+                        WHERE ({predicates}) AND {where_sql}
+                        ORDER BY m.created_at DESC, m.id DESC""",
+                    [*like_args, *where_params],
                     accept_like,
                 )
 
@@ -253,7 +323,7 @@ class TranscriptSearchMixin:
                         if sum(1 for t in cjk_terms if t.lower() in low_text) >= min_hits:
                             candidates.setdefault(str(r["message_id"]), (r, 0.0))
 
-                    read_pages(
+                    read_rows(
                         f"""SELECT m.id AS message_id,
                                    m.session_id AS session_id,
                                    m.role AS role,
@@ -266,10 +336,9 @@ class TranscriptSearchMixin:
                                    s.source_chat_id AS source_chat_id
                             FROM session_messages m
                             LEFT JOIN sessions s ON s.id = m.session_id
-                            WHERE ({predicates})
-                            ORDER BY m.created_at DESC, m.id DESC
-                            LIMIT ? OFFSET ?""",
-                        like_args,
+                            WHERE ({predicates}) AND {where_sql}
+                            ORDER BY m.created_at DESC, m.id DESC""",
+                        [*like_args, *where_params],
                         accept_cjk,
                     )
         finally:
