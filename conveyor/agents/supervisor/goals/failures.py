@@ -66,7 +66,11 @@ _RUNTIME_ERROR_MARKERS = (
     "output byte limit",
     "analysis failed:",
     "cannot resolve",
-    "lock",
+    "database is locked",
+    "index.lock",
+    "lock file",
+    "could not lock",
+    "locked by",
 )
 _NON_RUNTIME_SUPERVISOR_MARKERS = (
     "changed during",

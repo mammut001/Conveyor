@@ -341,7 +341,11 @@ def _synthetic_section(relative: str, text: str) -> tuple[str, int]:
         "--- /dev/null\n"
         f"+++ b/{relative}\n"
     )
-    lines = text.splitlines()
+    # Split on \n only: git treats every other character (CR, form feed,
+    # U+2028 …) as line content, so a CR must stay in the shown line.
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if not lines:
         return header, 0
     body = "".join(f"+{line}\n" for line in lines)

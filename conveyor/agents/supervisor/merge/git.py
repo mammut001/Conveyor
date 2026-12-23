@@ -10,6 +10,7 @@ from conveyor.agents.supervisor.merge.errors import _error
 from conveyor.core.redaction import redact_text
 
 GIT_TIMEOUT_SECONDS = 60.0
+GIT_TIMEOUT_CODE = "git_timeout"
 
 # ---------------------------------------------------------------------------
 # git plumbing — every invocation is timeout-bound, hook-free and env-scrubbed
@@ -78,7 +79,7 @@ def _git(
         raise _error(
             HTTPStatus.GATEWAY_TIMEOUT,
             "git 操作超时",
-            code="git_timeout",
+            code=GIT_TIMEOUT_CODE,
         ) from exc
     except OSError as exc:
         raise _error(

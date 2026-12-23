@@ -70,6 +70,7 @@ from conveyor.agents.supervisor.merge.errors import (
     CODE_TARGET_BRANCH_UNKNOWN,
     CODE_TARGET_DIRTY,
     CODE_TARGET_NOT_CHECKED_OUT,
+    CODE_TARGET_UNTRACKED_FILES,
     CODE_UNMANAGED_WORKTREE,
     CODE_UNSAFE_GITATTRIBUTES,
     CODE_UNSAFE_REPO_CONFIG,
@@ -84,6 +85,7 @@ from conveyor.agents.supervisor.merge.errors import (
     _error,
 )
 from conveyor.agents.supervisor.merge.git import (
+    GIT_TIMEOUT_CODE,
     GIT_TIMEOUT_SECONDS,
     _branch_exists,
     _current_branch,
@@ -129,6 +131,8 @@ MERGE_AUTHOR_EMAIL = "conveyor@localhost"
 MERGE_LOCK_TASK_PREFIX = "merge-"
 MERGE_LOCK_TTL_SECONDS = 3600
 MERGE_MESSAGE_TEMPLATE = "合并 {branch}（Conveyor）"
+# How many clashing paths one message names before it stops listing.
+UNTRACKED_OVERWRITE_LIMIT = 5
 
 
 _MISSING_GIT_IDENTITY_MARKERS = (
@@ -295,6 +299,9 @@ def _collect_blockers(
             "主工作目录里有还没提交的改动，为了不弄乱它，先不合并",
         ))
 
+    # 4b. Untracked files the merge would overwrite (git refuses those too).
+    blockers.extend(_untracked_overwrite_blockers(settings, scope, target_branch))
+
     return blockers
 
 
@@ -444,6 +451,91 @@ def _conflicting_paths(settings: Any, main_path: str) -> list[str]:
     return [p for p in out.split("\0") if p]
 
 
+def _merge_in_progress(settings: Any, main_path: str) -> bool:
+    """True when the main checkout is in the middle of a merge."""
+    rc, _out, _ = _git(
+        settings, main_path, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+    )
+    return rc == 0
+
+
+def _untracked_paths(settings: Any, path: str) -> list[str]:
+    """Untracked (not ignored) paths of one checkout, `-z` so names stay exact."""
+    rc, out, _ = _git(settings, path, ["status", "--porcelain", "-z", "--untracked-files=normal"])
+    if rc != 0:
+        return []
+    paths = []
+    for record in out.split("\0"):
+        if record.startswith("?? "):
+            paths.append(record[3:])
+    return paths
+
+
+def _added_paths(settings: Any, scope: dict[str, Any], target_branch: str) -> set[str]:
+    """Paths this merge would add to the main checkout.
+
+    Committed additions on the source branch plus files the worktree has not
+    committed yet (they become a commit of their own just before the merge).
+    """
+    worktree_path = str(scope["worktree_path"])
+    rc, out, _ = _git(
+        settings,
+        worktree_path,
+        [
+            "diff", "--name-only", "--diff-filter=A", "--no-ext-diff", "--no-textconv", "-z",
+            f"refs/heads/{target_branch}...HEAD",
+        ],
+    )
+    added = {p for p in out.split("\0") if p} if rc == 0 else set()
+    rc, out, _ = _git(settings, worktree_path, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if rc == 0:
+        added.update(p for p in out.split("\0") if p)
+    return added
+
+
+def _untracked_overwrite_blockers(
+    settings: Any, scope: dict[str, Any], target_branch: str,
+) -> list[dict[str, str]]:
+    """Blocker for untracked files in the main checkout that the merge would overwrite.
+
+    `_is_clean` ignores untracked files on purpose, so without this check the
+    preview says "可以合并" and `git merge` then refuses with a message that
+    looks like a conflict the executor could resolve.
+    """
+    added = _added_paths(settings, scope, target_branch)
+    if not added:
+        return []
+    clashing = [
+        path for path in _untracked_paths(settings, str(scope["main_path"])) if path in added
+    ]
+    if not clashing:
+        return []
+    shown = "、".join(clashing[:UNTRACKED_OVERWRITE_LIMIT])
+    if len(clashing) > UNTRACKED_OVERWRITE_LIMIT:
+        shown += " 等"
+    return [_blocker(
+        CODE_TARGET_UNTRACKED_FILES,
+        f"主工作目录里有没被 git 管理的同名文件（{shown}），合并会覆盖它们；请先移走或删掉，再合并",
+    )]
+
+
+def _untracked_overwrite_paths(stderr: str) -> list[str]:
+    """Paths git refused to overwrite in its "untracked working tree files" error."""
+    lines = stderr.splitlines()
+    for index, line in enumerate(lines):
+        if "untracked working tree files would be overwritten" not in line:
+            continue
+        found = []
+        for candidate in lines[index + 1:]:
+            if not candidate.startswith(("\t", " ")):
+                break
+            name = candidate.strip()
+            if name:
+                found.append(name)
+        return found
+    return []
+
+
 def _merge_file_count(settings: Any, main_path: str, merge_commit: str) -> int:
     rc, out, _ = _git(
         settings,
@@ -507,21 +599,46 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
     _require_same_source_branch()
     main_head_before = _head_sha(settings, main_path)
     merge_message = MERGE_MESSAGE_TEMPLATE.format(branch=source_branch)
-    rc, _out, err = _git(
-        settings,
-        main_path,
-        [
-            "merge",
-            "--no-ff",
-            "--no-verify",
-            "--no-edit",
-            "-m",
-            merge_message,
-            f"refs/heads/{source_branch}",
-        ],
-    )
+    # Only a merge this call started may be aborted on failure.
+    merge_was_in_progress = _merge_in_progress(settings, main_path)
+    try:
+        rc, _out, err = _git(
+            settings,
+            main_path,
+            [
+                "merge",
+                "--no-ff",
+                "--no-verify",
+                "--no-edit",
+                "-m",
+                merge_message,
+                f"refs/heads/{source_branch}",
+            ],
+        )
+    except SupervisorMergeError as exc:
+        if (
+            exc.code == GIT_TIMEOUT_CODE
+            and not merge_was_in_progress
+            and _merge_in_progress(settings, main_path)
+        ):
+            try:
+                _git(settings, main_path, ["merge", "--abort"])
+            except SupervisorMergeError:
+                log.error(
+                    "merge of %s into %s timed out and merge --abort failed (worktree %s)",
+                    source_branch, target_branch, scope["worktree_id"], exc_info=True,
+                )
+        raise
     if rc != 0:
         conflicts = _conflicting_paths(settings, main_path)
+        overwritten = _untracked_overwrite_paths(err)
+        if merge_was_in_progress:
+            # A merge this call did not start: leave it exactly as it was.
+            raise _error(
+                HTTPStatus.CONFLICT,
+                "主工作目录里有一个还没结束的合并，请先手动处理完再合并",
+                code=CODE_TARGET_DIRTY,
+            )
         _git(settings, main_path, ["merge", "--abort"])
         restored = (
             _head_sha(settings, main_path) == main_head_before
@@ -532,6 +649,18 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 "合并失败后没能把主工作目录恢复原状，请手动检查主工作目录的状态",
                 code=CODE_MERGE_ABORT_FAILED,
+            )
+        if not conflicts and overwritten:
+            # Not a conflict: the obstacle is an untracked file in the main
+            # checkout, which no merge inside the worktree can resolve.
+            shown = "、".join(overwritten[:UNTRACKED_OVERWRITE_LIMIT])
+            if len(overwritten) > UNTRACKED_OVERWRITE_LIMIT:
+                shown += " 等"
+            raise _error(
+                HTTPStatus.CONFLICT,
+                f"主工作目录里有没被 git 管理的同名文件（{shown}），合并会覆盖它们；"
+                "已经撤销，请先移走或删掉这些文件再合并",
+                code=CODE_TARGET_UNTRACKED_FILES,
             )
         if not conflicts and _is_missing_git_identity_error(err, _out):
             raise _error(
