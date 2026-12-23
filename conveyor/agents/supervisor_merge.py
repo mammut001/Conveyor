@@ -48,46 +48,88 @@ from conveyor.core.redaction import redact_text
 
 log = logging.getLogger("conveyor.supervisor_merge")
 
+from conveyor.agents.supervisor.merge.audit import (
+    _AUDIT_INSERT_SQL,
+    _MERGE_SCHEMA_STATEMENTS,
+    _audit_db,
+    _record_audit,
+    _utc_now,
+    list_merge_audit,
+)
+from conveyor.agents.supervisor.merge.errors import (
+    CODE_BRANCH_CHANGED,
+    CODE_COMMIT_FAILED,
+    CODE_CONFIRM_REQUIRED,
+    CODE_DETACHED_SOURCE,
+    CODE_INVALID_BODY,
+    CODE_INVALID_MESSAGE,
+    CODE_MERGE_ABORT_FAILED,
+    CODE_MERGE_CONFLICT,
+    CODE_MISSING_GIT_IDENTITY,
+    CODE_NOTHING_TO_MERGE,
+    CODE_TARGET_BRANCH_UNKNOWN,
+    CODE_TARGET_DIRTY,
+    CODE_TARGET_NOT_CHECKED_OUT,
+    CODE_UNMANAGED_WORKTREE,
+    CODE_UNSAFE_GITATTRIBUTES,
+    CODE_UNSAFE_REPO_CONFIG,
+    CODE_WORKTREE_BUSY,
+    CODE_WORKTREE_FOLDER_MISSING,
+    CODE_WORKTREE_MISSING,
+    CODE_WORKTREE_NOT_FOUND,
+    MAX_MESSAGE_CHARS,
+    SupervisorMergeError,
+    WORKTREE_FOLDER_MISSING_MESSAGE,
+    _blocker,
+    _error,
+)
+from conveyor.agents.supervisor.merge.git import (
+    GIT_TIMEOUT_SECONDS,
+    _branch_exists,
+    _current_branch,
+    _git,
+    _git_argv,
+    _git_env,
+    _git_ok,
+    _has_uncommitted,
+    _head_sha,
+    _is_clean,
+)
+from conveyor.agents.supervisor.merge.goal_state import (
+    DEFAULT_COMMIT_MESSAGE,
+    GOAL_COMMIT_MESSAGE_TEMPLATE,
+    _busy_message,
+    _default_commit_message,
+    _goal_achieved_state,
+    _goal_running_state,
+    _goal_title_for_commit,
+    _goals_db_rows,
+    _running_goal_ids,
+)
+from conveyor.agents.supervisor.merge.scope import (
+    _branch_commits_ahead,
+    _changed_files,
+    _commits_ahead,
+    _expected_source_branches,
+    _is_safe_branch_name,
+    _merge_base,
+    _remote_default_branch,
+    _resolve_scope,
+    _target_branch,
+    _worktree_folder_missing,
+)
+
 # --------------------------------------------------------------------------
 # limits & fixed strings
 # --------------------------------------------------------------------------
-GIT_TIMEOUT_SECONDS = 60.0
-MAX_MESSAGE_CHARS = 200
 MERGE_AUTHOR_NAME = "Conveyor"
 MERGE_AUTHOR_EMAIL = "conveyor@localhost"
 # Synthetic lock holder id: the merge is not a task, but it must keep the
 # worktree's runtime lock so `dispatch` cannot start a task mid-merge.
 MERGE_LOCK_TASK_PREFIX = "merge-"
 MERGE_LOCK_TTL_SECONDS = 3600
-DEFAULT_COMMIT_MESSAGE = "Conveyor：任务改动"
-GOAL_COMMIT_MESSAGE_TEMPLATE = "Conveyor：{title}"
 MERGE_MESSAGE_TEMPLATE = "合并 {branch}（Conveyor）"
 
-# --------------------------------------------------------------------------
-# error / blocker codes
-# --------------------------------------------------------------------------
-CODE_INVALID_BODY = "invalid_body"
-CODE_CONFIRM_REQUIRED = "confirm_required"
-CODE_INVALID_MESSAGE = "invalid_message"
-CODE_WORKTREE_NOT_FOUND = "worktree_not_found"
-CODE_WORKTREE_MISSING = "worktree_missing"
-CODE_UNMANAGED_WORKTREE = "unmanaged_worktree"
-CODE_WORKTREE_FOLDER_MISSING = "worktree_folder_missing"
-CODE_WORKTREE_BUSY = "worktree_busy"
-CODE_TARGET_BRANCH_UNKNOWN = "target_branch_unknown"
-CODE_DETACHED_SOURCE = "detached_source"
-CODE_TARGET_NOT_CHECKED_OUT = "target_not_checked_out"
-CODE_TARGET_DIRTY = "target_dirty"
-CODE_UNSAFE_REPO_CONFIG = diff_mod.CODE_UNSAFE_REPO_CONFIG
-CODE_UNSAFE_GITATTRIBUTES = "unsafe_gitattributes"
-CODE_BRANCH_CHANGED = "branch_changed"
-CODE_NOTHING_TO_MERGE = "nothing_to_merge"
-CODE_MERGE_CONFLICT = "merge_conflict"
-CODE_COMMIT_FAILED = "commit_failed"
-CODE_MERGE_ABORT_FAILED = "merge_abort_failed"
-CODE_MISSING_GIT_IDENTITY = "missing_git_identity"
-
-WORKTREE_FOLDER_MISSING_MESSAGE = svc.WORKTREE_FOLDER_MISSING_MESSAGE
 
 _MISSING_GIT_IDENTITY_MARKERS = (
     "committer identity unknown",
@@ -120,264 +162,6 @@ def _repo_merge_lock(repo_id: str) -> threading.Lock:
             lock = threading.Lock()
             _REPO_LOCKS[repo_id] = lock
         return lock
-
-
-# --------------------------------------------------------------------------
-# errors
-# --------------------------------------------------------------------------
-
-class SupervisorMergeError(svc.SupervisorServiceError):
-    """`SupervisorServiceError` that can carry extra payload keys.
-
-    Used for `merge_conflict`, where the owner also needs the conflicting paths
-    without the message turning into an unreadable wall of text.
-    """
-
-    def __init__(
-        self,
-        status: int | HTTPStatus,
-        message: str,
-        *,
-        code: str | None = None,
-        extra: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(status, message, code=code)
-        self.extra = dict(extra or {})
-
-    def to_payload(self) -> dict[str, Any]:
-        payload = super().to_payload()
-        for key, value in self.extra.items():
-            payload.setdefault(key, value)
-        return payload
-
-
-def _error(
-    status: int | HTTPStatus,
-    message: str,
-    *,
-    code: str | None = None,
-    extra: dict[str, Any] | None = None,
-) -> SupervisorMergeError:
-    return SupervisorMergeError(status, message, code=code, extra=extra)
-
-
-def _blocker(code: str, message: str) -> dict[str, str]:
-    return {"code": code, "message": redact_text(message)}
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# ---------------------------------------------------------------------------
-# git plumbing — every invocation is timeout-bound, hook-free and env-scrubbed
-# ---------------------------------------------------------------------------
-
-def _git_env(settings: Any) -> dict[str, str]:
-    """Child env copied from `supervisor_diff._git_env`, plus `GIT_EDITOR=true`.
-
-    Strips `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` / … so no inherited
-    variable can redirect git at another repository, and pins
-    `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` and `GIT_EDITOR=true` (no
-    editor may block a merge).
-    """
-    env = diff_mod._git_env(settings)
-    env["GIT_EDITOR"] = "true"
-    return env
-
-
-def _git_argv(path: str, args: list[str], *, config: tuple[str, ...] = ()) -> list[str]:
-    """`git --no-pager -C <path>` with the command-running surfaces forced off.
-
-    `core.hooksPath=/dev/null` and `commit.gpgsign=false` matter because this is
-    the one module that *writes*: an agent that can edit the repository config
-    must not be able to run code when the owner merges, and a `gpg.program` /
-    `core.sshCommand` in that config must never fire either.
-
-    `config` adds extra `-c key=value` overrides. They must lead the subcommand:
-    `git commit -c user.name=…` would be read as `commit --reedit-message=…`.
-    """
-    forced = (
-        "core.hooksPath=/dev/null",
-        "core.fsmonitor=false",
-        "commit.gpgsign=false",
-        "tag.gpgsign=false",
-        "core.editor=true",
-        "core.quotePath=false",
-        # Never read the owner's global attributes file either; repository
-        # attributes files are vetted by `_repo_risk_blockers`.
-        "core.attributesFile=/dev/null",
-    )
-    argv = ["git", "--no-pager", "-C", path]
-    for item in (*forced, *config):
-        argv.extend(["-c", item])
-    argv.extend(args)
-    return argv
-
-
-def _git(
-    settings: Any,
-    path: str,
-    args: list[str],
-    *,
-    timeout: float = GIT_TIMEOUT_SECONDS,
-    config: tuple[str, ...] = (),
-) -> tuple[int, str, str]:
-    """Run one git command inside an already-validated worktree / main checkout."""
-    try:
-        proc = subprocess.run(
-            _git_argv(path, args, config=config),
-            capture_output=True,
-            env=_git_env(settings),
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise _error(
-            HTTPStatus.GATEWAY_TIMEOUT,
-            "git 操作超时",
-            code="git_timeout",
-        ) from exc
-    except OSError as exc:
-        raise _error(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            f"git 执行失败: {exc}",
-            code="git_unavailable",
-        ) from exc
-
-    def _decode(raw: bytes | None) -> str:
-        return (raw or b"").decode("utf-8", "replace")
-
-    return proc.returncode, _decode(proc.stdout), _decode(proc.stderr)
-
-
-def _git_ok(settings: Any, path: str, args: list[str]) -> str:
-    rc, out, err = _git(settings, path, args)
-    if rc != 0:
-        raise _error(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            f"git {' '.join(args[:2])} 失败: {redact_text((err or out or '').strip())[:200]}",
-            code="git_command_failed",
-        )
-    return out
-
-
-def _head_sha(settings: Any, path: str) -> str:
-    rc, out, _ = _git(settings, path, ["rev-parse", "--verify", "--quiet", "HEAD"])
-    return out.strip() if rc == 0 else ""
-
-
-def _current_branch(settings: Any, path: str) -> str:
-    """Branch HEAD finally resolves to, without `--short` disambiguation.
-
-    `symbolic-ref --short` turns `goal-calc` into `heads/goal-calc` as soon as
-    a tag of the same name exists; the full ref name is unambiguous.
-    """
-    rc, out, _ = _git(settings, path, ["symbolic-ref", "-q", "HEAD"])
-    ref = out.strip() if rc == 0 else ""
-    prefix = "refs/heads/"
-    return ref[len(prefix):] if ref.startswith(prefix) else ""
-
-
-def _branch_exists(settings: Any, path: str, branch: str) -> bool:
-    rc, _out, _err = _git(
-        settings, path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"]
-    )
-    return rc == 0
-
-
-def _is_clean(settings: Any, path: str) -> bool:
-    """No *tracked* modification in the main checkout (untracked files ignored)."""
-    rc, out, _ = _git(settings, path, ["status", "--porcelain", "--untracked-files=no"])
-    return rc == 0 and not out.strip()
-
-
-def _has_uncommitted(settings: Any, path: str) -> bool:
-    """Anything the worktree still holds outside a commit (untracked included)."""
-    rc, out, _ = _git(settings, path, ["status", "--porcelain", "--untracked-files=normal"])
-    return rc == 0 and bool(out.strip())
-
-
-# ---------------------------------------------------------------------------
-# scope resolution: worktree id -> (row, path, repo row, live worktree entry)
-# ---------------------------------------------------------------------------
-
-def _resolve_scope(settings: Any, worktree_id: Any) -> dict[str, Any]:
-    """Resolve a worktree id through the service layer's rows + live git state.
-
-    Never trusts a caller-supplied path: the id must exist in
-    `supervisor_worktrees`, its repository must still be registered, and the
-    worktree must still be enumerated by `git worktree list` for that repository.
-    """
-    svc.require_enabled(settings)
-    wid = svc._validate_id_token(worktree_id, "worktree_id")
-    conn = svc._connect(settings)
-    try:
-        row = conn.execute(
-            "SELECT * FROM supervisor_worktrees WHERE id = ?",
-            (wid,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise _error(
-            HTTPStatus.NOT_FOUND,
-            f"worktree 不存在: {wid}",
-            code=CODE_WORKTREE_NOT_FOUND,
-        )
-    repo_row = svc._get_repo_row(settings, str(row["repo_id"]))
-    synced = svc._sync_repo_worktrees(settings, repo_row)
-    wt = next((item for item in synced if str(item["id"]) == wid), None)
-    if wt is None:
-        raise _error(
-            HTTPStatus.NOT_FOUND,
-            "worktree 已经不在仓库的 git 工作树列表里，无法合并",
-            code=CODE_WORKTREE_MISSING,
-        )
-    return {
-        "worktree_id": wid,
-        "worktree": wt,
-        "repo_row": repo_row,
-        "repo_id": str(repo_row["id"]),
-        "worktree_path": str(wt["path"]),
-        "main_path": str(repo_row["canonical_path"]),
-        # Branch recorded when the managed worktree was created (may be empty
-        # for rows written by older builds); never the live HEAD.
-        "recorded_branch": str(row["branch"] or "") if "branch" in row.keys() else "",
-    }
-
-
-# ---------------------------------------------------------------------------
-# target branch (the repository's default branch, resolved stably)
-# ---------------------------------------------------------------------------
-
-def _remote_default_branch(settings: Any, main_path: str) -> str:
-    rc, out, _ = _git(
-        settings, main_path, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]
-    )
-    if rc != 0 or not out.strip():
-        return ""
-    branch = out.strip().split("/", 1)[1] if out.strip().startswith("origin/") else out.strip()
-    return branch if _branch_exists(settings, main_path, branch) else ""
-
-
-def _target_branch(settings: Any, scope: dict[str, Any]) -> str:
-    """The repository's default branch, resolved without trusting the checkout.
-
-    `origin/HEAD` first, then the conventional `main` / `master` (only when they
-    really exist), and only as a last resort whatever the main checkout happens
-    to have checked out right now. Deliberately *not* the current branch first:
-    the whole point of rule 3 is to refuse when the main checkout drifted away
-    from the default branch.
-    """
-    main_path = str(scope["main_path"])
-    remote = _remote_default_branch(settings, main_path)
-    if remote:
-        return remote
-    for candidate in ("main", "master"):
-        if _branch_exists(settings, main_path, candidate):
-            return candidate
-    return _current_branch(settings, main_path)
 
 
 # ---------------------------------------------------------------------------
@@ -421,137 +205,8 @@ def _repo_risk_blockers(settings: Any, scope: dict[str, Any]) -> list[dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# rule 2: no active task / running goal on the worktree
-# ---------------------------------------------------------------------------
-
-def _goal_running_state() -> str:
-    try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        return str(goals_mod.GOAL_RUNNING)
-    except Exception:
-        return "running"
-
-
-def _goal_achieved_state() -> str:
-    try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        return str(goals_mod.GOAL_ACHIEVED)
-    except Exception:
-        return "achieved"
-
-
-def _goals_db_rows(settings: Any, sql: str, params: tuple[Any, ...]) -> list[sqlite3.Row]:
-    """Read-only rows from the goals DB; empty when it does not exist yet."""
-    try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        db_file = goals_mod._db_path(settings)
-    except Exception:
-        return []
-    if not Path(db_file).exists():
-        return []
-    try:
-        conn = sqlite3.connect(f"file:{quote(str(db_file))}?mode=ro", uri=True, timeout=5.0)
-    except sqlite3.Error:
-        return []
-    try:
-        conn.row_factory = sqlite3.Row
-        return conn.execute(sql, params).fetchall()
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
-
-
-def _running_goal_ids(settings: Any, worktree_id: str) -> list[str]:
-    """Goal ids still `running` or `waiting_quota` on this worktree (the goals DB may not exist yet)."""
-    rows = _goals_db_rows(
-        settings,
-        "SELECT id, state FROM supervisor_goals WHERE worktree_id = ?",
-        (worktree_id,),
-    )
-    active_states = (_goal_running_state(), "waiting_quota")
-    return [str(row["id"]) for row in rows if str(row["state"] or "") in active_states]
-
-
-def _busy_message(settings: Any, scope: dict[str, Any]) -> str:
-    worktree_path = str(scope["worktree_path"])
-    if ags.has_active_task_for_worktree(settings, worktree_path):
-        return "这个 worktree 上还有正在跑的任务，等它结束后再合并"
-    running = _running_goal_ids(settings, str(scope["worktree_id"]))
-    if running:
-        joined = "、".join(running[:3])
-        return f"这个 worktree 上还有正在跑的目标（{joined}），等它结束后再合并"
-    return ""
-
-
-# ---------------------------------------------------------------------------
 # blockers (every hard rule, each with a Chinese message)
 # ---------------------------------------------------------------------------
-
-def _is_safe_branch_name(branch: str) -> bool:
-    """A branch name git cannot mistake for an option or a revision range."""
-    cleaned = str(branch or "").strip()
-    if not cleaned or cleaned.startswith("-"):
-        return False
-    return not any(tok in cleaned for tok in ("..", "\n", "\x00", " ", "~", "^", ":", "?", "*", "["))
-
-
-def _expected_source_branches(scope: dict[str, Any]) -> set[str]:
-    """The branch this managed worktree was created on, from the supervisor DB.
-
-    Rows written before the branch was recorded fall back to the only names
-    Conveyor itself ever gives a new managed worktree: `sup/<token[:8]>`
-    (`create_managed_worktree` without a branch) or the directory name
-    (`git worktree add <path>` in `agent_supervisor.create_worktree`). The live
-    HEAD is never trusted: an agent can point it at any branch, `main` included.
-    """
-    recorded = str(scope.get("recorded_branch") or "").strip()
-    if recorded:
-        return {recorded}
-    name = os.path.basename(str(scope.get("worktree_path") or "").rstrip(os.sep))
-    candidates: set[str] = set()
-    if name.startswith("sup-") and len(name) > len("sup-"):
-        candidates.add(name)
-        candidates.add(f"sup/{name[len('sup-'):][:8]}")
-    return candidates
-
-
-def _worktree_folder_missing(scope: dict[str, Any]) -> bool:
-    """True when the worktree's folder was deleted on disk (its branch still lives)."""
-    wt = scope.get("worktree") or {}
-    return bool(wt.get("missing")) or str(wt.get("state") or "") == "missing"
-
-
-def _branch_commits_ahead(
-    settings: Any,
-    scope: dict[str, Any],
-    target_branch: str,
-    source_branch: str,
-) -> int:
-    """Commits on `source_branch` that `target_branch` does not have, read from the main checkout.
-
-    Used when the worktree's folder is gone: `git -C <worktree>` cannot run, but the
-    branch itself still answers for every commit it holds.
-    """
-    if not source_branch or not target_branch or source_branch == target_branch:
-        return 0
-    main_path = str(scope["main_path"])
-    if not _branch_exists(settings, main_path, source_branch):
-        return 0
-    rc, out, _ = _git(
-        settings,
-        main_path,
-        ["rev-list", "--count", f"refs/heads/{target_branch}..refs/heads/{source_branch}"],
-    )
-    if rc != 0:
-        return 0
-    try:
-        return max(0, int(out.strip() or "0"))
-    except ValueError:
-        return 0
 
 
 def _collect_blockers(
@@ -644,94 +299,6 @@ def _collect_blockers(
 
 
 # ---------------------------------------------------------------------------
-# changed files / commit distance (reuses supervisor_diff for the file list)
-# ---------------------------------------------------------------------------
-
-def _merge_base(settings: Any, scope: dict[str, Any], target_branch: str) -> str:
-    """Best common ancestor of the target branch and the worktree HEAD."""
-    rc, out, _ = _git(
-        settings,
-        str(scope["worktree_path"]),
-        ["merge-base", f"refs/heads/{target_branch}", "HEAD"],
-    )
-    return out.strip() if rc == 0 else ""
-
-
-def _commits_ahead(settings: Any, scope: dict[str, Any], target_branch: str) -> int:
-    rc, out, _ = _git(
-        settings,
-        str(scope["worktree_path"]),
-        ["rev-list", "--count", f"refs/heads/{target_branch}..HEAD"],
-    )
-    if rc != 0:
-        return 0
-    try:
-        return int(out.strip() or "0")
-    except ValueError:
-        return 0
-
-
-def _changed_files(settings: Any, scope: dict[str, Any], target_branch: str) -> list[dict[str, Any]]:
-    """Same `files` shape as the task/goal diff endpoints.
-
-    A preview must never explode because of the file list: the main checkout and
-    unmanaged worktrees are exactly the cases the owner needs a blocker for, and
-    `supervisor_diff` refuses to diff anything outside the managed root.
-    """
-    if not target_branch:
-        return []
-    base = _merge_base(settings, scope, target_branch)
-    if not base:
-        try:
-            base = _git_ok(
-                settings,
-                str(scope["main_path"]),
-                ["rev-parse", "--verify", "--quiet", f"refs/heads/{target_branch}"],
-            ).strip()
-        except svc.SupervisorServiceError:
-            return []
-    if not base:
-        return []
-    try:
-        payload = diff_mod.build_worktree_diff(
-            settings,
-            worktree_path=str(scope["worktree_path"]),
-            base_sha=base,
-        )
-    except svc.SupervisorServiceError as exc:
-        log.info("merge preview: no file list for worktree %s (%s)", scope["worktree_id"], exc.code)
-        return []
-    files = payload.get("files")
-    return list(files) if isinstance(files, list) else []
-
-
-# ---------------------------------------------------------------------------
-# default commit message
-# ---------------------------------------------------------------------------
-
-def _goal_title_for_commit(settings: Any, worktree_id: str) -> str:
-    """Title of the goal that owns this worktree (achieved first, else latest)."""
-    rows = _goals_db_rows(
-        settings,
-        "SELECT title, state, created_at FROM supervisor_goals WHERE worktree_id = ?",
-        (worktree_id,),
-    )
-    if not rows:
-        return ""
-    # Newest first, then (stable) the achieved goal of this worktree wins.
-    ranked = sorted(rows, key=lambda r: str(r["created_at"] or ""), reverse=True)
-    ranked.sort(key=lambda r: 0 if str(r["state"] or "") == _goal_achieved_state() else 1)
-    return str(ranked[0]["title"] or "").strip()
-
-
-def _default_commit_message(settings: Any, scope: dict[str, Any]) -> str:
-    title = _goal_title_for_commit(settings, str(scope["worktree_id"]))
-    if title:
-        return GOAL_COMMIT_MESSAGE_TEMPLATE.format(title=title[:MAX_MESSAGE_CHARS])
-    return DEFAULT_COMMIT_MESSAGE
-
-
-# ---------------------------------------------------------------------------
 # preview payload
 # ---------------------------------------------------------------------------
 
@@ -786,124 +353,6 @@ def build_merge_preview(settings: Any, worktree_id: Any) -> dict[str, Any]:
             _has_uncommitted(settings, str(scope["worktree_path"])) if inspect else False
         ),
     }
-
-
-# ---------------------------------------------------------------------------
-# audit rows (`supervisor_merges`, in the same state DB as the service layer)
-# ---------------------------------------------------------------------------
-# Plain statements, not one script: each one auto-commits under
-# `isolation_level=None`, so the table provably exists on disk before the insert.
-_MERGE_SCHEMA_STATEMENTS = (
-    """CREATE TABLE IF NOT EXISTS supervisor_merges (
-    id TEXT PRIMARY KEY,
-    worktree_id TEXT NOT NULL,
-    repo_id TEXT NOT NULL,
-    source_branch TEXT NOT NULL,
-    target_branch TEXT NOT NULL,
-    merge_commit TEXT NOT NULL,
-    created_at TEXT NOT NULL
-)""",
-    "CREATE INDEX IF NOT EXISTS idx_sup_merges_repo ON supervisor_merges(repo_id)",
-    "CREATE INDEX IF NOT EXISTS idx_sup_merges_worktree ON supervisor_merges(worktree_id)",
-)
-
-_AUDIT_INSERT_SQL = (
-    "INSERT INTO supervisor_merges "
-    "(id, worktree_id, repo_id, source_branch, target_branch, merge_commit, created_at) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?)"
-)
-
-
-def _audit_db(settings: Any) -> sqlite3.Connection:
-    """Connection to the supervisor state DB (`svc._db_path`) plus the audit table.
-
-    Deliberately independent of `svc._connect`: same file, same path resolution,
-    no shared schema-init bookkeeping — so a reader and a writer can never end up
-    looking at two different databases.
-    """
-    conn = sqlite3.connect(str(svc._db_path(settings)), timeout=15.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=10000")
-    try:
-        for statement in _MERGE_SCHEMA_STATEMENTS:
-            conn.execute(statement)
-    except sqlite3.Error:
-        log.warning("supervisor_merges schema init failed", exc_info=True)
-    return conn
-
-
-def _record_audit(
-    settings: Any,
-    scope: dict[str, Any],
-    *,
-    source_branch: str,
-    target_branch: str,
-    merge_commit: str,
-) -> bool:
-    """Write the audit row; True only when it is durably readable afterwards.
-
-    A DB failure must not fail a merge that already happened, but it must never
-    pass silently either: the failure is logged with its traceback and the row
-    is read back on the same connection.
-    """
-    audit_id = f"mrg-{os.urandom(8).hex()}"
-    conn: sqlite3.Connection | None = None
-    try:
-        conn = _audit_db(settings)
-        conn.execute(
-            _AUDIT_INSERT_SQL,
-            (
-                audit_id,
-                str(scope["worktree_id"]),
-                str(scope["repo_id"]),
-                source_branch,
-                target_branch,
-                merge_commit,
-                _utc_now(),
-            ),
-        )
-        # isolation_level=None -> autocommit; commit() is a no-op safety net.
-        conn.commit()
-        stored = conn.execute(
-            "SELECT COUNT(*) FROM supervisor_merges WHERE id = ?", (audit_id,)
-        ).fetchone()[0]
-        if int(stored) != 1:
-            log.error("merge audit row %s is not readable after insert", audit_id)
-            return False
-        return True
-    except Exception:
-        log.error(
-            "merge audit insert failed for worktree %s",
-            scope["worktree_id"],
-            exc_info=True,
-        )
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-def list_merge_audit(settings: Any, *, worktree_id: Any = None) -> list[dict[str, Any]]:
-    """Audit trail, newest first (read-only helper for operators/tests)."""
-    svc.require_enabled(settings)
-    conn = _audit_db(settings)
-    try:
-        if worktree_id:
-            wid = svc._validate_id_token(worktree_id, "worktree_id")
-            rows = conn.execute(
-                "SELECT * FROM supervisor_merges WHERE worktree_id = ? ORDER BY created_at DESC",
-                (wid,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM supervisor_merges ORDER BY created_at DESC"
-            ).fetchall()
-    finally:
-        conn.close()
-    return [dict(row) for row in rows]
 
 
 # ---------------------------------------------------------------------------

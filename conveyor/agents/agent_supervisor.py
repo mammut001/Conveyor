@@ -261,15 +261,17 @@ from conveyor.agents.supervisor.runtime.snapshot import (
 from conveyor.agents.supervisor.runtime.spawn import (
     OUTPUT_BYTE_LIMIT,
     PI_RAW_STDOUT_LIMIT,
+    _build_argv_for_spawn,
+    _spawn_cli,
+)
+from conveyor.agents.supervisor.runtime.spawn_io import (
     _abort_launcher_gate,
     _abort_proc_transports,
-    _build_argv_for_spawn,
     _format_output_limit_error,
     _pump_stdin,
     _read_stream_bounded,
     _record_stream_limit,
     _release_launcher_gate,
-    _spawn_cli,
 )
 from conveyor.agents.supervisor.runtime.store import (
     SCHEMA_VERSION,

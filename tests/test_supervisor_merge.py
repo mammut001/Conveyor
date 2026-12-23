@@ -210,6 +210,27 @@ class MergePreviewTests(_MergeFixture):
                 set(entry), {"path", "status", "additions", "deletions"}, entry
             )
 
+    def test_preview_skips_diff_text_and_the_extra_risk_scan(self) -> None:
+        self._worktree_change_uncommitted()
+        seen: list[list[str]] = []
+        real_git = merge_mod.diff_mod._git
+
+        def _recording_git(settings: Any, worktree: str, args: list[str], **kwargs: Any):
+            seen.append(list(args))
+            return real_git(settings, worktree, args, **kwargs)
+
+        def _rescan(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("the preview already scanned this worktree")
+
+        with patch.object(merge_mod.diff_mod, "_git", _recording_git), \
+                patch.object(merge_mod.diff_mod, "repo_exec_risks", _rescan):
+            payload = self._preview()
+
+        self.assertEqual(
+            {entry["path"] for entry in payload["files"]}, {"tracked.txt", "calc.py"}
+        )
+        self.assertFalse([args for args in seen if "--no-color" in args], seen)
+
     def test_preview_counts_commits_ahead(self) -> None:
         self._worktree_change_committed()
         payload = self._preview()
