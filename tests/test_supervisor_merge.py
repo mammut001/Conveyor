@@ -831,10 +831,10 @@ class MergeUntrackedObstacleTests(_MergeFixture):
         self.assertEqual(exc.status, 409)
         self.assertEqual(exc.to_payload().get("code"), "merge_failed")
         error = exc.to_payload().get("error", "")
-        self.assertIn("合并失败", error)
-        self.assertIn("已经撤销", error)
-        # git's own first line, redacted and capped.
-        self.assertIn("index.lock", error)
+        prefix = "合并失败，已经撤销，主工作目录没有变化："
+        self.assertTrue(error.startswith(prefix), error)
+        # git's own first line varies by version ("index.lock" vs "Unable to write index.").
+        self.assertIn("index", error.removeprefix(prefix).lower())
         self.assertLessEqual(len(error), 300)
         self.assertNotIn("冲突", error)
         self.assertEqual(_head(self.repo_dir), head_before)
