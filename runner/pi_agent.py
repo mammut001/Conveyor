@@ -1538,7 +1538,8 @@ class PiBackend(CodexRunner):
                 detail = args["path"].strip()[:64]
             elif name in {"grep", "find"} and isinstance(args.get("pattern"), str):
                 detail = args["pattern"].strip()[:64]
-            detail_clean = redact_text(detail).strip() if detail else ""
+            # A path or grep pattern can hold newlines; a progress label is one line.
+            detail_clean = " ".join(redact_text(detail).split()) if detail else ""
             label = f"🔧 {name}: {detail_clean}" if detail_clean else f"🔧 {name}..."
             return _PiEvent(
                 progress=label,

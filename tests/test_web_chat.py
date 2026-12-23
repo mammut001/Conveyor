@@ -305,6 +305,128 @@ class WebChatTests(unittest.TestCase):
             [m["text"] for m in history_body["messages"]], ["怎么换灯泡", "🔧 先断电，再拧螺丝。"],
         )
 
+    def _web_port(self, chat_id, prompt, settings=None):
+        import asyncio
+        import queue as _queue
+        from conveyor.web.web_chat import WebChatPort
+
+        settings = settings or self.settings
+        port = WebChatPort(_queue.Queue(), settings, f"web:web-console:{chat_id}", prompt=prompt)
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id,
+                             message_id=None, text=prompt)
+        return port, msg
+
+    @staticmethod
+    def _drain(port):
+        events = []
+        while not port.queue.empty():
+            events.append(port.queue.get_nowait())
+        return events
+
+    def _saved(self, chat_id):
+        _, body = self.request("GET", f"/api/chat/history?session_id=web:web-console:{chat_id}")
+        return [(m["role"], m["text"]) for m in body["messages"]]
+
+    def _saved_directly(self, session_id):
+        from conveyor.core.transcript_store import get_transcript_store
+
+        return [(m["role"], m["content"])
+                for m in get_transcript_store(self.settings).messages(session_id)]
+
+    def test_multiline_tool_progress_line_is_a_status_not_the_answer(self):
+        """A grep pattern can hold newlines; the answer after it is what history keeps."""
+        import asyncio
+
+        port, msg = self._web_port("multiline-progress", "找一下 foo")
+        asyncio.run(port.edit_progress(msg, port.placeholder_id, "🔧 grep: def foo\n    return"))
+        asyncio.run(port.deliver_final(msg, port.placeholder_id, "真正的答案"))
+
+        self.assertEqual(self._drain(port), [
+            ("status", {"text": "🔧 grep: def foo\n    return"}),
+            ("message", {"text": "真正的答案"}),
+        ])
+        self.assertEqual(self._saved("multiline-progress"),
+                         [("user", "找一下 foo"), ("assistant", "真正的答案")])
+
+    def _run_job_turn(self, answer, chat_id):
+        import asyncio
+        from types import SimpleNamespace as _NS
+
+        from handlers.jobs import _execute_codex_job
+        from runner import JobMode, JobState
+
+        settings = _NS(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode="compact",
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+        )
+        port, msg = self._web_port(chat_id, "重启服务", settings)
+        job = _NS(id="job-final", state=JobState.COMPLETED, summary=answer,
+                  error=None, last_event=None, mode=JobMode.RUN)
+
+        class StubRunner:
+            name = "codex"
+
+            def __init__(self):
+                self.settings = settings
+                self.current_job = None
+
+            async def start(self, _mode, _prompt, on_progress, **_options):
+                await on_progress("⏳ 收到，处理中...")
+                await on_progress(answer)
+                return job
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue):
+            asyncio.run(_execute_codex_job(msg, port, StubRunner(), JobMode.RUN, "重启服务"))
+        return self._drain(port)
+
+    def test_agent_job_answer_starting_with_a_progress_emoji_is_saved(self):
+        """The job's last progress may look like a status line; its answer still lands."""
+        for i, answer in enumerate(("🔧 已修好，重启完成。", "💭 建议先备份。", "⏳ 预计三天完成。")):
+            with self.subTest(answer=answer):
+                chat_id = f"job-emoji-{i}"
+                events = self._run_job_turn(answer, chat_id)
+                self.assertEqual(events[-1], ("message", {"text": answer}), events)
+                self.assertEqual(self._saved(chat_id),
+                                 [("user", "重启服务"), ("assistant", answer)])
+
+    def test_supervisor_chat_answer_starting_with_a_progress_emoji_is_saved(self):
+        import asyncio
+
+        from conveyor.web.web_chat_supervisor import _run_supervisor_chat
+
+        binding = {
+            "repo_name": "demo", "repo_path": "/tmp/demo", "branch": "main",
+            "worktree_path": "/tmp/demo", "managed": True, "head": "abc123",
+            "session_id": "web:web-console:supwt-emoji",
+        }
+
+        for i, answer in enumerate(("💭 建议先备份。", "⏳ 预计三天。")):
+            with self.subTest(answer=answer):
+                chat_id = f"supwt-emoji-{i}"
+                port, msg = self._web_port(chat_id, "这个方案怎么样")
+
+                async def fake_stream(_config, _messages, _answer=answer):
+                    yield f"{_answer}\n[[CONFIDENCE: high]]"
+
+                with patch("conveyor.agents.supervisor_service.resolve_supervisor_chat_session",
+                           return_value=binding), \
+                        patch("conveyor.agents.supervisor_service.build_supervisor_chat_context",
+                              return_value="context"), \
+                        patch("runner.chat_client.stream_chat", new=fake_stream):
+                    asyncio.run(_run_supervisor_chat(msg, port, self.settings, "这个方案怎么样"))
+
+                events = self._drain(port)
+                self.assertEqual([d["text"] for name, d in events if name == "message"], [answer])
+                self.assertEqual(self._saved_directly(f"web:web-console:{chat_id}"),
+                                 [("user", "这个方案怎么样"), ("assistant", answer)])
+
     def test_agent_answer_after_turn_timeout_is_saved_and_not_retryable(self):
         """A handed-off job outlives the 180s turn; its answer must still land in history."""
         import asyncio

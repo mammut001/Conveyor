@@ -169,5 +169,7 @@ async def _run_supervisor_chat(
     if suggestion is not None:
         _emit_prepared_suggestion(port, msg, visible, suggestion)
     else:
-        await port.reply(msg, visible)
+        # The answer, whatever its first character: reply() would read a
+        # leading 💭 or ⏳ as a status line and drop it.
+        await port.deliver_final(msg, port.placeholder_id, visible)
     port.emit("done", {"outcome": "answered"})

@@ -791,6 +791,18 @@ class PiBackendTests(unittest.TestCase):
             self.assertEqual(job.final_message_path.read_text(encoding="utf-8"), "done")
             self.assertEqual(job.error, "")
 
+    def test_parse_pi_event_flattens_a_multiline_grep_pattern(self) -> None:
+        """A progress label is one line: the web port reads a newline as prose."""
+        with tempfile.TemporaryDirectory() as raw:
+            backend = PiBackend(_make_settings(Path(raw)))
+            parsed = backend._parse_pi_event({
+                "type": "tool_execution_start",
+                "toolName": "grep",
+                "toolCallId": "call-1",
+                "args": {"pattern": "def foo\n    return"},
+            })
+            self.assertEqual(parsed.progress, "🔧 grep: def foo return")
+
     def test_parse_pi_event_thinking_marker(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             backend = PiBackend(_make_settings(Path(raw)))

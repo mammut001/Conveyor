@@ -491,7 +491,12 @@ async def _execute_codex_job(
         # message. Same logic for the error and last_progress
         # branches below.
         summary_truncated = truncate(summary)
-        if summary_truncated.strip() != last_progress.strip():
+        if callable(getattr(type(port), "deliver_final", None)):
+            # Progress lines are status only there, so the answer needs its
+            # own delivery even when it matches the last progress text;
+            # deliver_final drops a repeat of a final it already stored.
+            await port.deliver_final(msg, placeholder_id, summary)
+        elif summary_truncated.strip() != last_progress.strip():
             if is_feishu:
                 try:
                     from channel.feishu_cards import job_finished_card
