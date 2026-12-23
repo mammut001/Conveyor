@@ -1,24 +1,25 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { leavePwa } from './pwa'
 import type { Agent } from './components/AgentList'
-import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from './runtime'
+import type { TranscriptMessage } from './runtime'
 import { dropApproval, isStale } from './approvalFreshness'
-import { streamedText, type JobEvent as EventItem } from './jobEvents'
-import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, shellErrorText, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
-import { changesDiffFrom, changesOutcome, emptyChangesDiff, groupToolCalls, type ChangesDiff, type ChangesOutcome, type DiffResponse } from './taskText'
+import type { JobEvent as EventItem } from './jobEvents'
+import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
+import { changesOutcome } from './taskText'
 import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
 import { describeFailure } from './ux/failureText'
 import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
 import { recentProjectName as deriveRecentProjectName, type SupervisorGoalHint, type SupervisorRepoHint } from './ux/supervisorHints'
-import { autoExpandKey, isStaleTerminalRun, newestFirstRuns, newestRun, outcomeFromEvents, runReplyText as deriveRunReplyText, runTurnFallback as deriveRunTurnFallback } from './ux/sessionView'
 import { useOnboarding } from './ux/useOnboarding'
 import { useBadgePolls } from './ux/useBadgePolls'
 import { useDeciderHealth } from './ux/useDeciderHealth'
 import { useJobEvents } from './ux/useJobEvents'
 import { useMobileOverlays } from './ux/useMobileOverlays'
+import { useRunView } from './ux/useRunView'
 import { useShellHistory } from './ux/useShellHistory'
 import { useShellKeyboard } from './ux/useShellKeyboard'
+import { useTaskComposer } from './ux/useTaskComposer'
 
 const CONDITIONAL_PATHS = new Set(['/api/sessions', '/api/jobs', '/api/agents'])
 
@@ -76,15 +77,9 @@ export default function App() {
   const [nodes, setNodes] = useState<NodeInfo[]>([])
   const [system, setSystem] = useState<SystemStatus | null>(null)
   const [computer, setComputer] = useState<ComputerStatus | null>(null)
-  const [changesDiff, setChangesDiff] = useState<ChangesDiff>(emptyChangesDiff)
-  const [changesResult, setChangesResult] = useState<{ jobId: string; outcome: ChangesOutcome } | null>(null)
-  const [prompt, setPrompt] = useState('')
-  const [mode, setMode] = useState<'run' | 'fix'>('run')
   const [executionOnly, setExecutionOnly] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  // POST /api/tasks failed: the reason sits next to the composer, never only as a border.
-  const [submitError, setSubmitError] = useState<{ text: string; detail?: string } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsFocus, setSettingsFocus] = useState<'intent' | null>(null)
   const [screenBusy, setScreenBusy] = useState(false)
@@ -663,128 +658,18 @@ export default function App() {
     lastSequence, setEvents, setRealtimeState, setError,
   })
 
-  // Old runs may be older than the global /api/jobs page. Their session
-  // history remains available independently of global queue pagination.
-  const sessionDetail = selectedSessionDetail?.id === selectedSessionId ? selectedSessionDetail : null
-  const selectedJob = useMemo(
-    () => (sessionDetail?.jobs || []).find(job => job.id === selectedJobId)
-      || jobs.find(job => job.id === selectedJobId),
-    [jobs, selectedJobId, sessionDetail],
-  )
-  const selectedSession = useMemo(() => sessions.find(session => session.id === selectedSessionId), [sessions, selectedSessionId])
-  useEffect(() => {
-    if (!selectedJob || creatingSession) return
-    const matching = sessions.find(session => session.channel === selectedJob.channel
-      && session.operator_id === selectedJob.operator_id
-      && session.source_chat_id === selectedJob.chat_id)
-    const target = matching?.id || selectedJob.chat_id
-    if (agentSessionRef.current) return
-    if (target && target !== selectedSessionId) setSelectedSessionId(target)
-  }, [creatingSession, selectedJob, selectedSessionId, sessions])
-  // Apply/Discard from Changes always targets the latest job in the active
-  // session chain. When an older run is selected, its approval still belongs
-  // to this session and must remain visible; matching only selectedJobId hid
-  // the pending decision from the operator.
-  const sessionRunIds = useMemo(() => new Set([
-    ...(sessionDetail?.runs || []).map(run => run.id),
-    sessionDetail?.active_refinement?.latest_queue_job_id,
-    selectedSession?.active_refinement?.latest_queue_job_id,
-  ].filter((id): id is string => Boolean(id))), [selectedSession, sessionDetail])
-  const pendingForJob = approvals.filter(item =>
-    (!item.kind || item.kind === 'job')
-    && Boolean(item.job_id && (item.job_id === selectedJobId || sessionRunIds.has(item.job_id)))
-  )
-  const pendingToolApprovals = approvals.filter(item => item.kind === 'tool' && !isChatSessionId(item.session_id || '') && (!selectedSessionId || item.session_id === selectedSessionId))
-  const runtimeOwner = runtimeOwnerFromJob(selectedJob)
-  const toolEvents = useMemo(() => events.filter(item => item.kind.startsWith('tool.')), [events])
-  // started / output / completed events of one call collapse into one row.
-  const toolCalls = useMemo(() => groupToolCalls(toolEvents), [toolEvents])
-  // The SQLite session chain is authoritative, not the selected job's old
-  // events. Viewing turn 1 must not make an already-applied chain look active.
-  const activeRefinement = sessionDetail?.active_refinement || selectedSession?.active_refinement || null
-  const refinementTurn = activeRefinement?.turn_count || 0
-  const runsNewestFirst = useMemo(
-    () => newestFirstRuns(sessionDetail?.runs || []),
-    [sessionDetail?.runs],
-  )
-
-  const runsAutoExpandKey = useMemo(
-    () => autoExpandKey({
-      sessionDetailError, selectedSessionId, activeRefinement,
-      runs: sessionDetail?.runs || [], selectedJob, pendingForJob, pendingToolApprovals,
-    }),
-    [activeRefinement, pendingForJob, pendingToolApprovals, selectedJob, selectedSessionId, sessionDetail?.runs, sessionDetailError],
-  )
-  const changedFilesJob = activeRefinement
-    ? (sessionDetail?.jobs?.find(job => job.id === activeRefinement.latest_queue_job_id)
-      || selectedSession?.latest_job || selectedJob)
-    : selectedJob
-  const activeChangedFiles = changedFilesJob?.changed_files?.length || 0
-  const changesJobId = changedFilesJob?.id || ''
-  useEffect(() => {
-    let stopped = false
-    if (!authenticated || !changesJobId) { setChangesDiff(emptyChangesDiff); return }
-    // Keep the old text while the same job's diff refreshes (no flicker on polls).
-    setChangesDiff(previous => previous.jobId === changesJobId ? { ...previous, loading: true, failed: false } : { ...emptyChangesDiff, jobId: changesJobId, loading: true })
-    void api<DiffResponse>(`/api/jobs/${encodeURIComponent(changesJobId)}/diff`)
-      .then(data => { if (!stopped) setChangesDiff(changesDiffFrom(changesJobId, data)) })
-      .catch(() => { if (!stopped) setChangesDiff(previous => ({ ...previous, loading: false, failed: !previous.text })) })
-    return () => { stopped = true }
-  }, [api, authenticated, changesJobId, changedFilesJob?.updated_at, selectedSessionId])
-  const changedFiles = changedFilesJob?.changed_files || []
-  const changesBusy = Boolean(changedFilesJob && !terminalJobState(changedFilesJob.state))
-  // A chain only reads as "in progress" while its latest run is still going.
-  // Once that run finishes, the chain is either waiting for Apply/Discard or
-  // produced nothing to apply; neither is an in-progress refinement.
-  const refinementRunning = Boolean(activeRefinement && changesBusy)
-  const refinementAwaitingApply = Boolean(activeRefinement && !changesBusy && activeChangedFiles > 0)
-  const refinementNoChanges = Boolean(activeRefinement && !changesBusy && activeChangedFiles === 0)
-  const changeApprovalPending = pendingForJob.some(item => item.job_id === changesJobId)
-  // What happened to the last Apply/Discard: the decision reply, or the job's own events after a reload.
-  const changesEventOutcome = useMemo(
-    () => outcomeFromEvents(events, changesJobId),
-    [changesJobId, events],
-  )
-  const changesOutcomeNow = changesResult?.jobId === changesJobId ? changesResult.outcome : changesEventOutcome
-  const liveAssistantText = useMemo(() => {
-    if (!selectedJob || terminalJobState(selectedJob.state)) return ''
-    // Ordered concatenation of the deltas: a cumulative snapshot replaces what came
-    // before it instead of being appended (Pi re-sends the whole answer so far).
-    return streamedText(events
-      .filter(item => item.kind === 'assistant.delta')
-      .map(item => String(item.payload.text || '')))
-  }, [events, selectedJob])
-  // A failed/cancelled run that a newer run has replaced is history: it lives in the run list,
-  // not in the badge or notice above the newer conversation.
-  const [explicitRunId, setExplicitRunId] = useState('')
-  const staleTerminalRun = useMemo(
-    () => isStaleTerminalRun(selectedJob, explicitRunId, sessionDetail),
-    [explicitRunId, selectedJob, sessionDetail],
-  )
-  // Default to the newest run so an old failed selection does not dominate the Details panel.
-  useEffect(() => {
-    if (explicitRunId || !sessionDetail?.runs?.length || !staleTerminalRun || !selectedJob) return
-    const newest = newestRun(sessionDetail.runs)
-    if (newest.id !== selectedJob.id) setSelectedJobId(newest.id)
-  }, [explicitRunId, selectedJob, sessionDetail, staleTerminalRun])
-  const promptAlreadyInTranscript = useMemo(() => {
-    if (!selectedJob) return true
-    return transcript.some(m =>
-      m.job_id === selectedJob.id ||
-      (m.role === 'user' && m.content.trim() === selectedJob.prompt_preview.trim())
-    )
-  }, [selectedJob, transcript])
-  // Task runs written before the transcript kept them have no rows; show the
-  // request and the run's final event from the run itself, so the session
-  // still reads correctly after completion and after a reload.
-  const runReplyText = useMemo(
-    () => deriveRunReplyText(events, selectedJobId),
-    [events, selectedJobId],
-  )
-  const runTurnFallback = useMemo<TranscriptMessage[]>(
-    () => deriveRunTurnFallback({ selectedJob, staleTerminalRun, transcript, selectedSessionId, promptAlreadyInTranscript, runReplyText }),
-    [promptAlreadyInTranscript, runReplyText, selectedJob, selectedSessionId, staleTerminalRun, transcript],
-  )
+  const {
+    sessionDetail, selectedJob, selectedSession, pendingForJob, pendingToolApprovals,
+    runtimeOwner, toolCalls, activeRefinement, refinementTurn, runsNewestFirst, runsAutoExpandKey,
+    changedFilesJob, activeChangedFiles, changesJobId, changedFiles, changesBusy,
+    refinementRunning, refinementAwaitingApply, refinementNoChanges, changeApprovalPending,
+    changesDiff, changesOutcomeNow, liveAssistantText, staleTerminalRun,
+    promptAlreadyInTranscript, runTurnFallback, setChangesResult, setExplicitRunId,
+  } = useRunView({
+    api, authenticated, sessions, jobs, approvals, events, transcript,
+    selectedSessionId, setSelectedSessionId, selectedJobId, setSelectedJobId,
+    creatingSession, selectedSessionDetail, sessionDetailError, agentSessionRef,
+  })
 
   useEffect(() => {
     const node = streamRef.current
@@ -801,15 +686,10 @@ export default function App() {
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load settings') }
   }
 
-  // The draft is cleared once the server accepts it; if the run then fails, give it back.
-  const lastSubmitted = useRef<{ jobId: string; prompt: string; mode: 'run' | 'fix' } | null>(null)
-  useEffect(() => {
-    const sent = lastSubmitted.current
-    if (!sent || selectedJob?.id !== sent.jobId || selectedJob.state !== 'failed') return
-    lastSubmitted.current = null
-    setPrompt(current => current.trim() ? current : sent.prompt)
-    setMode(sent.mode)
-  }, [selectedJob])
+  const { prompt, setPrompt, mode, setMode, submitError, setSubmitError, sendPrompt, submit } = useTaskComposer({
+    api, busy, setBusy, setError, executionOnly, setExecutionOnly, setCreatingSession, setExplicitRunId,
+    selectedSessionId, setSelectedSessionId, setSelectedJobId, selectedJob, refresh, refreshTranscript,
+  })
   const coarsePointer = useMediaQuery('(pointer: coarse)')
   // A phone keyboard has no Enter key: the composer hint drops that part on narrow screens too.
   const narrowComposer = useMediaQuery('(max-width: 640px)')
@@ -820,36 +700,6 @@ export default function App() {
   const failureBesideComposer = Boolean(lastTranscriptMessage
     && (lastTranscriptMessage.kind === 'error' || lastTranscriptMessage.content.startsWith('[error]')))
 
-  // One place sends to 任务: the composer's 发送 and the 重试 button on a failure line (N24).
-  async function sendPrompt(text: string, executionOnlySend = executionOnly) {
-    const body = text.trim()
-    if (!body || busy) return
-    setBusy(true); setError(''); setSubmitError(null)
-    try {
-      const result = await api<{ job_id: string; session_id?: string }>('/api/tasks', {
-        method: 'POST', body: JSON.stringify({ prompt: body, mode, session_id: selectedSessionId || undefined, execution_only: executionOnlySend }),
-      })
-      lastSubmitted.current = result.job_id ? { jobId: result.job_id, prompt: body, mode } : null
-      setPrompt('')
-      setExplicitRunId('')
-      setExecutionOnly(false)
-      setCreatingSession(false)
-      if (result.session_id) setSelectedSessionId(result.session_id)
-      setSelectedJobId(result.job_id || '')
-      await Promise.all([refresh(), refreshTranscript()])
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : 'Submit failed'
-      // The server's own reason (Chinese when it has one) belongs next to the composer,
-      // not only in the banner at the top of the page (N17).
-      setSubmitError(shellErrorText(message))
-      setError(message)
-    }
-    finally { setBusy(false) }
-  }
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    await sendPrompt(prompt)
-  }
   async function action(path: string, body: object = {}) {
     setBusy(true); setError('')
     const decided = path.match(/^\/api\/approvals\/([^/]+)\/(approve|reject)$/)
