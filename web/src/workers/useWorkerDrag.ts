@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Dispatch, DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent, RefObject, SetStateAction } from 'react'
 import { findScroller } from './format'
 import type { Worker } from './types'
@@ -24,9 +24,23 @@ export function useWorkerDrag({
   const rafRef = useRef(0)
   const windowDragCleanupRef = useRef<(() => void) | null>(null)
   const cardRefs = useRef(new Map<string, HTMLLIElement>())
+  const dragDyRef = useRef(0)
+  // One callback per id. A new function each render makes React drop and reattach the node, so slotFromY can miss a card mid-drag.
+  const refCallbacks = useRef(new Map<string, (el: HTMLLIElement | null) => void>())
+  const cardRefFor = useCallback((id: string) => {
+    let callback = refCallbacks.current.get(id)
+    if (!callback) {
+      callback = (el: HTMLLIElement | null) => {
+        if (el) cardRefs.current.set(id, el)
+        else cardRefs.current.delete(id)
+      }
+      refCallbacks.current.set(id, callback)
+    }
+    return callback
+  }, [])
 
   /** Move worker `id` so it lands before the slot `insertAt` (0..n) of the current list. */
-  function reorderTo(id: string, insertAt: number) {
+  const reorderTo = useCallback((id: string, insertAt: number) => {
     const list = workersRef.current
     const from = list.findIndex(w => w.id === id)
     if (from < 0) return
@@ -37,9 +51,9 @@ export function useWorkerDrag({
     next.splice(to, 0, moved)
     setWorkers(next)
     setOrderDirty(true)
-  }
+  }, [setWorkers, setOrderDirty])
 
-  function slotFromY(y: number): number {
+  const slotFromY = useCallback((y: number): number => {
     const list = workersRef.current
     for (let i = 0; i < list.length; i++) {
       const el = cardRefs.current.get(list[i].id)
@@ -49,10 +63,9 @@ export function useWorkerDrag({
       if (y < top + rect.height / 2) return i
     }
     return list.length
-  }
-  const dragDyRef = useRef(0)
+  }, [])
 
-  function autoScrollTick() {
+  const autoScrollTick = useCallback(() => {
     if (!dragRef.current) return
     if (dragMovedRef.current) {
       const y = lastYRef.current
@@ -69,9 +82,21 @@ export function useWorkerDrag({
       }
     }
     rafRef.current = requestAnimationFrame(autoScrollTick)
-  }
+  }, [])
 
-  function beginDrag(id: string, startY: number) {
+  const endDrag = useCallback(() => {
+    dragRef.current = null
+    dragDyRef.current = 0
+    dragMovedRef.current = false
+    windowDragCleanupRef.current?.()
+    windowDragCleanupRef.current = null
+    cancelAnimationFrame(rafRef.current)
+    setDragId(null)
+    setDropIndex(null)
+    setDragDy(0)
+  }, [])
+
+  const beginDrag = useCallback((id: string, startY: number) => {
     dragRef.current = id
     dragStartYRef.current = startY
     dragMovedRef.current = false
@@ -103,19 +128,7 @@ export function useWorkerDrag({
     }
     cancelAnimationFrame(rafRef.current)
     rafRef.current = requestAnimationFrame(autoScrollTick)
-  }
-
-  function endDrag() {
-    dragRef.current = null
-    dragDyRef.current = 0
-    dragMovedRef.current = false
-    windowDragCleanupRef.current?.()
-    windowDragCleanupRef.current = null
-    cancelAnimationFrame(rafRef.current)
-    setDragId(null)
-    setDropIndex(null)
-    setDragDy(0)
-  }
+  }, [autoScrollTick, endDrag, reorderTo, slotFromY])
 
   useEffect(() => () => {
     cancelAnimationFrame(rafRef.current)
@@ -123,15 +136,15 @@ export function useWorkerDrag({
   }, [])
 
   // Mouse: native HTML5 drag and drop from the handle.
-  function onHandleDragStart(event: ReactDragEvent, id: string) {
+  const onHandleDragStart = useCallback((event: ReactDragEvent, id: string) => {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', id)
     const card = cardRefs.current.get(id)
     if (card) event.dataTransfer.setDragImage(card, 24, 24)
     beginDrag(id, event.clientY)
-  }
+  }, [beginDrag])
 
-  function onListDragOver(event: ReactDragEvent) {
+  const onListDragOver = useCallback((event: ReactDragEvent) => {
     if (!dragRef.current) return
     event.preventDefault()
     event.stopPropagation()
@@ -139,19 +152,19 @@ export function useWorkerDrag({
     if (Math.abs(event.clientY - dragStartYRef.current) > 4) dragMovedRef.current = true
     lastYRef.current = event.clientY
     setDropIndex(slotFromY(event.clientY))
-  }
+  }, [slotFromY])
 
-  function onListDrop(event: ReactDragEvent) {
+  const onListDrop = useCallback((event: ReactDragEvent) => {
     const id = dragRef.current
     if (!id) return
     event.preventDefault()
     event.stopPropagation()
     reorderTo(id, slotFromY(event.clientY))
     endDrag()
-  }
+  }, [endDrag, reorderTo, slotFromY])
 
   // Touch / pen: pointer events on the handle (touch-action: none keeps the page from scrolling).
-  function onHandlePointerDown(event: ReactPointerEvent, id: string) {
+  const onHandlePointerDown = useCallback((event: ReactPointerEvent, id: string) => {
     if (event.pointerType === 'mouse') return
     event.preventDefault()
     const startY = event.clientY
@@ -173,10 +186,11 @@ export function useWorkerDrag({
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', finish)
     window.addEventListener('pointercancel', finish)
-  }
+  }, [beginDrag, endDrag, reorderTo, slotFromY])
 
   return {
     cardRefs,
+    cardRefFor,
     dragId,
     dropIndex,
     dragDy,

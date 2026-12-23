@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { describeServerError } from './format'
 import type { Problem, ServerError, Worker, WorkerModelsData, WorkersPayload } from './types'
@@ -27,7 +27,7 @@ export function useWorkerModels({
   const [savingModelId, setSavingModelId] = useState('')
   const [savedModelTickId, setSavedModelTickId] = useState('')
 
-  async function loadModels(workerId: string, force = false) {
+  const loadModels = useCallback(async (workerId: string, force = false) => {
     if ((workerModels[workerId] && !force) || modelStatus[workerId] === 'loading') return
     setModelStatus(prev => ({ ...prev, [workerId]: 'loading' }))
     try {
@@ -41,9 +41,9 @@ export function useWorkerModels({
     } catch {
       setModelStatus(prev => ({ ...prev, [workerId]: 'failed' }))
     }
-  }
+  }, [call, workerModels, modelStatus])
 
-  async function setWorkerModel(workerId: string, model: string | null) {
+  const setWorkerModel = useCallback(async (workerId: string, model: string | null) => {
     setSavingModelId(workerId)
     setActionProblem(null)
     try {
@@ -64,7 +64,7 @@ export function useWorkerModels({
     } finally {
       setSavingModelId('')
     }
-  }
+  }, [call, applyPayload, setWorkers, setActionProblem])
 
   return {
     workerModels,

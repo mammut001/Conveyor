@@ -23,6 +23,7 @@ import { useWorkerModels } from '../workers/useWorkerModels'
 import { WorkerCard } from '../workers/WorkerCard'
 import { TechDetail } from '../workers/WorkerChips'
 import { WorkersSummary } from '../workers/WorkersSummary'
+import { copyText } from './CopyButton'
 
 export function WorkersPanel({ token }: { token: string }) {
   const [workers, setWorkers] = useState<Worker[]>([])
@@ -44,6 +45,7 @@ export function WorkersPanel({ token }: { token: string }) {
   const [installingId, setInstallingId] = useState('')
   const [installOutput, setInstallOutput] = useState<Record<string, { ok: boolean; output: string }>>({})
   const [copiedCommand, setCopiedCommand] = useState('')
+  const [copyFailure, setCopyFailure] = useState('')
   const [resettingId, setResettingId] = useState('')
 
   const dirtyRef = useRef(false)
@@ -130,7 +132,7 @@ export function WorkersPanel({ token }: { token: string }) {
   } = useWorkerModels({ call, applyPayload, setWorkers, setActionProblem })
 
   const {
-    cardRefs,
+    cardRefFor,
     dragId,
     dropIndex,
     dragDy,
@@ -183,7 +185,7 @@ export function WorkersPanel({ token }: { token: string }) {
   }
 
   // 测试：真的发一次请求，看这个执行者现在能不能用。返回最新列表，页面直接从里面更新。
-  async function runCheck(workerId: string) {
+  const runCheck = useCallback(async (workerId: string) => {
     setCheckingId(workerId)
     setActionProblem(null)
     try {
@@ -200,22 +202,23 @@ export function WorkersPanel({ token }: { token: string }) {
     } finally {
       setCheckingId('')
     }
-  }
+  }, [call, applyPayload])
 
-  function moveWorker(index: number, direction: -1 | 1) {
+  const moveWorker = useCallback((index: number, direction: -1 | 1) => {
+    const list = workersRef.current
     const target = index + direction
-    if (target < 0 || target >= workers.length) return
-    const next = [...workers]
+    if (target < 0 || target >= list.length) return
+    const next = [...list]
     const [moved] = next.splice(index, 1)
     next.splice(target, 0, moved)
     setWorkers(next)
     setOrderDirty(true)
-  }
+  }, [setOrderDirty])
 
-  function toggleWorker(id: string) {
+  const toggleWorker = useCallback((id: string) => {
     setWorkers(prev => prev.map(w => w.id === id ? { ...w, enabled: !w.enabled } : w))
     setOrderDirty(true)
-  }
+  }, [setOrderDirty])
 
   async function saveOrder() {
     // Nothing unsaved: no request (the button is disabled too).
@@ -242,7 +245,7 @@ export function WorkersPanel({ token }: { token: string }) {
     }
   }
 
-  async function saveThreshold(id: string, percent: number) {
+  const saveThreshold = useCallback(async (id: string, percent: number) => {
     setSavingThresholdId(id)
     setActionProblem(null)
     setNotice('')
@@ -259,9 +262,9 @@ export function WorkersPanel({ token }: { token: string }) {
     } finally {
       setSavingThresholdId('')
     }
-  }
+  }, [call, applyPayload, labelOf])
 
-  async function installWorker(worker: Worker) {
+  const installWorker = useCallback(async (worker: Worker) => {
     setInstallingId(worker.id)
     setActionProblem(null)
     try {
@@ -288,9 +291,9 @@ export function WorkersPanel({ token }: { token: string }) {
       setInstallingId('')
       setConfirmInstallId('')
     }
-  }
+  }, [token, load])
 
-  async function resetQuota(id: string) {
+  const resetQuota = useCallback(async (id: string) => {
     setResettingId(id)
     setActionProblem(null)
     try {
@@ -306,35 +309,20 @@ export function WorkersPanel({ token }: { token: string }) {
     } finally {
       setResettingId('')
     }
-  }
+  }, [call, applyPayload, labelOf])
 
-  async function copyCommand(text: string) {
-    let success = false
+  const copyCommand = useCallback(async (text: string, origin: HTMLElement | null = null) => {
     try {
-      if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-        success = true
-      }
+      await copyText(text, origin)
     } catch {
-      // fallback
+      setCopiedCommand(current => current === text ? '' : current)
+      setCopyFailure(text)
+      return
     }
-    if (!success) {
-      try {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.select()
-        success = document.execCommand('copy')
-        document.body.removeChild(ta)
-      } catch {
-        success = false
-      }
-    }
+    setCopyFailure(current => current === text ? '' : current)
     setCopiedCommand(text)
-    setTimeout(() => setCopiedCommand(cur => cur === text ? '' : cur), 2000)
-  }
+    setTimeout(() => setCopiedCommand(current => current === text ? '' : current), 2000)
+  }, [])
 
   if (featureOff) {
     return (
@@ -352,6 +340,12 @@ export function WorkersPanel({ token }: { token: string }) {
   const busy = detecting || savingOrder || refreshingUsage
   const dragFrom = dragId ? workers.findIndex(w => w.id === dragId) : -1
   const showDrop = dragId !== null && dropIndex !== null && dropIndex !== dragFrom && dropIndex !== dragFrom + 1
+  const dropClassFor = (index: number) => {
+    if (!showDrop || dropIndex === null) return ''
+    if (dropIndex === index) return 'drop-before'
+    if (dropIndex === workers.length && index === workers.length - 1) return 'drop-after'
+    return ''
+  }
 
   return (
     <div className="guard-page guard-workers">
@@ -449,11 +443,10 @@ export function WorkersPanel({ token }: { token: string }) {
                 workers={workers}
                 activeWorkerId={activeWorkerId}
                 installEnabled={installEnabled}
-                dragId={dragId}
-                showDrop={showDrop}
-                dropIndex={dropIndex}
-                dragDy={dragDy}
-                cardRef={el => { if (el) cardRefs.current.set(worker.id, el); else cardRefs.current.delete(worker.id) }}
+                isDragged={dragId === worker.id}
+                dropClass={dropClassFor(index)}
+                dragDy={dragId === worker.id ? dragDy : 0}
+                cardRef={cardRefFor(worker.id)}
                 confirmInstallId={confirmInstallId}
                 installingId={installingId}
                 resettingId={resettingId}
@@ -462,6 +455,7 @@ export function WorkersPanel({ token }: { token: string }) {
                 checkingId={checkingId}
                 savingThresholdId={savingThresholdId}
                 copiedCommand={copiedCommand}
+                copyFailure={copyFailure}
                 startingLoginId={startingLoginId}
                 workerModels={workerModels}
                 modelStatus={modelStatus}

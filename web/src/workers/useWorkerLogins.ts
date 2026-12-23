@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { describeServerError } from './format'
 import type { LoginSessionState, LoginState, Problem, ServerError } from './types'
@@ -22,6 +22,17 @@ export function useWorkerLogins({
   const [loginSessions, setLoginSessions] = useState<Record<string, LoginSessionState>>({})
   const [startingLoginId, setStartingLoginId] = useState('')
 
+  // Active ids plus their session ids. A restarted login gets a new session and
+  // must poll that one. Typing a code or an unchanged poll answer must not restart the timer.
+  const activeLoginKey = Object.entries(loginSessions)
+    .filter((entry): entry is [string, LoginSessionState] => {
+      const session = entry[1]
+      return session.state === 'waiting_url' || session.state === 'open_url' || session.state === 'needs_code'
+    })
+    .map(([id, session]) => `${id}\0${session.session}`)
+    .sort()
+    .join('\n')
+
   useEffect(() => {
     const activeIds = Object.keys(loginSessions).filter(id => {
       const s = loginSessions[id]
@@ -31,6 +42,7 @@ export function useWorkerLogins({
 
     const interval = setInterval(() => {
       activeIds.forEach(async id => {
+        // Session from this effect's closure, not a later render: the key above restarted us if it changed.
         const current = loginSessions[id]
         if (!current || !current.session) return
         try {
@@ -55,14 +67,12 @@ export function useWorkerLogins({
           setLoginSessions(prev => {
             const cur = prev[id]
             if (!cur || cur.session !== current.session || cur.state === 'cancelled') return prev
+            const url = data.url !== undefined ? (data.url || null) : cur.url
+            const message = data.message !== undefined ? (data.message || '') : cur.message
+            if (cur.state === data.state && cur.url === url && cur.message === message) return prev
             return {
               ...prev,
-              [id]: {
-                ...cur,
-                state: data.state,
-                url: data.url !== undefined ? (data.url || null) : cur.url,
-                message: data.message !== undefined ? (data.message || '') : cur.message,
-              },
+              [id]: { ...cur, state: data.state, url, message },
             }
           })
           if (data.state === 'done') void load()
@@ -73,9 +83,9 @@ export function useWorkerLogins({
     }, 2000)
 
     return () => clearInterval(interval)
-  }, [loginSessions, call, load])
+  }, [activeLoginKey, call, load])
 
-  async function startLogin(workerId: string) {
+  const startLogin = useCallback(async (workerId: string) => {
     setStartingLoginId(workerId)
     setActionProblem(null)
     try {
@@ -104,9 +114,9 @@ export function useWorkerLogins({
     } finally {
       setStartingLoginId('')
     }
-  }
+  }, [call, load, setActionProblem])
 
-  async function submitCode(workerId: string) {
+  const submitCode = useCallback(async (workerId: string) => {
     const session = loginSessions[workerId]
     if (!session || !session.codeDraft.trim() || session.submittingCode) return
     setLoginSessions(prev => ({
@@ -161,9 +171,9 @@ export function useWorkerLogins({
         [workerId]: { ...prev[workerId], submittingCode: false, codeError: '提交失败，请重试。' },
       }))
     }
-  }
+  }, [loginSessions, call, load])
 
-  async function cancelLogin(workerId: string) {
+  const cancelLogin = useCallback(async (workerId: string) => {
     const session = loginSessions[workerId]
     if (!session) return
     setLoginSessions(prev => ({
@@ -179,7 +189,7 @@ export function useWorkerLogins({
       ...prev,
       [workerId]: { ...prev[workerId], canceling: false, state: 'cancelled', message: '已取消。' },
     }))
-  }
+  }, [loginSessions, call])
 
   return {
     loginSessions,

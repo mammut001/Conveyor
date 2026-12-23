@@ -11,11 +11,12 @@ import type {
 import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
 import { mapHistoryMessages } from '../chat/history';
 import { DiscoverControls } from '../chat/DiscoverControls';
-import { ChatMessageRow } from '../chat/ChatMessageRow';
+import { ChatMessageList } from '../chat/ChatMessageRow';
 import { ChatStatusRows } from '../chat/ChatStatusRows';
 import { ChatComposer } from '../chat/ChatComposer';
 import { useChatScroll } from '../chat/useChatScroll';
 import { useBackgroundSync } from '../chat/useBackgroundSync';
+import { useResumeWait } from '../chat/useResumeWait';
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
@@ -23,6 +24,8 @@ export type { TaskSuggestion };
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   // Reading a restored conversation must not flash the welcome state first.
   const [historyLoading, setHistoryLoading] = useState(false);
   const draftKey = `conveyor-chat-draft:v1:${agentSessionId || 'free-chat'}`;
@@ -37,8 +40,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } catch { /* Typing still works if browser storage is unavailable. */ }
   }, [draftKey, input]);
   const [busy, setBusy] = useState(false);
-  const [resumeWaiting, setResumeWaiting] = useState(false);
-  // Set below, once checkResumeWaiting exists; the initial history load calls it through this ref.
+  // Set below by useResumeWait; the initial history load calls it through this ref.
   const checkResumeWaitingRef = useRef<(msgs: ChatMessage[]) => Promise<void>>(async () => {});
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
   const [error, setError] = useState<ChatError | null>(null);
@@ -202,68 +204,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   }, [loadHistory, takeInflight, restoreInterrupted]);
 
-  const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
-    const lastMessage = [...msgs].reverse().find(m => !m.notice);
-    if (!lastMessage || lastMessage.role !== 'user') return;
-    const now = new Date();
-    const created = new Date(lastMessage.created_at);
-    if (isNaN(created.getTime()) || (now.getTime() - created.getTime()) > 15 * 60 * 1000) return;
-
-    try {
-      const res = await fetch('/api/jobs', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      const job = data.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage.text);
-      if (job && !sendingRef.current) setResumeWaiting(true);
-    } catch { }
-  }, [token]);
-  checkResumeWaitingRef.current = checkResumeWaiting;
-  // A new message or another conversation ends the wait for the old reply.
-  useEffect(() => { if (busy) setResumeWaiting(false); }, [busy]);
-  useEffect(() => { setResumeWaiting(false); }, [sessionId]);
-
-  useEffect(() => {
-    if (!resumeWaiting) return;
-    let alive = true;
-    let startTime = Date.now();
-    const interval = window.setInterval(async () => {
-      if (Date.now() - startTime > 10 * 60 * 1000) {
-        setResumeWaiting(false);
-        return;
-      }
-      try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!alive || !res.ok) return;
-        const data = await res.json();
-        const newMessages = mapHistoryMessages(data.messages);
-        const lastMessage = [...newMessages].reverse().find(m => !m.notice);
-        if (lastMessage && lastMessage.role === 'assistant') {
-          setMessages(newMessages);
-          setResumeWaiting(false);
-          return;
-        }
-
-        const jobsRes = await fetch('/api/jobs', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!jobsRes.ok) return;
-        const jobsData = await jobsRes.json();
-        const job = jobsData.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === [...newMessages].reverse().find(m => !m.notice)?.text);
-        if (!job) {
-          setResumeWaiting(false);
-          void loadHistory(sessionId);
-        }
-      } catch { }
-    }, 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(interval);
-    };
-  }, [resumeWaiting, sessionId, token, loadHistory]);
+  const { resumeWaiting } = useResumeWait({
+    sessionId,
+    busy,
+    token,
+    sendingRef,
+    checkResumeWaitingRef,
+    setMessages,
+    loadHistory,
+  });
 
   const { showLatest, unseen, jumpToLatest, resetFollow, streamHandlers } = useChatScroll({
     streamRef,
@@ -310,6 +259,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     active,
     sessionId,
     busy,
+    resumeWaiting,
     token,
     sendingRef,
     historyVersionRef,
@@ -758,6 +708,65 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   };
 
+  // Keep changing callbacks in one ref so the memoised message list stays stable.
+  const callbacksRef = useRef({
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  });
+  callbacksRef.current = {
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  };
+  const stableOnApprovalDecided = useCallback(() => {
+    callbacksRef.current.onApprovalDecided?.();
+  }, []);
+  const stableOnPrepareTask = useCallback((suggestion: TaskSuggestion) => {
+    callbacksRef.current.onPrepareTask?.(suggestion);
+  }, []);
+  const stableOnOpenModelSettings = useCallback(() => {
+    callbacksRef.current.onOpenModelSettings?.();
+  }, []);
+  const stableOnOpenIntentSettings = useCallback(() => {
+    callbacksRef.current.onOpenIntentSettings?.();
+  }, []);
+  const stableOnMakeGoal = useCallback((draft: string) => {
+    callbacksRef.current.onMakeGoal?.(draft);
+  }, []);
+  const stableHandleApprovalDecision = useCallback(
+    (approvalId: string, approve: boolean) => callbacksRef.current.handleApprovalDecision(approvalId, approve),
+    [],
+  );
+  const stableHandleCardAction = useCallback(
+    (card: ActionCard, btn: ActionCardButton) => callbacksRef.current.handleCardAction(card, btn),
+    [],
+  );
+  const stableOnContinueChangeCard = useCallback(() => {
+    setNotice('在下面接着说要怎么改。');
+    textareaRef.current?.focus();
+  }, []);
+  const findGoalRequest = useCallback((messageId: string) => {
+    const list = messagesRef.current;
+    const messageIndex = list.findIndex(m => m.id === messageId);
+    for (let i = messageIndex - 1; i >= 0; i -= 1) {
+      const prev = list[i];
+      if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
+        return prev.text;
+      }
+    }
+    return '';
+  }, []);
+
+  const dayKey = new Date().toDateString();
   const placeholder = `给 ${displayName} 发消息…`;
   const showWelcome = messages.length === 0 && !historyLoading && !streamingDelta && !busy && error?.action !== 'history';
   const showDiscover = !discussionOnly && !historyLoading && messages.length < 3 && error?.action !== 'history';
@@ -812,38 +821,30 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           </div>
         )}
 
-        {messages.map((message, messageIndex) => (
-          <ChatMessageRow
-            key={message.id}
-            message={message}
-            token={token}
-            displayName={displayName}
-            agentColor={agentColor}
-            busy={busy}
-            approvalsInProgress={approvalsInProgress}
-            actionsInProgress={actionsInProgress}
-            onApprovalDecided={onApprovalDecided}
-            onPrepareTask={onPrepareTask}
-            onOpenModelSettings={onOpenModelSettings}
-            onOpenIntentSettings={onOpenIntentSettings}
-            onMakeGoal={onMakeGoal}
-            makeGoalDisabledReason={makeGoalDisabledReason}
-            onContinueChangeCard={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
-            handleApprovalDecision={handleApprovalDecision}
-            handleCardAction={handleCardAction}
-            findGoalRequest={() => {
-              let request = '';
-              for (let i = messageIndex - 1; i >= 0; i -= 1) {
-                const prev = messages[i];
-                if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
-                  request = prev.text;
-                  break;
-                }
-              }
-              return request;
-            }}
-          />
-        ))}
+        <ChatMessageList
+          messages={messages}
+          token={token}
+          displayName={displayName}
+          agentColor={agentColor}
+          dayKey={dayKey}
+          busy={busy}
+          approvalsInProgress={approvalsInProgress}
+          actionsInProgress={actionsInProgress}
+          canPrepare={Boolean(onPrepareTask)}
+          canOpenIntent={Boolean(onOpenIntentSettings)}
+          canOpenModelSettings={Boolean(onOpenModelSettings)}
+          canMakeGoal={Boolean(onMakeGoal)}
+          makeGoalDisabledReason={makeGoalDisabledReason}
+          onApprovalDecided={stableOnApprovalDecided}
+          onPrepareTask={stableOnPrepareTask}
+          onOpenModelSettings={stableOnOpenModelSettings}
+          onOpenIntentSettings={stableOnOpenIntentSettings}
+          onMakeGoal={stableOnMakeGoal}
+          onContinueChangeCard={stableOnContinueChangeCard}
+          handleApprovalDecision={stableHandleApprovalDecision}
+          handleCardAction={stableHandleCardAction}
+          findGoalRequest={findGoalRequest}
+        />
 
         <ChatStatusRows
           subagents={subagents}

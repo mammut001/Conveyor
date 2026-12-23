@@ -6,6 +6,7 @@ export function useBackgroundSync({
   active,
   sessionId,
   busy,
+  resumeWaiting,
   token,
   sendingRef,
   historyVersionRef,
@@ -14,6 +15,7 @@ export function useBackgroundSync({
   active: boolean;
   sessionId: string;
   busy: boolean;
+  resumeWaiting: boolean;
   token: string;
   sendingRef: RefObject<boolean>;
   historyVersionRef: RefObject<number>;
@@ -25,7 +27,7 @@ export function useBackgroundSync({
   useEffect(() => {
     const becameActive = active && !wasActiveRef.current;
     wasActiveRef.current = active;
-    if (!active || !sessionId || busy) return;
+    if (!active || !sessionId || busy || resumeWaiting) return;
     let alive = true;
     const syncNewMessages = async () => {
       if (!alive || sendingRef.current) return;
@@ -62,5 +64,5 @@ export function useBackgroundSync({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [active, sessionId, busy, token]);
+  }, [active, sessionId, busy, resumeWaiting, token]);
 }

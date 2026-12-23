@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { FormattedText } from '../components/FormattedText';
 import { ChangeCardView, DelegationCardView } from '../components/ChatCards';
 import { CopyButton } from '../components/CopyButton';
@@ -17,19 +18,49 @@ export type ChatMessageRowProps = {
   token: string;
   displayName: string;
   agentColor?: string;
+  dayKey: string;
   busy: boolean;
-  approvalsInProgress: Record<string, boolean>;
-  actionsInProgress: Record<string, boolean>;
-  onApprovalDecided?: () => void;
-  onPrepareTask?: (suggestion: TaskSuggestion) => void;
-  onOpenModelSettings?: () => void;
-  onOpenIntentSettings?: () => void;
-  onMakeGoal?: (draft: string) => void;
+  approvalBusy: boolean;
+  actionBusy: boolean;
+  canPrepare: boolean;
+  canOpenIntent: boolean;
+  canOpenModelSettings: boolean;
+  canMakeGoal: boolean;
   makeGoalDisabledReason: string;
+  onApprovalDecided: () => void;
+  onPrepareTask: (suggestion: TaskSuggestion) => void;
+  onOpenModelSettings: () => void;
+  onOpenIntentSettings: () => void;
+  onMakeGoal: (draft: string) => void;
   onContinueChangeCard: () => void;
   handleApprovalDecision: (approvalId: string, approve: boolean) => Promise<void>;
   handleCardAction: (card: ActionCard, btn: ActionCardButton) => Promise<void>;
-  findGoalRequest: () => string;
+  findGoalRequest: (messageId: string) => string;
+};
+
+export type ChatMessageListProps = {
+  messages: ChatMessage[];
+  token: string;
+  displayName: string;
+  agentColor?: string;
+  dayKey: string;
+  busy: boolean;
+  approvalsInProgress: Record<string, boolean>;
+  actionsInProgress: Record<string, boolean>;
+  canPrepare: boolean;
+  canOpenIntent: boolean;
+  canOpenModelSettings: boolean;
+  canMakeGoal: boolean;
+  makeGoalDisabledReason: string;
+  onApprovalDecided: () => void;
+  onPrepareTask: (suggestion: TaskSuggestion) => void;
+  onOpenModelSettings: () => void;
+  onOpenIntentSettings: () => void;
+  onMakeGoal: (draft: string) => void;
+  onContinueChangeCard: () => void;
+  handleApprovalDecision: (approvalId: string, approve: boolean) => Promise<void>;
+  handleCardAction: (card: ActionCard, btn: ActionCardButton) => Promise<void>;
+  findGoalRequest: (messageId: string) => string;
 };
 
 function UserMessageRow({ message, source }: { message: ChatMessage; source: string }) {
@@ -53,20 +84,21 @@ function UserMessageRow({ message, source }: { message: ChatMessage; source: str
   );
 }
 
-function NoticeMessageRow({ message, onOpenIntentSettings }: {
+function NoticeMessageRow({ message, canOpenIntent, onOpenIntentSettings }: {
   message: ChatMessage;
-  onOpenIntentSettings?: () => void;
+  canOpenIntent: boolean;
+  onOpenIntentSettings: () => void;
 }) {
   const wantsIntentSettings = message.text.includes('设置 › 理解指令');
   // With the button right there, the "go to 设置 › 理解指令" sentence is dropped.
-  const noticeText = wantsIntentSettings && onOpenIntentSettings
+  const noticeText = wantsIntentSettings && canOpenIntent
     ? message.text.replace(/\s*可以到\s*设置\s*›\s*理解指令\s*看看。?\s*$/, '')
     : message.text;
   return (
     <article className="transcript-message role-assistant chat-turn chat-system-notice">
       <div className="transcript-content" role="status">
         <p className="formatted-paragraph">{noticeText}</p>
-        {wantsIntentSettings && onOpenIntentSettings && (
+        {wantsIntentSettings && canOpenIntent && (
           <button type="button" className="chat-open-settings-button" onClick={onOpenIntentSettings}>
             打开理解指令设置
           </button>
@@ -101,14 +133,14 @@ function CardsMessageRow({ message, token, agentColor, onApprovalDecided, onCont
   );
 }
 
-function PendingApprovalRow({ message, agentColor, approvalsInProgress, handleApprovalDecision }: {
+function PendingApprovalRow({ message, agentColor, approvalBusy, handleApprovalDecision }: {
   message: ChatMessage;
   agentColor?: string;
-  approvalsInProgress: Record<string, boolean>;
+  approvalBusy: boolean;
   handleApprovalDecision: (approvalId: string, approve: boolean) => Promise<void>;
 }) {
   const appr = message.pendingApproval!;
-  const inProgress = Boolean(approvalsInProgress[appr.id]);
+  const inProgress = approvalBusy;
   const described = describeApproval(appr.tool_name, `${appr.summary} ${appr.text}`);
   return (
     <article className="transcript-message role-assistant chat-turn">
@@ -177,10 +209,11 @@ function ResolvedApprovalRow({ message, agentColor }: {
   );
 }
 
-function FailureMessageRow({ message, agentColor, onOpenModelSettings }: {
+function FailureMessageRow({ message, agentColor, canOpenModelSettings, onOpenModelSettings }: {
   message: ChatMessage;
   agentColor?: string;
-  onOpenModelSettings?: () => void;
+  canOpenModelSettings: boolean;
+  onOpenModelSettings: () => void;
 }) {
   // The stored text is `<Chinese explanation>` + newline + `原始信息：<raw>`. Show only the
   // explanation here; the raw provider text stays behind a collapsed 技术细节.
@@ -199,7 +232,7 @@ function FailureMessageRow({ message, agentColor, onOpenModelSettings }: {
               <code>{techRaw}</code>
             </details>
           )}
-          {wantsModelSettings && onOpenModelSettings && (
+          {wantsModelSettings && canOpenModelSettings && (
             <button type="button" className="chat-open-settings-button" onClick={onOpenModelSettings}>
               打开模型设置
             </button>
@@ -230,10 +263,10 @@ function FailedReplyRow({ message, agentColor }: {
   );
 }
 
-function ActionCardView({ actionCard, shownText, actionsInProgress, handleCardAction }: {
+function ActionCardView({ actionCard, shownText, actionBusy, handleCardAction }: {
   actionCard: ActionCard;
   shownText: string;
-  actionsInProgress: Record<string, boolean>;
+  actionBusy: boolean;
   handleCardAction: (card: ActionCard, btn: ActionCardButton) => Promise<void>;
 }) {
   const actionCardDeadline = formatActionCardDeadline(actionCard.deadline_at);
@@ -253,7 +286,7 @@ function ActionCardView({ actionCard, shownText, actionsInProgress, handleCardAc
           {actionCard.buttons.map(btn => {
             const isNav = NAVIGATION_ONLY_ACTIONS.has(btn.action);
             const disabled = !isNav && Boolean(
-              actionCard.used || actionsInProgress[actionCard.id],
+              actionCard.used || actionBusy,
             );
             return (
               <button
@@ -284,7 +317,9 @@ function ReplyMessageRow({
   displayName,
   agentColor,
   busy,
-  actionsInProgress,
+  actionBusy,
+  canPrepare,
+  canMakeGoal,
   onPrepareTask,
   handleCardAction,
   onMakeGoal,
@@ -296,12 +331,14 @@ function ReplyMessageRow({
   displayName: string;
   agentColor?: string;
   busy: boolean;
-  actionsInProgress: Record<string, boolean>;
-  onPrepareTask?: (suggestion: TaskSuggestion) => void;
+  actionBusy: boolean;
+  canPrepare: boolean;
+  canMakeGoal: boolean;
+  onPrepareTask: (suggestion: TaskSuggestion) => void;
   handleCardAction: (card: ActionCard, btn: ActionCardButton) => Promise<void>;
-  onMakeGoal?: (draft: string) => void;
+  onMakeGoal: (draft: string) => void;
   makeGoalDisabledReason: string;
-  findGoalRequest: () => string;
+  findGoalRequest: (messageId: string) => string;
 }) {
   const shownText = stripDeepHint(message.text);
   return (
@@ -326,7 +363,7 @@ function ReplyMessageRow({
         <div className="transcript-content">
           <FormattedText content={shownText} />
         </div>
-        {message.taskSuggestion && onPrepareTask && (
+        {message.taskSuggestion && canPrepare && (
           <div className="action-row" style={{ marginTop: 10 }}>
             <button type="button" className="primary" disabled={busy}
               onClick={() => onPrepareTask(message.taskSuggestion!)}>
@@ -338,7 +375,7 @@ function ReplyMessageRow({
           <ActionCardView
             actionCard={message.actionCard}
             shownText={shownText}
-            actionsInProgress={actionsInProgress}
+            actionBusy={actionBusy}
             handleCardAction={handleCardAction}
           />
         )}
@@ -346,7 +383,7 @@ function ReplyMessageRow({
           {message.interrupted && <span>回答中断 · 已保留收到的内容</span>}
           <MessageTime value={message.created_at} />
           <CopyButton text={shownText} className="chat-copy-button" title="复制这条回复" />
-          {onMakeGoal && (
+          {canMakeGoal && (
             <button
               type="button"
               className="chat-goal-button"
@@ -355,7 +392,7 @@ function ReplyMessageRow({
               onClick={() => {
                 if (makeGoalDisabledReason) return;
                 // 老板在这条回复之前最后一次说的话。
-                const request = findGoalRequest();
+                const request = findGoalRequest(message.id);
                 onMakeGoal(buildGoalDraft(request, shownText));
               }}
             >
@@ -368,14 +405,19 @@ function ReplyMessageRow({
   );
 }
 
-export function ChatMessageRow({
+function ChatMessageRowInner({
   message,
   token,
   displayName,
   agentColor,
+  dayKey,
   busy,
-  approvalsInProgress,
-  actionsInProgress,
+  approvalBusy,
+  actionBusy,
+  canPrepare,
+  canOpenIntent,
+  canOpenModelSettings,
+  canMakeGoal,
   onApprovalDecided,
   onPrepareTask,
   onOpenModelSettings,
@@ -387,13 +429,21 @@ export function ChatMessageRow({
   handleCardAction,
   findGoalRequest,
 }: ChatMessageRowProps) {
+  // Consumed through memo comparison so MessageTime rolls over after midnight.
+  void dayKey;
   const source = sourceLabel(message);
   if (message.role === 'user') {
     return <UserMessageRow message={message} source={source} />;
   }
 
   if (message.notice) {
-    return <NoticeMessageRow message={message} onOpenIntentSettings={onOpenIntentSettings} />;
+    return (
+      <NoticeMessageRow
+        message={message}
+        canOpenIntent={canOpenIntent}
+        onOpenIntentSettings={onOpenIntentSettings}
+      />
+    );
   }
 
   if (message.changeCard || message.delegationCard) {
@@ -413,7 +463,7 @@ export function ChatMessageRow({
       <PendingApprovalRow
         message={message}
         agentColor={agentColor}
-        approvalsInProgress={approvalsInProgress}
+        approvalBusy={approvalBusy}
         handleApprovalDecision={handleApprovalDecision}
       />
     );
@@ -424,7 +474,14 @@ export function ChatMessageRow({
   }
 
   if (message.failure) {
-    return <FailureMessageRow message={message} agentColor={agentColor} onOpenModelSettings={onOpenModelSettings} />;
+    return (
+      <FailureMessageRow
+        message={message}
+        agentColor={agentColor}
+        canOpenModelSettings={canOpenModelSettings}
+        onOpenModelSettings={onOpenModelSettings}
+      />
+    );
   }
 
   if (message.failedReply) {
@@ -438,7 +495,9 @@ export function ChatMessageRow({
       displayName={displayName}
       agentColor={agentColor}
       busy={busy}
-      actionsInProgress={actionsInProgress}
+      actionBusy={actionBusy}
+      canPrepare={canPrepare}
+      canMakeGoal={canMakeGoal}
       onPrepareTask={onPrepareTask}
       handleCardAction={handleCardAction}
       onMakeGoal={onMakeGoal}
@@ -447,3 +506,64 @@ export function ChatMessageRow({
     />
   );
 }
+
+export const ChatMessageRow = memo(ChatMessageRowInner);
+
+function ChatMessageListInner({
+  messages,
+  token,
+  displayName,
+  agentColor,
+  dayKey,
+  busy,
+  approvalsInProgress,
+  actionsInProgress,
+  canPrepare,
+  canOpenIntent,
+  canOpenModelSettings,
+  canMakeGoal,
+  makeGoalDisabledReason,
+  onApprovalDecided,
+  onPrepareTask,
+  onOpenModelSettings,
+  onOpenIntentSettings,
+  onMakeGoal,
+  onContinueChangeCard,
+  handleApprovalDecision,
+  handleCardAction,
+  findGoalRequest,
+}: ChatMessageListProps) {
+  return (
+    <>
+      {messages.map(message => (
+        <ChatMessageRow
+          key={message.id}
+          message={message}
+          token={token}
+          displayName={displayName}
+          agentColor={agentColor}
+          dayKey={dayKey}
+          busy={Boolean(message.taskSuggestion && canPrepare && busy)}
+          approvalBusy={Boolean(message.pendingApproval && approvalsInProgress[message.pendingApproval.id])}
+          actionBusy={Boolean(message.actionCard && actionsInProgress[message.actionCard.id])}
+          canPrepare={canPrepare}
+          canOpenIntent={canOpenIntent}
+          canOpenModelSettings={canOpenModelSettings}
+          canMakeGoal={canMakeGoal}
+          makeGoalDisabledReason={canMakeGoal && message.role === 'assistant' ? makeGoalDisabledReason : ''}
+          onApprovalDecided={onApprovalDecided}
+          onPrepareTask={onPrepareTask}
+          onOpenModelSettings={onOpenModelSettings}
+          onOpenIntentSettings={onOpenIntentSettings}
+          onMakeGoal={onMakeGoal}
+          onContinueChangeCard={onContinueChangeCard}
+          handleApprovalDecision={handleApprovalDecision}
+          handleCardAction={handleCardAction}
+          findGoalRequest={findGoalRequest}
+        />
+      ))}
+    </>
+  );
+}
+
+export const ChatMessageList = memo(ChatMessageListInner);

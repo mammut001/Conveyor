@@ -7,6 +7,7 @@ export function WorkerInstallSection({
   isConfirmingInstall,
   isInstalling,
   copiedCommand,
+  copyFailure,
   setConfirmInstallId,
   setActionProblem,
   installWorker,
@@ -17,10 +18,11 @@ export function WorkerInstallSection({
   isConfirmingInstall: boolean
   isInstalling: boolean
   copiedCommand: string
+  copyFailure: string
   setConfirmInstallId: Dispatch<SetStateAction<string>>
   setActionProblem: Dispatch<SetStateAction<Problem | null>>
   installWorker: (worker: Worker) => Promise<void>
-  copyCommand: (text: string) => Promise<void>
+  copyCommand: (text: string, origin?: HTMLElement | null) => Promise<void>
 }) {
   return (
     <>
@@ -74,11 +76,14 @@ export function WorkerInstallSection({
             <button
               type="button"
               className="guard-btn guard-btn-small"
-              onClick={() => { void copyCommand(worker.install_command!) }}
+              onClick={event => { void copyCommand(worker.install_command!, event.currentTarget) }}
             >
               {copiedCommand === worker.install_command ? '已复制' : '复制'}
             </button>
           </div>
+          {copyFailure === worker.install_command && (
+            <p role="alert" className="guard-feedback guard-feedback-error">复制没有成功，请选中后手动复制。</p>
+          )}
         </div>
       ) : (
         <div className="worker-manual-hint">

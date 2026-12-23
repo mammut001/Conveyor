@@ -129,7 +129,6 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   }, [token]);
 
   useEffect(() => {
-    void fetchReminders();
     // Not known yet (system status still loading): wait and show 加载中… rather than guessing.
     if (routinesEnabled === undefined) return;
     // The feature is off: the page says so without asking the server (no 409 in the console).
@@ -143,23 +142,43 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setDisabled(false);
     void fetchInbox();
     void fetchRoutines();
-  }, [fetchInbox, fetchRoutines, fetchReminders, routinesEnabled]);
+  }, [fetchInbox, fetchRoutines, routinesEnabled]);
 
+  // Own effect so a later routinesEnabled flip does not fetch reminders again.
+  // A hidden tab skips the 15 s tick; showing it reads once.
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
       void fetchReminders();
-    }, 15_000);
-    return () => window.clearInterval(timer);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchReminders]);
 
   useEffect(() => {
     if (disabled || disabledRef.current || !routinesEnabled) return;
-    const timer = window.setInterval(() => {
-      if (disabledRef.current) return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || disabledRef.current) return;
       void fetchInbox();
       void fetchRoutines();
-    }, 15_000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchInbox, fetchRoutines, disabled, routinesEnabled]);
 
   useEffect(() => {
@@ -216,27 +235,37 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     try {
       const posted = await markInboxRead(token, runId);
       if (!posted.ok) throw postError(posted, '没能标成已读');
+      // Drop an in-flight poll, then paint read before the refetch returns.
+      fetchGen.current += 1;
       setItems((prev) =>
         prev.map((it) => (it.id === runId ? { ...it, read_at: new Date().toISOString() } : it))
       );
       setUnreadCount((c) => Math.max(0, c - 1));
       onUnreadChange?.(Math.max(0, unreadCount - 1));
     } catch {
-      // ignore
+      // The mark did not stick. Drop the poll that left before this click;
+      // the refetch below is the list the server has now.
+      fetchGen.current += 1;
     }
+    await fetchInbox();
   };
 
   const handleMarkAllRead = async () => {
     try {
       const posted = await markInboxAllRead(token);
       if (!posted.ok) throw postError(posted, '没能全部标为已读');
+      // Drop an in-flight poll, then paint read before the refetch returns.
+      fetchGen.current += 1;
       setItems((prev) =>
         prev.map((it) => ({ ...it, read_at: it.read_at || new Date().toISOString() }))
       );
       setUnreadCount(0);
       onUnreadChange?.(0);
+      await fetchInbox();
     } catch (err) {
+      fetchGen.current += 1;
       setError(friendlyError(err, '没能全部标为已读，请重试'));
+      await fetchInbox();
     }
   };
 
