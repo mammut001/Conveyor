@@ -164,11 +164,10 @@ class WebChatPort(OutboundPort):
             clean = text[:-2]
             self.emit("delta", {"text": clean})
             return True
-        # Progress lines are single-line and written here; ask_chat delivers
-        # answers through deliver_final, whatever their first character is.
-        if "\n" not in text and text.startswith(
-            ("🔎 搜索", "↪️", "🧩", "🔧", "💭", "⏳", "⚡")
-        ):
+        # A progress line starts with its emoji, whatever else it carries (a
+        # grep pattern can hold newlines); answers arrive through deliver_final,
+        # whatever their first character is.
+        if text.startswith(("🔎 搜索", "↪️", "🧩", "🔧", "💭", "⏳", "⚡")):
             self.emit("status", {"text": text})
             return True
         # Final answer delivered via edit_progress
@@ -176,7 +175,15 @@ class WebChatPort(OutboundPort):
         return True
 
     async def deliver_final(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
+        """The turn's answer, shown and saved once.
+
+        A run's last progress can be the answer itself; that text is already out
+        and stored, so it must not be emitted a second time.
+        """
+        if self._delivered_final:
+            return True
         self._deliver(msg, text)
+        self._delivered_final = True
         return True
 
     async def reply_with_buttons(

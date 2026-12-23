@@ -98,7 +98,15 @@ def is_destructive_request(text: str) -> bool:
     if _QUESTION_RE.search(remainder):
         # A knowledge question ("怎么删除 git 分支") is conversation.
         return False
-    return bool(_DESTRUCTIVE_REQUEST_RE.search(remainder) or _DESTRUCTIVE_PHRASE_RE.search(remainder))
+    # A pasted multi-line request ("把旧备份\n清空") is one sentence to the
+    # phrase patterns, whose .{0,20} windows stop at the newline.
+    flat = " ".join(remainder.split())
+    return bool(
+        _DESTRUCTIVE_REQUEST_RE.search(remainder)
+        or _DESTRUCTIVE_PHRASE_RE.search(remainder)
+        or _DESTRUCTIVE_REQUEST_RE.search(flat)
+        or _DESTRUCTIVE_PHRASE_RE.search(flat)
+    )
 
 
 _TIME_SENSITIVE_RE = re.compile(

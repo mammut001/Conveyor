@@ -32,6 +32,8 @@ DESTRUCTIVE = [
     "不要删除 .env，然后 rm -rf /srv/conveyor",
     # disguised spelling
     "ｒｍ -rf /tmp/x", "r​m -rf /tmp/x",
+    # a pasted multi-line request is still one request
+    "把 /srv/backup 里的旧备份\n清空", "把旧文件\n全部删掉", "把数据库里的旧记录\n全部清除",
     # previously covered (regression)
     "帮我把 /tmp/test.txt 删除掉", "please rm -rf /tmp/build", "delete the old backup file",
 ]
@@ -54,6 +56,39 @@ class DestructiveGateTests(unittest.TestCase):
         for text in NOT_DESTRUCTIVE:
             with self.subTest(text=text):
                 self.assertFalse(is_destructive_request(text))
+
+class MultiLineRunGateTests(unittest.IsolatedAsyncioTestCase):
+    """A pasted multi-line /run or /fix on Pi still asks before running."""
+
+    async def _dispatch(self, text: str):
+        import importlib
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from handlers.dispatch import dispatch
+        from tests.test_computer_dispatch import FakePort, _msg, _settings
+
+        dispatch_mod = importlib.import_module("handlers.dispatch")
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _settings(Path(raw), always_direct=False)
+            confirm, job = AsyncMock(), AsyncMock()
+            with patch("handlers.tools.runner._request_confirmation", confirm), \
+                    patch.object(dispatch_mod, "handle_codex_job", job), \
+                    patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                await dispatch(_msg(text), FakePort(), settings, SimpleNamespace(name="pi"))
+            return confirm, job
+
+    async def test_multi_line_destructive_run_asks_for_approval(self) -> None:
+        for text in (
+            "/run 把 /srv/backup 里的旧备份\n清空",
+            "/run 把旧文件\n全部删掉",
+            "/fix 把旧文件\n全部删掉",
+        ):
+            with self.subTest(text=text):
+                confirm, job = await self._dispatch(text)
+                self.assertEqual(confirm.await_count, 1)
+                self.assertEqual(job.await_count, 0)
 
 class ConfirmationFlagTests(unittest.TestCase):
     """Approval is a Job flag set by the approval executor, never prompt text."""
