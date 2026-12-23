@@ -963,12 +963,30 @@ class SingleDigitGoalTest(unittest.TestCase):
             "click 5 then click plus",
             "press 7 and then type hello in Notes",
             "click 3 times on the OK button",
+            "打开微信并点 1",
+            "点 1 然后打开计算器",
+            "点 12",
+            "按 3 次 5",
+            "open the calculator",
+            "open Notes and press 5",
+            "press 5 and then open the calculator",
         ):
             with self.subTest(goal=goal):
                 self.assertIsNone(extract_single_digit_click_goal(goal))
                 self.assertIsNone(maybe_simple_digit_action(
                     goal=goal, observation=obs, trajectory=clicked,
                 ))
+
+        for goal, digit in (
+            ("打开计算器并点 1", "1"),
+            ("启动计算器，然后点击数字 2", "2"),
+            ("切换到计算器再按 3", "3"),
+            ("open the calculator and press 5", "5"),
+            ("Launch calculator, then click 7", "7"),
+            ("switch to the calculator and press 9 and done", "9"),
+        ):
+            with self.subTest(goal=goal):
+                self.assertEqual(extract_single_digit_click_goal(goal), digit)
 
         pure = "在当前 Calculator 窗口里点击数字 1，然后完成"
         self.assertEqual(extract_single_digit_click_goal(pure), "1")

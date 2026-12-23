@@ -154,6 +154,13 @@ _DIGIT_CLICK = re.compile(
     r"|press\s+(?:the\s+)?(?:digit\s+|number\s+)?([0-9])(?![0-9])",
     re.IGNORECASE,
 )
+# Opening the Calculator first is part of the same simple goal.
+_OPEN_CALCULATOR_FIRST = re.compile(
+    r"^(?:(?:打开|启动|切换到)\s*计算器"
+    r"|(?:open|launch|start|switch\s+to)\s+(?:the\s+)?calculator\b)"
+    r"[\s,，]*(?:(?:并|然后|再|and\s+then|and|then)[\s,，]*)?",
+    re.IGNORECASE,
+)
 # Anything left after the one click is a second instruction.
 _EXTRA_DIGIT_GOAL = re.compile(
     r"点击|输入|键入|滚动|打开|加号|减号|乘号|除号|等号|[点按]"
@@ -164,7 +171,7 @@ _EXTRA_DIGIT_GOAL = re.compile(
 
 def extract_single_digit_click_goal(goal: str) -> str | None:
     """Return the digit only when the whole goal is to click that one digit."""
-    g = (goal or "").strip()
+    g = _OPEN_CALCULATOR_FIRST.sub("", (goal or "").strip(), count=1)
     if not g:
         return None
     found: list[str] = []
