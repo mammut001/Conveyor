@@ -40,6 +40,55 @@ class ReminderRepliesTests(unittest.TestCase):
             self.assertIn("2027年1月1日 周五 09:00 · 测试", listed.text)
             self.assertNotIn("T14:00", listed.text)
 
+    def test_unfiltered_list_shows_pending_then_recent_finished(self) -> None:
+        from datetime import timedelta
+
+        from personal_tools.projects import _collect_facts
+        from personal_tools.store import PersonalToolsStore
+        from tests.test_web_reminders_api import _settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = replace(_settings(Path(tmp)), user_timezone="UTC")
+            store = PersonalToolsStore(settings)
+            owner = "42"
+            old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+            for i in range(20):
+                row = store.create_reminder(owner, f"旧完成{i:02d}", old + timedelta(days=i))
+                store.mark_reminder_done(row.id, (old + timedelta(days=i)).isoformat())
+            cancelled = store.create_reminder(owner, "较新取消", datetime(2021, 1, 1, tzinfo=timezone.utc))
+            store.cancel_reminder(owner, cancelled.id)
+            store.create_reminder("999", "别人的提醒", datetime(2026, 1, 1, tzinfo=timezone.utc))
+            store.create_reminder(owner, "稍后开会", datetime(2026, 12, 15, 9, tzinfo=timezone.utc))
+            store.create_reminder(owner, "即将开会", datetime(2026, 12, 1, 9, tzinfo=timezone.utc))
+
+            listed = asyncio.run(reminders.reminders_list(settings, "3", operator_id=owner))
+            self.assertTrue(listed.ok, listed.text)
+            body = [line for line in listed.text.splitlines() if line.startswith(("⏳", "✅", "❌"))]
+            self.assertEqual(len(body), 3)
+            self.assertIn("即将开会", body[0])
+            self.assertIn("稍后开会", body[1])
+            self.assertIn("较新取消", body[2])
+            self.assertNotIn("旧完成00", listed.text)
+            self.assertNotIn("别人的提醒", listed.text)
+
+            pending_only = store.list_reminders(owner, limit=5, status="pending")
+            self.assertEqual([r.text for r in pending_only], ["即将开会", "稍后开会"])
+
+            project = store.create_project_profile(owner, "示例")
+            facts = _collect_facts(settings, project, owner)
+            self.assertIn("即将开会", facts)
+            self.assertIn("稍后开会", facts)
+            self.assertLess(facts.index("即将开会"), facts.index("稍后开会"))
+            self.assertNotIn("较新取消", facts)
+            self.assertNotIn("旧完成", facts)
+
+            for row in pending_only:
+                self.assertTrue(store.cancel_reminder(owner, row.id))
+            empty = _collect_facts(settings, project, owner)
+            self.assertIn("[提醒] 无待办提醒", empty)
+            self.assertNotIn("较新取消", empty)
+            self.assertNotIn("旧完成", empty)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -233,13 +233,15 @@ def remember_fact(
 
 
 def _prune_log(conn: sqlite3.Connection, operator_id: str) -> None:
+    # Repeating a fact only bumps updated_at. Keep the later of the two
+    # timestamps so a restated fact is not the next row deleted.
     conn.execute(
         """
         DELETE FROM memories
         WHERE operator_id = ? AND kind = 'log' AND id NOT IN (
             SELECT id FROM memories
             WHERE operator_id = ? AND kind = 'log'
-            ORDER BY created_at DESC, id DESC
+            ORDER BY MAX(created_at, updated_at) DESC, id DESC
             LIMIT ?
         )
         """,

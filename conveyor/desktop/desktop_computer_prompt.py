@@ -186,6 +186,7 @@ _SCREEN_CLICK_RULE = (
     "- 打开网址：hotkey [\"ctrl\",\"l\"] 聚焦地址栏，type 网址，再 hotkey [\"enter\"]。\n"
     "- 桌面上只有浏览器，不要尝试打开别的应用。\n"
 )
+# This desktop's driver maps dy > 0 to X11 button 5, which scrolls down.
 _SCREEN_EXAMPLES = (
     '{"thought":"需要先看清当前页面","action":"observe"}\n'
     '{"thought":"点击输入框获得焦点","action":"click","x":640,"y":360}\n'

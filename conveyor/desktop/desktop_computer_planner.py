@@ -250,7 +250,8 @@ class CodexPlanner(Planner):
             '{"thought":"按钮不在列表里，点截图坐标","action":"click","x":123,"y":456}\n'
             '{"thought":"输入框已聚焦，输入文字","action":"type","text":"要输入的文字","pid":123,"window_id":0}\n'
             '{"thought":"焦点不在地址栏，先聚焦","action":"hotkey","keys":["cmd","l"]}\n'
-            '{"thought":"结果在下方，向上滚动","action":"scroll","dx":0,"dy":-500}\n'
+            # dy < 0 scrolls down on the host driver (LocalCuaTransport._scroll).
+            '{"thought":"结果在下方，向下滚动","action":"scroll","dx":0,"dy":-500}\n'
             '{"thought":"等待页面加载","action":"wait","seconds":1}\n'
             '{"thought":"结果已确认","action":"done","summary":"完成说明"}\n'
             '{"thought":"无法继续","action":"stop","reason":"无法继续的原因"}\n\n'

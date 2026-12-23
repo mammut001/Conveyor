@@ -1,6 +1,8 @@
 """Navigation settle and completion gates for the desktop action loop."""
 from __future__ import annotations
 
+import re
+
 from conveyor.desktop.desktop_computer_goals import (
     goal_needs_loaded_page,
     infer_target_app,
@@ -61,9 +63,11 @@ class _BrowserSubmission:
         self.enabled = goal_needs_loaded_page(goal) and not draft_only
         # A URL can be ordinary form text. Only the address-focus sequence
         # proves navigation in a goal that explicitly asks to fill a field.
-        self.url_entry = not any(word in text for word in (
-            "form", "input field", "text field", "表单", "输入框",
-        ))
+        # "form" is a whole word so "information" and "platform" do not count.
+        self.url_entry = not (
+            re.search(r"(?<![A-Za-z0-9])forms?(?![A-Za-z0-9])", text) is not None
+            or any(word in text for word in ("input field", "text field", "表单", "输入框"))
+        )
         self.address_focus: tuple | None = None
         self.pending_focus: tuple | None = None
 
