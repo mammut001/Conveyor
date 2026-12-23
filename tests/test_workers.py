@@ -705,6 +705,30 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertIsNone(workers.classify_failure("SyntaxError: invalid syntax on line 12"))
         self.assertIsNone(workers.classify_failure("Process exited with code 1"))
 
+    def test_bare_number_and_word_are_not_quota(self) -> None:
+        # A 429 inside other text and "quota" inside a file name are ordinary failures.
+        table = [
+            ("AssertionError: expected 3 at line 1429", False),
+            ("FAILED tests/test_quota.py::test_x", False),
+            ("error: quota.py failed on line 4290", False),
+            ("traceback at sup-1798016646-429abc/worktree", False),
+            ("HTTP 429", True),
+            ("status 429", True),
+            ("429 Too Many Requests", True),
+            ("OpenAI: rate limit reached", True),
+            ("quota exceeded", True),
+            ("quota exhausted", True),
+            ("quota reached", True),
+            ("usage limit reached", True),
+        ]
+        for text, expected in table:
+            result = workers.classify_failure(text)
+            if expected:
+                self.assertIsNotNone(result, text)
+                self.assertEqual(result[0], "quota", text)
+            else:
+                self.assertIsNone(result, text)
+
     def test_state_persistence_and_cooling(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir))
@@ -773,6 +797,60 @@ class WorkerUnitTests(unittest.TestCase):
                 self.assertEqual(workers.pick_worker(settings)["id"], "grok")
                 workers.mark_cooling(settings, "grok", reset_seconds=300)
                 self.assertIsNone(workers.pick_worker(settings))
+
+    def test_install_timeout_with_bytes_output_reports_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            exc = subprocess.TimeoutExpired(cmd=["npm", "install", "-g", "@openai/codex"], timeout=300)
+            exc.stdout = b"added 1 package\n"
+            exc.stderr = b"warning: deprecated\n"
+            with patch("subprocess.run", side_effect=exc):
+                result = workers.install_worker(settings, "codex")
+            self.assertFalse(result["ok"])
+            self.assertIn("Command timed out after 300s", result["output"])
+            self.assertIn("added 1 package", result["output"])
+
+    def test_cooling_mark_and_threshold_save_do_not_lose_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            workers.set_worker_threshold(settings, "codex", 90)
+            real_load = workers.load_workers_state
+            inside_write = threading.Event()
+            release = threading.Event()
+            saver_done = threading.Event()
+
+            def parked_load(settings_arg):
+                state = real_load(settings_arg)
+                if threading.current_thread().name == "cooler":
+                    # Park between load and save, the window the lock must cover.
+                    inside_write.set()
+                    release.wait(5)
+                return state
+
+            def cool() -> None:
+                workers.mark_cooling(settings, "claude-code", reset_seconds=600)
+
+            def save_threshold() -> None:
+                workers.set_worker_threshold(settings, "claude-code", 42)
+                saver_done.set()
+
+            with patch.object(workers, "load_workers_state", parked_load), \
+                    patch("conveyor.agents.workers.detect_all_workers", return_value={}):
+                cooler = threading.Thread(target=cool, name="cooler")
+                cooler.start()
+                self.assertTrue(inside_write.wait(5))
+                saver = threading.Thread(target=save_threshold)
+                saver.start()
+                # While the cooling write is in flight, the threshold save waits.
+                self.assertFalse(saver_done.wait(0.2))
+                release.set()
+                cooler.join(5)
+                saver.join(5)
+
+            state = workers.load_workers_state(settings)
+            self.assertIn("claude-code", state["cooling"])
+            self.assertEqual(state["thresholds"].get("claude-code"), 42)
+            self.assertEqual(state["thresholds"].get("codex"), 90)
 
 
 class WorkerModelsUnitTests(unittest.TestCase):

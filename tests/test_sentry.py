@@ -766,5 +766,48 @@ class TestSentryEngine(unittest.TestCase):
         self.assertEqual(r_e.arg, "evening")
 
 
+class SentryFloatEnvTests(unittest.TestCase):
+    def test_empty_float_settings_use_the_default(self) -> None:
+        from conveyor.core.config import load_runtime_settings
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "settings.env"
+            env.write_text(
+                "TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\n"
+                f"CODEX_WORKSPACE_ROOT={root / 'ws'}\nCODEX_TASK_ROOT={root / 'tasks'}\n"
+                f"CODEX_MEMORY_ROOT={root / 'mem'}\n"
+            )
+            empty = {
+                "CONVEYOR_SENTRY_DISK_THRESHOLD_PCT": "",
+                "CONVEYOR_SENTRY_DISK_THRESHOLD_GB": "",
+                "CONVEYOR_SENTRY_LOAD_THRESHOLD_RATIO": "",
+            }
+            with patch.dict(os.environ, empty):
+                settings = load_runtime_settings(env_file=env)
+            self.assertEqual(settings.sentry_disk_threshold_pct, 90.0)
+            self.assertEqual(settings.sentry_disk_threshold_gb, 3.0)
+            self.assertEqual(settings.sentry_load_threshold_ratio, 2.0)
+
+    def test_bad_float_setting_names_the_variable(self) -> None:
+        from conveyor.core.config import load_runtime_settings
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "settings.env"
+            env.write_text(
+                "TELEGRAM_BOT_TOKEN=t\nTELEGRAM_ALLOWED_USER_ID=1\n"
+                f"CODEX_WORKSPACE_ROOT={root / 'ws'}\nCODEX_TASK_ROOT={root / 'tasks'}\n"
+                f"CODEX_MEMORY_ROOT={root / 'mem'}\n"
+            )
+            for name in (
+                "CONVEYOR_SENTRY_DISK_THRESHOLD_PCT",
+                "CONVEYOR_SENTRY_DISK_THRESHOLD_GB",
+                "CONVEYOR_SENTRY_LOAD_THRESHOLD_RATIO",
+            ):
+                with patch.dict(os.environ, {name: "not-a-number"}):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        load_runtime_settings(env_file=env)
+                self.assertIn(name, str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

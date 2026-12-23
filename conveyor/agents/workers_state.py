@@ -5,9 +5,16 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no flock
+    fcntl = None
 
 from conveyor.agents.workers_catalog import CATALOG, _CATALOG_BY_ID
 
@@ -19,8 +26,18 @@ SWITCH_LOG_LIMIT = 20
 
 DEFAULT_COOLING_SECONDS = 45 * 60
 
+# Only clear evidence of a quota failure counts. A bare "429" sits inside line
+# numbers and test names, and a bare "quota" inside file names such as
+# tests/test_quota.py, so either one alone would cool a healthy worker.
 QUOTA_PATTERN = re.compile(
-    r"RESOURCE_EXHAUSTED|quota|usage limit|rate limit|429|credit balance",
+    r"RESOURCE_EXHAUSTED"
+    r"|HTTP\s*429"
+    r"|status\s*429"
+    r"|429\s+Too\s+Many\s+Requests"
+    r"|rate\s+limit"
+    r"|quota\s+(?:exceeded|exhausted|reached)"
+    r"|usage\s+limit"
+    r"|credit\s+balance",
     re.IGNORECASE,
 )
 RESET_IN_PATTERN = re.compile(
@@ -69,6 +86,49 @@ def get_state_path(settings: Any) -> Path:
     if not root:
         root = Path(os.getenv("CODEX_MEMORY_ROOT", "~/.codex")).expanduser()
     return Path(root) / "state" / "workers.json"
+
+
+# One lock for every read-modify-write of workers.json in this process.
+_state_lock = threading.RLock()
+# Per-thread open lock fds, so a nested take reuses the outer flock.
+_lock_fds = threading.local()
+
+
+@contextmanager
+def workers_state_lock(settings: Any) -> Iterator[None]:
+    """Hold the in-process lock and a flock on the neighbouring lock file.
+
+    Several services share workers.json, so the flock covers them and the
+    RLock covers the threads here. Nested takes reuse the same fd: a second
+    flock on another fd of the same file would block this very thread. Never
+    run a subprocess while holding it.
+    """
+    state_path = get_state_path(settings)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    with _state_lock:
+        held = getattr(_lock_fds, "by_path", None)
+        if held is None:
+            held = _lock_fds.by_path = {}
+        key = str(state_path)
+        if key in held:
+            yield
+            return
+        fd = os.open(str(state_path.parent / "workers.json.lock"), os.O_CREAT | os.O_WRONLY, 0o644)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            held[key] = fd
+            try:
+                yield
+            finally:
+                del held[key]
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
 
 
 def load_workers_state(settings: Any) -> dict[str, Any]:
