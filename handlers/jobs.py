@@ -459,7 +459,10 @@ async def _execute_codex_job(
                         retried_quota = True
                         next_label = next_worker.get("label") or next_worker.get("id") or "执行者"
                         retry_notice = f"当前执行者额度用完，已换用 {next_label} 重试"
-                        if hasattr(port, "send_new"):
+                        if hasattr(port, "note_queued"):
+                            # A notice, not the reply: the retried job's answer still lands.
+                            await port.note_queued(msg, retry_notice)
+                        elif hasattr(port, "send_new"):
                             await port.send_new(msg, retry_notice)
                         elif hasattr(port, "reply"):
                             await port.reply(msg, retry_notice)

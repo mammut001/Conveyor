@@ -34,6 +34,9 @@ DESTRUCTIVE = [
     "ｒｍ -rf /tmp/x", "r​m -rf /tmp/x",
     # a pasted multi-line request is still one request
     "把 /srv/backup 里的旧备份\n清空", "把旧文件\n全部删掉", "把数据库里的旧记录\n全部清除",
+    # a shell line continuation is one command line
+    "git push origin main \\\n  --force", "帮我执行\ngit push origin main \\\n  --force",
+    "git reset \\\n  --hard HEAD~3", "systemctl \\\n  stop conveyor", "git push origin main\n--force",
     # previously covered (regression)
     "帮我把 /tmp/test.txt 删除掉", "please rm -rf /tmp/build", "delete the old backup file",
 ]
@@ -43,6 +46,9 @@ NOT_DESTRUCTIVE = [
     "markdown 删除线怎么写", "list.remove 用法是什么", "帮我重启一下 nginx", "清理一下代码风格",
     "帮我下载 https://example.com/file.txt", "你可以帮我下载一个这个吗", "帮我查一下 GitHub 有没有登录",
     "不要删除任何文件，只看看日志", "写一个打印 hello world 的函数",
+    # ordinary multi-line requests about git and files
+    "帮我看一下 git diff\n然后 git status 看看有没有改动", "git log --oneline \\\n  -n 5",
+    "读一下 /srv/app 的配置\n然后列出 logs 目录的内容",
 ]
 
 
@@ -84,6 +90,7 @@ class MultiLineRunGateTests(unittest.IsolatedAsyncioTestCase):
             "/run 把 /srv/backup 里的旧备份\n清空",
             "/run 把旧文件\n全部删掉",
             "/fix 把旧文件\n全部删掉",
+            "/run git push origin main \\\n  --force",
         ):
             with self.subTest(text=text):
                 confirm, job = await self._dispatch(text)

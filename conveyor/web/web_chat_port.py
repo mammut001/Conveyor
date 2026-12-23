@@ -42,6 +42,7 @@ class WebChatPort(OutboundPort):
         self.durable_session_id = durable_session_id
         self.prompt = prompt
         self._delivered_final = False
+        self._final_text = ""
         self._user_persisted = False
         self.placeholder_id = "web-chat-placeholder"
         self._approval_emitted = False
@@ -79,6 +80,7 @@ class WebChatPort(OutboundPort):
         if self._delivered_final or not self.settings or not self.durable_session_id or not text:
             return
         self._delivered_final = True
+        self._final_text = text
         try:
             get_transcript_store(self.settings).append(
                 self.durable_session_id, "assistant", text, kind="error",
@@ -164,26 +166,22 @@ class WebChatPort(OutboundPort):
             clean = text[:-2]
             self.emit("delta", {"text": clean})
             return True
-        # A progress line starts with its emoji, whatever else it carries (a
-        # grep pattern can hold newlines); answers arrive through deliver_final,
-        # whatever their first character is.
-        if text.startswith(("🔎 搜索", "↪️", "🧩", "🔧", "💭", "⏳", "⚡")):
-            self.emit("status", {"text": text})
-            return True
-        # Final answer delivered via edit_progress
-        self._deliver(msg, text)
+        # Every other progress line, prose included, is status only: the answer
+        # comes through deliver_final, so an earlier line never ends the turn.
+        self.emit("status", {"text": text})
         return True
 
     async def deliver_final(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
-        """The turn's answer, shown and saved once.
+        """The turn's answer, shown and saved.
 
-        A run's last progress can be the answer itself; that text is already out
-        and stored, so it must not be emitted a second time.
+        Only a repeat of the answer already stored is skipped; an interim
+        message (a queue or retry notice, an approval card) is not the answer.
         """
-        if self._delivered_final:
+        if self._delivered_final and text == self._final_text:
+            return True
+        if self._is_redundant_note(text):
             return True
         self._deliver(msg, text)
-        self._delivered_final = True
         return True
 
     async def reply_with_buttons(
@@ -248,10 +246,13 @@ class WebChatPort(OutboundPort):
         metadata: dict[str, Any] | None = None,
         final: bool = True,
     ) -> None:
-        if self._delivered_final or not self.settings or not self.durable_session_id:
-            return
         if final:
             self._delivered_final = True
+            self._final_text = text
+        elif self._delivered_final:
+            return
+        if not self.settings or not self.durable_session_id:
+            return
         user_text = self.prompt or msg.text
         ident = dict(channel=msg.channel, operator_id=msg.operator_id, source_chat_id=msg.chat_id)
         try:

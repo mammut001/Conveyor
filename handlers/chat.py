@@ -346,7 +346,7 @@ async def ask_chat(
         if loop_res.confirmation_requested:
             note = loop_res.text.strip() or "已请求确认"
             if placeholder:
-                delivered = await port.edit_progress(msg, placeholder, note)
+                delivered = await _deliver_final(port, msg, placeholder, note)
                 if not delivered:
                     await port.send_new(msg, note)
             else:

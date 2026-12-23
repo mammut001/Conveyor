@@ -76,6 +76,8 @@ _DESTRUCTIVE_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _ZERO_WIDTH_RE = re.compile("[​-‏⁠﻿]")
+# A shell line continuation ("git push … \" then a newline) is one command line.
+_LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
 
 
 def _normalize_request(text: str) -> str:
@@ -93,14 +95,17 @@ def is_destructive_request(text: str) -> bool:
     if not raw:
         return False
     remainder = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw)
-    if _EXPLICIT_DESTRUCTIVE_RE.search(remainder):
+    # Joined continuations are checked too; the text as written stays checked
+    # as before, so joining can only add matches.
+    joined = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw))
+    flat = " ".join(joined.split())
+    if any(_EXPLICIT_DESTRUCTIVE_RE.search(text) for text in (remainder, joined, flat)):
         return True
     if _QUESTION_RE.search(remainder):
         # A knowledge question ("怎么删除 git 分支") is conversation.
         return False
     # A pasted multi-line request ("把旧备份\n清空") is one sentence to the
     # phrase patterns, whose .{0,20} windows stop at the newline.
-    flat = " ".join(remainder.split())
     return bool(
         _DESTRUCTIVE_REQUEST_RE.search(remainder)
         or _DESTRUCTIVE_PHRASE_RE.search(remainder)

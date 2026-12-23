@@ -348,7 +348,7 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(self._saved("multiline-progress"),
                          [("user", "找一下 foo"), ("assistant", "真正的答案")])
 
-    def _run_job_turn(self, answer, chat_id):
+    def _run_job_turn(self, answer, chat_id, progress_mode="compact", prose=None):
         import asyncio
         from types import SimpleNamespace as _NS
 
@@ -357,7 +357,7 @@ class WebChatTests(unittest.TestCase):
 
         settings = _NS(
             codex_memory_root=self.settings.codex_memory_root,
-            conveyor_progress_mode="compact",
+            conveyor_progress_mode=progress_mode,
             conveyor_session_enabled=False,
             conveyor_max_jobs_per_hour=100,
             conveyor_max_pending_jobs=10,
@@ -377,6 +377,8 @@ class WebChatTests(unittest.TestCase):
 
             async def start(self, _mode, _prompt, on_progress, **_options):
                 await on_progress("⏳ 收到，处理中...")
+                if prose:
+                    await on_progress(prose)
                 await on_progress(answer)
                 return job
 
@@ -385,6 +387,77 @@ class WebChatTests(unittest.TestCase):
         with patch("handlers.job_queue.get_job_queue", return_value=queue):
             asyncio.run(_execute_codex_job(msg, port, StubRunner(), JobMode.RUN, "重启服务"))
         return self._drain(port)
+
+    def _run_quota_retry_turn(self, answer, chat_id, progress_mode="compact"):
+        """The first worker runs out of quota; the second worker's answer must land."""
+        import asyncio
+        from types import SimpleNamespace as _NS
+
+        from handlers.jobs import _execute_codex_job
+        from runner import JobMode, JobState
+        from runner.pooled import PooledRunner
+
+        settings = _NS(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode=progress_mode,
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+            workers_enabled=True,
+        )
+        port, msg = self._web_port(chat_id, "重启服务", settings)
+        failed = _NS(id="job-w1", state=JobState.FAILED, summary=None, error="quota",
+                     last_event=None, mode=JobMode.RUN)
+        done = _NS(id="job-w2", state=JobState.COMPLETED, summary=answer, error=None,
+                   last_event=None, mode=JobMode.RUN)
+
+        class StubPooled(PooledRunner):
+            def __init__(self):
+                self.settings = settings
+                self.starts = 0
+
+            async def handle_job_failure(self, job):
+                return ("W1", 429)
+
+            async def has_job_changes(self, job):
+                return False
+
+            async def peek_next_worker(self):
+                return {"label": "W2"}
+
+            async def start(self, _mode, _prompt, on_progress, **_options):
+                self.starts += 1
+                await on_progress("⏳ 收到，处理中...")
+                if self.starts == 1:
+                    return failed
+                await on_progress("我先看看代码。")
+                return done
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue):
+            asyncio.run(_execute_codex_job(msg, port, StubPooled(), JobMode.RUN, "重启服务"))
+        return self._drain(port)
+
+    def test_quota_retry_notice_does_not_hide_the_retried_answer(self):
+        for mode in ("compact", "verbose"):
+            with self.subTest(mode=mode):
+                chat_id = f"quota-retry-{mode}"
+                events = self._run_quota_retry_turn("真正的答案", chat_id, progress_mode=mode)
+                self.assertIn(("message", {"text": "当前执行者额度用完，已换用 W2 重试"}), events)
+                self.assertEqual(events[-1], ("message", {"text": "真正的答案"}), events)
+                saved = self._saved(chat_id)
+                self.assertEqual(saved[0], ("user", "重启服务"))
+                self.assertEqual(saved[-1], ("assistant", "真正的答案"))
+
+    def test_verbose_prose_line_does_not_hide_the_answer(self):
+        events = self._run_job_turn("真正的答案", "verbose-prose", progress_mode="verbose",
+                                    prose="我先看看代码。")
+        self.assertEqual(events[-1], ("message", {"text": "真正的答案"}), events)
+        self.assertEqual(self._saved("verbose-prose"),
+                         [("user", "重启服务"), ("assistant", "真正的答案")])
 
     def test_agent_job_answer_starting_with_a_progress_emoji_is_saved(self):
         """The job's last progress may look like a status line; its answer still lands."""
