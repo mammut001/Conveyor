@@ -11,6 +11,9 @@ from conveyor.core.redaction import redact_text
 
 GIT_TIMEOUT_SECONDS = 60.0
 GIT_TERMINATE_GRACE_SECONDS = 5.0
+# How long to collect output from a git that was killed. A child of git can keep
+# the pipes open, so this is capped rather than waiting for end of file.
+GIT_PIPE_DRAIN_SECONDS = 0.5
 GIT_TIMEOUT_CODE = "git_timeout"
 
 # ---------------------------------------------------------------------------
@@ -90,8 +93,23 @@ def _run_with_gentle_timeout(
                         proc.kill()
                     except ProcessLookupError:
                         pass
-                proc.communicate()
+                _drain_briefly(proc)
             raise
+
+
+def _drain_briefly(proc: subprocess.Popen) -> None:
+    """Collect what a dead git left behind, then let go of the pipes.
+
+    Waiting for end of file could hold the repository and worktree locks until a
+    child of git that inherited the pipes exits.
+    """
+    try:
+        proc.communicate(timeout=GIT_PIPE_DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+        proc.wait()
 
 
 def _git(

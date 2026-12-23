@@ -1199,6 +1199,270 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(job_apprs[0]["job_id"], "job-123")
         self.assertEqual(job_apprs[0]["action"], "apply")
 
+    def _saved_rows(self, session_id: str) -> list[tuple[str, str, str]]:
+        from conveyor.core.transcript_store import get_transcript_store
+
+        return [
+            (m["role"], m.get("kind", ""), m["content"])
+            for m in get_transcript_store(self.settings).messages(session_id)
+        ]
+
+    def _events_for_chat(self, chat_id: str) -> list[tuple[str, dict]]:
+        import sqlite3
+
+        db_path = self.settings.codex_memory_root / "state" / "job_queue.sqlite3"
+        conn = sqlite3.connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT kind, payload_json FROM agent_events WHERE session_id = ? ORDER BY sequence",
+                (chat_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [(kind, json.loads(payload)) for kind, payload in rows]
+
+    def test_chat_error_is_saved_once_in_web_chat_history(self):
+        from conveyor.web import web_chat
+        from runner.chat_client import ChatError
+
+        chat_id = "chat-error-once"
+        port, msg = self._web_port(chat_id, "怎么换灯泡")
+
+        async def failing_stream(_config, _messages):
+            raise ChatError("Cannot connect to host bad.invalid")
+            yield  # pragma: no cover
+
+        old_tools = self.settings.chat_tools_enabled
+        self.settings.chat_tools_enabled = False
+        try:
+            with patch("runner.chat_client.stream_chat", new=failing_stream), \
+                    patch("conveyor.agents.main_router.maybe_route", new=AsyncMock(return_value=False)), \
+                    patch("handlers.intent.computer_chat_route", return_value=None), \
+                    patch("handlers.chat.routes_to_agent", return_value=False), \
+                    patch("handlers.chat.readonly_host_tool", return_value=None), \
+                    patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                    patch("conveyor.automation.overnight_chat.route", return_value=None), \
+                    patch("handlers.intent.project_progress_route", return_value=None), \
+                    patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                    patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=AsyncMock(return_value=False)):
+                asyncio.run(web_chat.run_web_chat(msg, port, self.settings, None, "怎么换灯泡"))
+        finally:
+            self.settings.chat_tools_enabled = old_tools
+
+        rows = self._saved_rows(port.durable_session_id)
+        self.assertEqual([r[:2] for r in rows], [("user", "chat"), ("assistant", "error")])
+        self.assertEqual(rows[0][2], "怎么换灯泡")
+        self.assertIn("连不上模型服务", rows[1][2])
+        msg_events = [e for e in self._drain(port) if e[0] == "message"]
+        self.assertEqual(len(msg_events), 1)
+        self.assertEqual(msg_events[0][1]["text"], rows[1][2])
+
+    def test_web_chat_port_dedupes_same_final_and_keeps_distinct_finals(self):
+        port, msg = self._web_port("web-chat-distinct-finals", "q")
+        asyncio.run(port.deliver_final(msg, port.placeholder_id, "第一条"))
+        asyncio.run(port.deliver_final(msg, port.placeholder_id, "第一条"))
+        asyncio.run(port.deliver_final(msg, port.placeholder_id, "第二条"))
+        self.assertEqual(
+            self._saved_rows(port.durable_session_id),
+            [("user", "chat", "q"), ("assistant", "chat", "第一条"), ("assistant", "chat", "第二条")],
+        )
+
+    def test_console_outbound_tool_progress_is_status_only_and_keeps_answer(self):
+        from conveyor.web.console.outbound import WebOutbound
+
+        chat_id = "console-tool-progress"
+        sid = f"web:web-console:{chat_id}"
+        port = WebOutbound(self.settings, sid, is_codex=False, prompt="q")
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id, message_id=None, text="q")
+
+        port.persist_request(msg)
+        asyncio.run(port.reply(msg, "💭 …"))
+        asyncio.run(port.edit_progress(msg, "web-placeholder", "🧩 正在读取：系统状态…"))
+        asyncio.run(port.deliver_final(msg, "web-placeholder", "真正的答案"))
+
+        self.assertEqual(
+            self._saved_rows(sid),
+            [("user", "chat", "q"), ("assistant", "chat", "真正的答案")],
+        )
+        events = self._events_for_chat(chat_id)
+        completed = [payload["text"] for kind, payload in events if kind == "assistant.completed"]
+        deltas = [payload["text"] for kind, payload in events if kind == "assistant.delta"]
+        self.assertEqual(completed, ["真正的答案"])
+        self.assertEqual(deltas, ["🧩 正在读取：系统状态…"])
+
+    def test_console_outbound_dedupes_same_final_and_keeps_distinct_finals(self):
+        from conveyor.web.console.outbound import WebOutbound
+
+        chat_id = "console-distinct-finals"
+        sid = f"web:web-console:{chat_id}"
+        port = WebOutbound(self.settings, sid, is_codex=False, prompt="q")
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id, message_id=None, text="q")
+
+        asyncio.run(port.deliver_final(msg, "web-placeholder", "第一条"))
+        asyncio.run(port.deliver_final(msg, "web-placeholder", "第一条"))
+        asyncio.run(port.deliver_final(msg, "web-placeholder", "第二条"))
+
+        self.assertEqual(
+            self._saved_rows(sid),
+            [("user", "chat", "q"), ("assistant", "chat", "第一条"), ("assistant", "chat", "第二条")],
+        )
+
+    def test_console_run_and_fix_jobs_store_single_codex_row(self):
+        from conveyor.web.console.outbound import WebOutbound
+        from handlers.jobs import _execute_codex_job, submit_codex_job
+        from runner import JobMode, JobState
+
+        settings = SimpleNamespace(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode="compact",
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+        )
+
+        cases = [
+            ("run-no-tool", JobMode.RUN, False, False),
+            ("run-with-tool", JobMode.RUN, True, False),
+            ("fix-with-tool", JobMode.FIX, True, False),
+            ("run-direct-exec", JobMode.RUN, True, True),
+        ]
+        for chat_id, mode, with_tool, direct in cases:
+            with self.subTest(case=chat_id):
+                sid = f"web:web-console:{chat_id}"
+                port = WebOutbound(settings, sid, is_codex=(mode == JobMode.FIX), prompt="执行任务")
+                msg = InboundMessage(
+                    channel="web", operator_id="web-console", chat_id=chat_id, message_id=None, text="执行任务",
+                )
+                port.persist_request(msg)
+                job = SimpleNamespace(
+                    id=f"job-{chat_id}", state=JobState.COMPLETED, summary="任务完成：答案",
+                    error=None, last_event=None, mode=mode,
+                )
+
+                class StubRunner:
+                    name = "codex"
+
+                    def __init__(self):
+                        self.settings = settings
+                        self.current_job = None
+
+                    async def start(self, _mode, _prompt, on_progress, **_options):
+                        if with_tool:
+                            await on_progress("🔧 bash: ls")
+                        return job
+
+                queue = JobQueue(max_length=10)
+                queue.configure(settings, runner=None, recover=False)
+                with patch("handlers.job_queue.get_job_queue", return_value=queue):
+                    if direct:
+                        asyncio.run(_execute_codex_job(
+                            msg, port, StubRunner(), mode, "执行任务", queue_job_id=f"qj-{chat_id}",
+                        ))
+                    else:
+                        asyncio.run(submit_codex_job(
+                            msg, port, StubRunner(), mode=mode, prompt="执行任务", wait=True,
+                        ))
+
+                self.assertEqual(
+                    self._saved_rows(sid),
+                    [("user", "chat", "执行任务"), ("assistant", "codex", "任务完成：答案")],
+                )
+                completed = [
+                    payload["text"]
+                    for kind, payload in self._events_for_chat(chat_id)
+                    if kind == "assistant.completed"
+                ]
+                self.assertEqual(completed, ["任务完成：答案"])
+
+    def test_console_job_early_errors_still_save_single_row(self):
+        from conveyor.agents import agent_context
+        from conveyor.web.console.outbound import WebOutbound
+        from handlers.jobs import submit_codex_job
+        from runner import JobMode
+
+        settings = SimpleNamespace(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode="compact",
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+        )
+
+        # start() raises
+        chat_id = "run-start-error"
+        sid = f"web:web-console:{chat_id}"
+        port = WebOutbound(settings, sid, is_codex=False, prompt="坏任务")
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id, message_id=None, text="坏任务")
+        port.persist_request(msg)
+
+        class FailingRunner:
+            name = "codex"
+
+            def __init__(self):
+                self.settings = settings
+                self.current_job = None
+
+            async def start(self, *_args, **_kwargs):
+                raise RuntimeError("runner offline")
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue):
+            asyncio.run(submit_codex_job(msg, port, FailingRunner(), mode=JobMode.RUN, prompt="坏任务", wait=True))
+
+        rows = self._saved_rows(sid)
+        self.assertEqual([r[:2] for r in rows], [("user", "chat"), ("assistant", "codex")])
+        self.assertIn("现在不能开始：runner offline", rows[1][2])
+
+        # AgentContextDenied after enqueue
+        chat_id2 = "run-denied-error"
+        sid2 = f"web:web-console:{chat_id2}"
+        port2 = WebOutbound(settings, sid2, is_codex=False, prompt="被拒任务")
+        msg2 = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id2, message_id=None, text="被拒任务")
+        port2.persist_request(msg2)
+        queue2 = JobQueue(max_length=10)
+        queue2.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue2), \
+                patch("conveyor.agents.agent_context.enabled", return_value=True), \
+                patch(
+                    "conveyor.agents.agent_context.for_request",
+                    side_effect=[None, agent_context.AgentContextDenied("archived")],
+                ):
+            asyncio.run(submit_codex_job(msg2, port2, FailingRunner(), mode=JobMode.RUN, prompt="被拒任务", wait=True))
+
+        self.assertEqual(
+            self._saved_rows(sid2),
+            [("user", "chat", "被拒任务"), ("assistant", "codex", "agent identity denied")],
+        )
+
+    def test_goal_web_driver_saves_every_notice_including_repeats(self):
+        from conveyor.web.console.outbound import WebOutbound
+        from conveyor.web.web_chat import _goal_web_driver
+
+        chat_id = "goal-many-notices"
+        sid = f"web:web-console:{chat_id}"
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id, message_id=None, text="/goal x")
+        WebOutbound(self.settings, sid, prompt="/goal x").persist_request(msg)
+
+        driver = _goal_web_driver(msg, self.settings, runner=None)
+        asyncio.run(driver.notify("第1轮进展"))
+        asyncio.run(driver.notify("第1轮进展"))
+        asyncio.run(driver.notify("最终报告"))
+
+        self.assertEqual(
+            self._saved_rows(sid),
+            [
+                ("user", "chat", "/goal x"),
+                ("assistant", "chat", "第1轮进展"),
+                ("assistant", "chat", "第1轮进展"),
+                ("assistant", "chat", "最终报告"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

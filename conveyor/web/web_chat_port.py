@@ -247,6 +247,8 @@ class WebChatPort(OutboundPort):
         final: bool = True,
     ) -> None:
         if final:
+            if self._delivered_final and text == self._final_text:
+                return
             self._delivered_final = True
             self._final_text = text
         elif self._delivered_final:

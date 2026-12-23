@@ -36,11 +36,21 @@ class WebOutbound:
         self.last_job: Any = None
         self.turn_id = uuid.uuid4().hex
         self._delivered_final = False
+        self._final_text = ""
+        self._provider_failed = False
+        self._task_turn_owned = False
         self._user_persisted = False
         self.handles_transcript_directly = True
 
     def on_job_submitted(self, job: Any) -> None:
         self.last_job = job
+
+    def defer_to_task_turn(self) -> None:
+        """Mark that record_task_turn will persist this job's single row."""
+        self._task_turn_owned = True
+
+    def _defers_to_task_turn(self) -> bool:
+        return self.is_codex or self.last_job is not None or self._task_turn_owned
 
     def persist_request(self, msg: InboundMessage, text: str | None = None) -> None:
         """Store the session row and the owner's message before any model call.
@@ -77,6 +87,8 @@ class WebOutbound:
         if self._delivered_final or not text:
             return
         self._delivered_final = True
+        self._final_text = text
+        self._provider_failed = True
         try:
             from conveyor.core.transcript_store import get_transcript_store
             get_transcript_store(self.settings).append(
@@ -105,46 +117,42 @@ class WebOutbound:
             job_id=job_id, kind="codex", channel=msg.channel,
             operator_id=msg.operator_id, source_chat_id=msg.chat_id,
         )
+        self._user_persisted = True
 
     async def reply(self, msg: InboundMessage, text: str) -> str | None:
         if text in ("💭 …", "⏳ 收到，处理中...", "⏳ 收到, 处理中..."):
             return "web-placeholder"
-        if self.is_codex:
+        if self._defers_to_task_turn():
             return "web-reply"
         self._persist_turn(msg, text, kind="chat")
         return "web-reply"
 
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:
-        if self.is_codex:
+        if self._defers_to_task_turn():
             return "web-event"
         self._persist_turn(msg, text, kind="chat")
         return "web-event"
 
     async def edit_progress(self, msg: InboundMessage, _placeholder_id: str, text: str) -> bool:
-        if self.is_codex:
+        if self._defers_to_task_turn():
             return True
-        # Streaming chunk: ends with " ▍" or is intermediate search status
-        if text.endswith(" ▍") or text.startswith("🔎 搜索：") or text.startswith("↪️"):
-            clean = text[:-2].strip() if text.endswith(" ▍") else text
-            if self.settings:
-                try:
-                    from conveyor.agents.agent_events import emit_event
-                    emit_event(
-                        self.settings,
-                        "assistant.delta",
-                        self.turn_id,
-                        {"text": clean},
-                        session_id=msg.chat_id,
-                    )
-                except Exception:
-                    logger.debug("Could not emit assistant.delta", exc_info=True)
-            return True
-        # Final answer delivered via edit_progress
-        self._persist_turn(msg, text, kind="chat")
+        clean = text[:-2].strip() if text.endswith(" ▍") else text
+        if self.settings:
+            try:
+                from conveyor.agents.agent_events import emit_event
+                emit_event(
+                    self.settings,
+                    "assistant.delta",
+                    self.turn_id,
+                    {"text": clean},
+                    session_id=msg.chat_id,
+                )
+            except Exception:
+                logger.debug("Could not emit assistant.delta", exc_info=True)
         return True
 
     async def deliver_final(self, msg: InboundMessage, _placeholder_id: str, text: str) -> bool:
-        if not self.is_codex:
+        if not self._defers_to_task_turn():
             self._persist_turn(msg, text, kind="chat")
         return True
 
@@ -154,10 +162,25 @@ class WebOutbound:
     async def send_image(self, _chat_id: str, _image_path: str, *, caption: str | None = None) -> None:
         return None
 
-    def _persist_turn(self, msg: InboundMessage, text: str, *, kind: str = "chat") -> None:
-        if self._delivered_final or not self.settings or not self.durable_session_id:
+    def _persist_turn(
+        self,
+        msg: InboundMessage,
+        text: str,
+        *,
+        kind: str = "chat",
+        final: bool = True,
+    ) -> None:
+        if self._provider_failed:
             return
-        self._delivered_final = True
+        if final:
+            if self._delivered_final and text == self._final_text:
+                return
+            self._delivered_final = True
+            self._final_text = text
+        elif self._delivered_final:
+            return
+        if not self.settings or not self.durable_session_id:
+            return
         user_text = self.prompt or msg.text
         try:
             from conveyor.core.transcript_store import get_transcript_store
@@ -177,6 +200,7 @@ class WebOutbound:
                     source_chat_id=msg.chat_id,
                     kind=kind,
                 )
+                self._user_persisted = True
         except Exception:
             logger.exception("Failed to persist web turn to TranscriptStore")
         try:
