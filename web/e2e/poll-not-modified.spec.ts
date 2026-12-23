@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { openPage } from './helpers'
 
 // The console polls /api/sessions, /api/jobs and /api/agents. The server sends an ETag on them and
 // answers 304 (no body) to a matching If-None-Match; the page must keep showing the stored list.
@@ -54,6 +55,12 @@ async function install(page: Page) {
 // The poll timer is 3 s; the same handler runs when the tab becomes visible again.
 async function pollNow(page: Page) {
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(r => { resolve = r })
+  return { promise, resolve }
 }
 
 async function unlock(page: Page, token: string, title: string) {
@@ -120,4 +127,71 @@ test('after locking and unlocking with another token no If-None-Match is sent', 
   expect(new Set(afterUnlock.map(item => item.path)).size).toBe(3)
   expect(afterUnlock.filter(item => item.ifNoneMatch)).toEqual([])
   expect(afterUnlock.every(item => item.status === 200)).toBe(true)
+})
+
+test('a 304 returns the body of its own ETag, not one an older overlapping poll stored meanwhile', async ({ page }) => {
+  await install(page)
+  const tags = { queued: '"jobs-e0"', running: '"jobs-e1"', completed: '"jobs-e2"' }
+  type JobState = keyof typeof tags
+  const jobsBody = (state: JobState) => ({ jobs: [{
+    id: 'job-1', state, mode: 'run', channel: 'web', chat_id: 'status-chat', operator_id: 'web-console',
+    created_at: '2026-11-08T03:00:00.000Z', metadata: {},
+  }] })
+  const reply = (route: Route, state: JobState) => route.fulfill({
+    status: 200, contentType: 'application/json', headers: { etag: tags[state] }, body: JSON.stringify(jobsBody(state)),
+  })
+  // The 任务 view shows the job of the session's latest_job.
+  await page.route('**/api/sessions', route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ sessions: [{ ...chatSession('请检查系统状态'), job_count: 1, latest_job: jobsBody('queued').jobs[0] }] }),
+  }))
+  // Answers for the next /api/jobs requests, in the order they are sent; later ones get 'queued'.
+  const plans: ((route: Route, ifNoneMatch: string | undefined) => Promise<unknown>)[] = []
+  await page.route('**/api/jobs', route => {
+    // Only the console's own polls (they send a Content-Type) take part, not the chat's resume check.
+    const plan = route.request().headers()['content-type'] ? plans.shift() : undefined
+    if (plan) return plan(route, route.request().headers()['if-none-match'])
+    return reply(route, 'queued')
+  })
+
+  await page.goto('/')
+  await unlock(page, TOKEN_A, '请检查系统状态')
+  await openPage(page, '任务')
+  const badge = page.locator('.job-summary .status-badge')
+  await expect(badge).toHaveText('排队中')
+
+  const olderHeld = deferred()
+  const releaseOlder = deferred()
+  const nextSent = deferred()
+  const releaseNext = deferred()
+  let nextIfNoneMatch: string | undefined
+  plans.push(
+    async route => { olderHeld.resolve(); await releaseOlder.promise; await reply(route, 'running') },
+    route => reply(route, 'completed'),
+    async (route, ifNoneMatch) => {
+      nextIfNoneMatch = ifNoneMatch
+      nextSent.resolve()
+      await releaseNext.promise
+      await route.fulfill({ status: 304, headers: { etag: tags.completed } })
+    },
+  )
+
+  await pollNow(page)
+  await olderHeld.promise
+  await pollNow(page)
+  await expect(badge).toHaveText('已完成')
+  await pollNow(page)
+  await nextSent.promise
+  expect(nextIfNoneMatch).toBe(tags.completed)
+
+  const olderBody = page.waitForResponse(response => response.headers().etag === tags.running)
+  releaseOlder.resolve()
+  await olderBody
+  // Let the page store the older body before the 304 arrives.
+  await page.waitForTimeout(100)
+  const notModified = page.waitForResponse(response => response.status() === 304)
+  releaseNext.resolve()
+  await notModified
+  await page.waitForTimeout(100)
+  await expect(badge).toHaveText('已完成')
 })
