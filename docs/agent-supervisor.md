@@ -226,7 +226,7 @@ python3 scripts/seed_antigravity_supervisor_skill.py --state-dir /tmp/isolated-s
 
 ## Web API, 202 Dispatch & Cancellation UI
 
-Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor_service.py`). The worker claims queued tasks and runs `run_supervisor_flow`, at most 2 flows at a time:
+Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor/service/` (`conveyor/agents/supervisor_service.py` still imports)). The worker claims queued tasks and runs `run_supervisor_flow` (实现在 `conveyor/agents/supervisor/runtime/`，`conveyor/agents/agent_supervisor.py` 仍可导入), at most 2 flows at a time:
 
 - `POST /api/supervisor/tasks`: Creates a task in `pending_dispatch`.
 - `POST /api/supervisor/tasks/<id>/dispatch`: Claims the task, acquires worktree lock, and enqueues supervisor execution. Returns `202 Accepted`:

@@ -249,7 +249,7 @@ class DiffLeakScannerTests(unittest.TestCase):
             "@@ -0,0 +1,1 @@",
             "+deployed on mock-box-77",
         ])
-        with patch("conveyor.agents.agent_supervisor.socket.gethostname", return_value="mock-box-77"):
+        with patch("conveyor.agents.supervisor.runtime.leak_scan.socket.gethostname", return_value="mock-box-77"):
             issues = ags.scan_diff_for_leaks(diff, hostname=None, goal="update docs")
         self.assertEqual(len(issues), 1)
         self.assertIn("docs/info.md 第 1 行", issues[0])
@@ -306,9 +306,8 @@ class ReviewerPromptAndFlowTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.repo, self.wt, self.head = _make_repo_and_worktree(self.tmp)
         self._active_executor: _LeakFlowExecutor = _LeakFlowExecutor(self.wt)
-        self._executor_patch = patch.object(
-            ags, "get_executor", lambda _settings, _name: self._active_executor
-        )
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._executor_patch = patch_get_executor(lambda _settings, _name: self._active_executor)
         self._executor_patch.start()
         self.addCleanup(self._executor_patch.stop)
 

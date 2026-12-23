@@ -28,11 +28,44 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from conveyor.agents import agent_supervisor as ags
+from conveyor.agents.supervisor.runtime import executors as runtime_executors
 from scripts.agent_supervisor_live import (
     CLAMP_STUB_SOURCE,
+    executor_proxy,
     run_frozen_validator_cmd,
     write_frozen_validator,
 )
+
+
+class ExecutorProxyTests(unittest.TestCase):
+    """The live runner's fault injection must reach the runtime flow's lookup."""
+
+    def test_proxy_reaches_runtime_and_facade_then_restores_both(self) -> None:
+        runtime_before = runtime_executors.get_executor
+        facade_before = ags.get_executor
+        seen: list[str] = []
+
+        def wrap(name: str, executor: object) -> object:
+            seen.append(name)
+            return ("wrapped", name)
+
+        with executor_proxy(wrap) as proxied:
+            self.assertIs(runtime_executors.get_executor, proxied)
+            self.assertIs(ags.get_executor, proxied)
+            self.assertEqual(runtime_executors.get_executor(None, "chat"), ("wrapped", "chat"))
+            self.assertEqual(ags.get_executor(None, "chat"), ("wrapped", "chat"))
+        self.assertEqual(seen, ["chat", "chat"])
+        self.assertIs(runtime_executors.get_executor, runtime_before)
+        self.assertIs(ags.get_executor, facade_before)
+
+    def test_proxy_restores_after_an_error(self) -> None:
+        runtime_before = runtime_executors.get_executor
+        facade_before = ags.get_executor
+        with self.assertRaises(RuntimeError):
+            with executor_proxy(lambda name, executor: executor):
+                raise RuntimeError("boom")
+        self.assertIs(runtime_executors.get_executor, runtime_before)
+        self.assertIs(ags.get_executor, facade_before)
 
 
 class TestSupervisorLiveValidation(unittest.TestCase):

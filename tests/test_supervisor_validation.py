@@ -567,7 +567,8 @@ class RunSupervisorFlowValidationTests(unittest.TestCase):
                 return self.fake
             return self.unavailable
 
-        self._exec_patch = patch.object(ags, "get_executor", _get_executor)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._exec_patch = patch_get_executor(_get_executor)
         self._exec_patch.start()
         self.addCleanup(self._exec_patch.stop)
 

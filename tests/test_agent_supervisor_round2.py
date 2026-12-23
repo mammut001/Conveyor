@@ -727,7 +727,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         old_env = os.environ.get("CONVEYOR_COMMAND_CODE_BIN")
         os.environ["CONVEYOR_COMMAND_CODE_BIN"] = str(fake_cc)
         try:
-            with patch.object(ags, "OUTPUT_BYTE_LIMIT", 128 * 1024):
+            with patch("conveyor.agents.supervisor.runtime.spawn.OUTPUT_BYTE_LIMIT", 128 * 1024):
                 ex = CommandCodeExecutor(settings)
                 t0 = time.monotonic()
                 res = asyncio.run(
@@ -842,7 +842,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
                 )
         finally:
             conn.close()
-        with patch.object(ags, "_pgid_alive", return_value=None):
+        with patch("conveyor.agents.supervisor.runtime.process._pgid_alive", return_value=None):
             self.assertFalse(lock_release_safe(settings, str(wt_lock), t_lock["id"]))
             self.assertFalse(release_worktree_lock(settings, str(wt_lock), t_lock["id"]))
 
@@ -862,7 +862,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         ex = AntigravityExecutor(settings)
 
         # 1. DB failure right after subprocess spawn leaves ZERO orphan process!
-        with patch.object(ags, "_register_spawned_execution", side_effect=sqlite3.OperationalError("simulated disk I/O error")):
+        with patch("conveyor.agents.supervisor.runtime.spawn._register_spawned_execution", side_effect=sqlite3.OperationalError("simulated disk I/O error")):
             res_db = asyncio.run(
                 ex.run(
                     role=RoleConfig("analyst", executor="antigravity", tools=["read"], location="worktree"),
@@ -889,7 +889,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         )
         s_ok = make_settings(self.tmp, antigravity_bin=str(ok_agy))
         ex_ok = AntigravityExecutor(s_ok)
-        with patch.object(ags, "write_evidence", side_effect=OSError("simulated ENOSPC")):
+        with patch("conveyor.agents.supervisor.runtime.spawn.write_evidence", side_effect=OSError("simulated ENOSPC")):
             res_ev = asyncio.run(
                 ex_ok.run(
                     role=RoleConfig("analyst", executor="antigravity", tools=["read"], location="worktree"),
@@ -906,7 +906,7 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         t = create_task(s_flow, goal="boom", repo_path=str(self.repo), base_sha=self.head)
         queue_task(s_flow, t["id"], worktree_path=str(self.wt))
         claim_task(s_flow)
-        with patch.object(ags, "build_reviewer_prompt", side_effect=RuntimeError("unexpected prompt crash")):
+        with patch("conveyor.agents.supervisor.runtime.flow.build_reviewer_prompt", side_effect=RuntimeError("unexpected prompt crash")):
             # Let implementer succeed too so it reaches build_reviewer_prompt
             final = asyncio.run(run_supervisor_flow(s_flow, t["id"]))
         self.assertEqual(final["state"], "failed")
@@ -1669,7 +1669,7 @@ class Round2ReviewFormatRetryTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, self._clean_pi_env(fake_pi), clear=True),
-            patch.object(ags, "parse_review_verdict", side_effect=mutate_between_attempts),
+            patch("conveyor.agents.supervisor.runtime.flow.parse_review_verdict", side_effect=mutate_between_attempts),
         ):
             final = asyncio.run(run_supervisor_flow(settings, t["id"]))
 

@@ -152,7 +152,8 @@ class SupervisorGoalExtendTests(unittest.TestCase):
 
         self.responder = self._default_responder
         self.fake = FakeChatExecutor(self.settings, lambda prompt: self.responder(prompt))
-        self._executor_patch = patch.object(ags, "get_executor", self._fake_get_executor)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._executor_patch = patch_get_executor(self._fake_get_executor)
         self._executor_patch.start()
         self.addCleanup(self._executor_patch.stop)
 

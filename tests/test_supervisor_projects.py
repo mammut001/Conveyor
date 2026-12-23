@@ -13,6 +13,7 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
 
+from conveyor.agents import agent_supervisor as ags
 from conveyor.agents.supervisor_service import (
     SupervisorServiceError,
     _project_git_env,
@@ -248,7 +249,7 @@ class ManagedProjectTests(unittest.TestCase):
         def _fail(settings, argv, timeout=20.0):
             return subprocess.CompletedProcess(argv, 1, "", "forced failure")
 
-        with patch("conveyor.agents.supervisor_service._run_project_git", _fail):
+        with patch("conveyor.agents.supervisor.service.projects._run_project_git", _fail):
             with self.assertRaises(SupervisorServiceError) as ctx:
                 create_managed_project(self.settings, name="broken")
         self.assertEqual(ctx.exception.code, "project_create_failed")
@@ -272,7 +273,7 @@ class ManagedProjectTests(unittest.TestCase):
                 code="project_create_failed",
             )
 
-        with patch("conveyor.agents.supervisor_service._init_empty_git_repository", _swap):
+        with patch("conveyor.agents.supervisor.service.projects._init_empty_git_repository", _swap):
             with self.assertRaises(SupervisorServiceError):
                 create_managed_project(self.settings, name="换成别的")
         kept = self.task_root / "projects" / "换成别的" / "KEEP"
@@ -287,7 +288,7 @@ class ManagedProjectTests(unittest.TestCase):
                 code="worktree_create_failed",
             )
 
-        with patch("conveyor.agents.supervisor_service.create_managed_worktree", _boom):
+        with patch("conveyor.agents.supervisor.service.worktrees.create_managed_worktree", _boom):
             with self.assertRaises(SupervisorServiceError) as ctx:
                 create_managed_project(self.settings, name="保留仓库")
         self.assertEqual(ctx.exception.code, "worktree_create_failed")
@@ -299,9 +300,9 @@ class ManagedProjectTests(unittest.TestCase):
 
     def test_project_git_env_omits_process_secrets_when_utility_env_is_empty(self) -> None:
         with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-project-secret", "PATH": "/usr/bin:/bin"}, clear=False):
-            with patch("conveyor.agents.supervisor_service.utility_env", return_value=None):
+            with patch("conveyor.agents.supervisor.service.projects.utility_env", return_value=None):
                 env = _project_git_env(self.settings)
-            with patch("conveyor.agents.supervisor_service.utility_env", return_value={}):
+            with patch("conveyor.agents.supervisor.service.projects.utility_env", return_value={}):
                 empty = _project_git_env(self.settings)
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("sk-project-secret", " ".join(env.values()))
@@ -470,6 +471,44 @@ class ManagedProjectHttpTests(unittest.TestCase):
         }), "origin")
         self.assertEqual(reason({"Host": "app.example", "Origin": "not a url"}), "origin")
         self.assertIsNone(reason({}))
+
+    def test_task_list_filters_a_known_state(self) -> None:
+        settings = _make_settings(self.root / "http-state")
+        harness = _HttpHarness(settings)
+        self._harnesses.append(harness)
+        repo = self.root / "repo"
+        repo.mkdir()
+        waiting = ags.create_task(settings, goal="还在等", repo_path=str(repo))
+        stopped = ags.create_task(settings, goal="已经停", repo_path=str(repo))
+        ags.transition(settings, stopped["id"], "cancelled")
+
+        status, body = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=pending_dispatch"
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual([item["id"] for item in body["tasks"]], [waiting["id"]])
+        self.assertEqual(body["count"], 1)
+
+        other_status, other = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=cancelled"
+        )
+        self.assertEqual(other_status, 200, other)
+        self.assertEqual([item["id"] for item in other["tasks"]], [stopped["id"]])
+
+    def test_task_list_rejects_an_unknown_state(self) -> None:
+        settings = _make_settings(self.root / "http-bad-state")
+        harness = _HttpHarness(settings)
+        self._harnesses.append(harness)
+        repo = self.root / "repo"
+        repo.mkdir()
+        ags.create_task(settings, goal="还在", repo_path=str(repo))
+
+        status, body = harness.request_json(
+            "GET", "/api/supervisor/tasks?state=not-a-state"
+        )
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_state")
+        self.assertNotIn("AttributeError", json.dumps(body))
 
 
 if __name__ == "__main__":

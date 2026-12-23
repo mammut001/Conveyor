@@ -106,9 +106,15 @@ def find_broken_first_party_imports(
                 continue
 
             for node in ast.walk(tree):
-                if not (isinstance(node, ast.ImportFrom) and node.module and node.level == 0):
+                if not isinstance(node, ast.ImportFrom):
                     continue
-                mod = node.module
+                mod = node.module or ""
+                if node.level:
+                    package = Path(rel).parts[:-1]
+                    package = package[: len(package) - (node.level - 1)]
+                    mod = ".".join([*package, *([mod] if mod else [])])
+                if not mod:
+                    continue
                 if not _is_first_party(mod, repo_root):
                     continue
 
