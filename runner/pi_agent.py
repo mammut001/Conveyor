@@ -350,30 +350,44 @@ class PiBackend(CodexRunner):
             prose = RedactedProseBuffer()
             ready_texts: list[str] = []
 
-            def flush_delta_texts(final: bool = True) -> None:
-                """Store the delta text collected since the last flush as one event.
+            def write_log_record(safe_record: dict[str, Any] | None) -> None:
+                nonlocal logged_bytes
+                if safe_record and logged_bytes < MAX_PI_LOG_BYTES:
+                    encoded = (
+                        json.dumps(safe_record, ensure_ascii=False, separators=(",", ":")) + "\n"
+                    ).encode("utf-8")
+                    remaining = MAX_PI_LOG_BYTES - logged_bytes
+                    if len(encoded) <= remaining:
+                        log_file.write(encoded)
+                        log_file.flush()
+                        logged_bytes += len(encoded)
+                    else:
+                        logged_bytes = MAX_PI_LOG_BYTES
+
+            def flush_delta_texts(final: bool = True) -> str:
+                """Store and log delta text collected since the last flush as one event.
 
                 Only a final flush (end of stream, or before a tool label /
                 other event) releases the held-back word; the throttled flush
                 keeps it for the next delta.
                 """
-                if final:
-                    tail = prose.flush()
-                    if tail:
-                        ready_texts.append(tail)
+                tail = prose.flush() if final else ""
+                if tail:
+                    ready_texts.append(tail)
                 if not ready_texts:
-                    return
+                    return ""
                 text = "".join(ready_texts)
                 ready_texts.clear()
-                if not job.external_id:
-                    return
-                try:
-                    emit_event(
-                        self.settings, "assistant.delta", str(job.external_id),
-                        {"text": text},
-                    )
-                except Exception:
-                    pass
+                write_log_record({"kind": "assistant.delta", "payload": {"text": text}})
+                if job.external_id:
+                    try:
+                        emit_event(
+                            self.settings, "assistant.delta", str(job.external_id),
+                            {"text": text},
+                        )
+                    except Exception:
+                        pass
+                return tail
             # Pi emits one ``message_end`` per assistant turn, each with
             # per-request usage, so the totals have to be summed across the
             # whole job. Mirrors the Codex ``turn.completed`` accumulation in
@@ -547,48 +561,43 @@ class PiBackend(CodexRunner):
                         if parsed.kind == "tool.started":
                             streamed_text = ""
                         if parsed.kind == "assistant.delta" and parsed.progress:
-                            streamed_text = (streamed_text + parsed.progress)[-MAX_PI_PROGRESS_CHARS:]
-                            job.last_event = redact_text(streamed_text)[-1200:]
                             ready = prose.feed(parsed.delta)
                             if ready:
                                 ready_texts.append(ready)
+                                streamed_text = (streamed_text + ready)[-MAX_PI_PROGRESS_CHARS:]
+                                job.last_event = streamed_text[-1200:]
                             now_mono = time.monotonic()
                             if now_mono - last_delta_emit >= 0.12:
                                 last_delta_emit = now_mono
                                 # Throttled flush keeps the unfinished word.
                                 flush_delta_texts(final=False)
-                                await on_progress(StreamedProse(f"{redact_text(streamed_text)} ▍"))
+                                if streamed_text:
+                                    await on_progress(StreamedProse(f"{streamed_text} ▍"))
                         elif parsed.progress:
                             # progress() stores this label, so the prose before
                             # it has to be stored first.
                             flush_delta_texts()
                             job.last_event = truncate(redact_text(parsed.progress), 1200)
                             await on_progress(job.last_event)
-                        if parsed.kind and job.external_id and parsed.kind != "assistant.delta":
+                        if parsed.kind and parsed.kind != "assistant.delta":
                             # Keep the batched prose ahead of this event.
-                            flush_delta_texts()
-                            try:
-                                emit_event(
-                                    self.settings,
-                                    parsed.kind,
-                                    str(job.external_id),
-                                    parsed.payload or {},
-                                    tool_call_id=parsed.tool_call_id,
-                                )
-                            except Exception:
-                                pass
-                        safe_record = self._safe_log_record(parsed)
-                        if safe_record and logged_bytes < MAX_PI_LOG_BYTES:
-                            encoded = (
-                                json.dumps(safe_record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                            ).encode("utf-8")
-                            remaining = MAX_PI_LOG_BYTES - logged_bytes
-                            if len(encoded) <= remaining:
-                                log_file.write(encoded)
-                                log_file.flush()
-                                logged_bytes += len(encoded)
-                            else:
-                                logged_bytes = MAX_PI_LOG_BYTES
+                            tail = flush_delta_texts()
+                            if parsed.kind == "assistant.completed" and tail:
+                                streamed_text = (streamed_text + tail)[-MAX_PI_PROGRESS_CHARS:]
+                                job.last_event = streamed_text[-1200:]
+                                await on_progress(StreamedProse(f"{streamed_text} ▍"))
+                            if job.external_id:
+                                try:
+                                    emit_event(
+                                        self.settings,
+                                        parsed.kind,
+                                        str(job.external_id),
+                                        parsed.payload or {},
+                                        tool_call_id=parsed.tool_call_id,
+                                    )
+                                except Exception:
+                                    pass
+                        write_log_record(self._safe_log_record(parsed))
                     # Event-driven pulse path: an event that leaves the tool
                     # armed (e.g. a nested tool start) still gets a chance to
                     # pulse immediately.
@@ -841,7 +850,9 @@ class PiBackend(CodexRunner):
 
     @staticmethod
     def _safe_log_record(parsed: _PiEvent) -> dict[str, Any] | None:
-        if not parsed.kind:
+        # assistant.delta is logged from RedactedProseBuffer at flush time so
+        # secrets split across deltas never reach the log file.
+        if not parsed.kind or parsed.kind == "assistant.delta":
             return None
         record: dict[str, Any] = {"kind": parsed.kind}
         if parsed.payload:

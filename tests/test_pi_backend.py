@@ -1180,6 +1180,59 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
             stored = "".join(self._delta_rows(settings))
             self.assertEqual(stored, redact_text(full))
             self.assertNotIn("abcdefghijklmnop", stored)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", logged)
+
+    def test_split_secrets_never_reach_log_or_live_preview(self) -> None:
+        pieces = [
+            "password: ",
+            "hunter2secret",
+            " and ghp_ABCDEFGHIJ",
+            "KLMNOPQRSTUVWXYZ0123456789",
+        ]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            # The gap lets the throttle tick while the ghp_ token is still open.
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-live-split-secret", [
+                self._delta(pieces[0]),
+                self._delta(pieces[1]),
+                0.15,
+                self._delta(pieces[2]),
+                self._delta(pieces[3]),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": full}]}]},
+            ]))
+            job = self._job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            self.assertTrue(any("password[REDACTED] and " in u for u in updates))
+            for fragment in ("hunter2secret", "ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ0123456789"):
+                for update in updates:
+                    self.assertNotIn(fragment, update)
+                self.assertNotIn(fragment, job.last_event)
+                self.assertNotIn(fragment, job.log_path.read_text(encoding="utf-8"))
+            self.assertEqual("".join(self._delta_rows(settings)), redact_text(full))
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            parsed = PiBackend._parse_pi_event(self._delta("hunter2secret"))
+            self.assertIsNone(PiBackend._safe_log_record(parsed))
 
     def test_thinking_indicator_flushes_held_prose_first(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

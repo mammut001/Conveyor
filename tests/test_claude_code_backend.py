@@ -210,9 +210,12 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             self.assertEqual([str(value) for value in updates], ["I", "checked", "the", "login file."])
             for value in updates:
                 self.assertIsInstance(value, StreamedProse)
-            log = job.log_path.read_text(encoding="utf-8")
-            self.assertIn('"text":" checked"', log)
-            self.assertIn('"text":" login file."', log)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, "I checked the login file.")
 
     def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
         pieces = ["先看这个密钥 ", "sk-ab", "cdefghijklmnopqrstuvwxyz0123", " 然后继续"]
@@ -259,6 +262,66 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             stored = "".join(json.loads(row[0])["text"] for row in rows)
             self.assertEqual(stored, redact_text(full))
             self.assertNotIn("abcdefghijklmnop", stored)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", logged)
+
+    def test_split_secrets_never_reach_job_log(self) -> None:
+        pieces = [
+            "password: ",
+            "hunter2secret",
+            " and ghp_ABCDEFGHIJ",
+            "KLMNOPQRSTUVWXYZ0123456789",
+        ]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-log-split-secret"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"pieces = {pieces!r}\n"
+                "for piece in pieces:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                f"'result': {full!r}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-log-split", JobMode.FIX, "check", "unused")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            async def run() -> None:
+                async def on_progress(_value: str) -> None:
+                    pass
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            raw_log = job.log_path.read_text(encoding="utf-8")
+            for fragment in ("hunter2secret", "ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ0123456789"):
+                self.assertNotIn(fragment, raw_log)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in raw_log.splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            parsed = ClaudeCodeBackend._parse_claude_event({
+                "type": "stream_event",
+                "event": {"delta": {"type": "text_delta", "text": "hunter2secret"}},
+            })
+            self.assertIsNone(ClaudeCodeBackend._safe_log_record(parsed))
 
     def test_prose_flushes_before_tool_and_retry_progress_and_batches_deltas(self) -> None:
         script_events = [

@@ -148,6 +148,20 @@ class ClaudeCodeBackend(CodexRunner):
             ready_texts: list[str] = []
             last_delta_emit = 0.0
 
+            def write_log_record(safe_record: dict[str, Any] | None) -> None:
+                nonlocal logged_bytes
+                if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
+                    encoded = (json.dumps(
+                        safe_record, ensure_ascii=False, separators=(",", ":")
+                    ) + "\n").encode("utf-8")
+                    remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
+                    if len(encoded) <= remaining:
+                        log_file.write(encoded)
+                        log_file.flush()
+                        logged_bytes += len(encoded)
+                    else:
+                        logged_bytes = MAX_CLAUDE_LOG_BYTES
+
             def flush_delta_texts(final: bool = True) -> None:
                 if final:
                     tail = prose.flush()
@@ -157,6 +171,7 @@ class ClaudeCodeBackend(CodexRunner):
                     return
                 text = "".join(ready_texts)
                 ready_texts.clear()
+                write_log_record({"kind": "assistant.delta", "payload": {"text": text}})
                 if not job.external_id:
                     return
                 try:
@@ -227,18 +242,7 @@ class ClaudeCodeBackend(CodexRunner):
                                 except Exception:
                                     # Event replay must never break provider execution.
                                     pass
-                        safe_record = self._safe_log_record(parsed)
-                        if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
-                            encoded = (json.dumps(
-                                safe_record, ensure_ascii=False, separators=(",", ":")
-                            ) + "\n").encode("utf-8")
-                            remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
-                            if len(encoded) <= remaining:
-                                log_file.write(encoded)
-                                log_file.flush()
-                                logged_bytes += len(encoded)
-                            else:
-                                logged_bytes = MAX_CLAUDE_LOG_BYTES
+                        write_log_record(self._safe_log_record(parsed))
                 finally:
                     # The tail of the text must survive EOF or cancellation.
                     flush_delta_texts()
@@ -374,7 +378,9 @@ class ClaudeCodeBackend(CodexRunner):
     @staticmethod
     def _safe_log_record(parsed: _ClaudeEvent) -> dict[str, Any] | None:
         """Persist only the already-sanitized public projection of an event."""
-        if not parsed.kind:
+        # assistant.delta is logged from RedactedProseBuffer at flush time so
+        # secrets split across deltas never reach the log file.
+        if not parsed.kind or parsed.kind == "assistant.delta":
             return None
         record: dict[str, Any] = {"kind": parsed.kind}
         if parsed.payload:
