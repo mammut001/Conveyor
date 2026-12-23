@@ -3,6 +3,13 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+try:
+    from tests.worker_cli_guard import install as _install_worker_cli_guard
+except ImportError:
+    from worker_cli_guard import install as _install_worker_cli_guard
+
+_install_worker_cli_guard()
+
 
 class DualPatch:
     """Replace a name on the facade and on the module that actually calls it."""

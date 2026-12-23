@@ -144,16 +144,17 @@ class LauncherGateTests(unittest.TestCase):
 
 class ReserveExecutionTests(unittest.TestCase):
     def setUp(self) -> None:
+        from tests.git_repo_template import init_repo
+
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-reserve-"))
         self.repo = self.tmp / "repo"
-        self.repo.mkdir(parents=True, exist_ok=True)
-        _git("init", "-q", cwd=self.repo)
-        _git("config", "user.email", "reserve@test.local", cwd=self.repo)
-        _git("config", "user.name", "Reserve", cwd=self.repo)
-        (self.repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-        _git("add", "app.py", cwd=self.repo)
-        _git("commit", "-qm", "initial", cwd=self.repo)
-        self.head = _git("rev-parse", "HEAD", cwd=self.repo)
+        self.head = init_repo(
+            self.repo,
+            {"app.py": "VALUE = 1\n"},
+            "initial",
+            user_name="Reserve",
+            user_email="reserve@test.local",
+        )
         self.wt = self.tmp / "wt"
         _git("worktree", "add", "--detach", str(self.wt), self.head, cwd=self.repo)
         self.settings = _make_settings(self.tmp)

@@ -188,18 +188,6 @@ def _save_unlocked(settings: Settings, store: dict[str, dict]) -> None:
     os.replace(tmp_path, path)
 
 
-def load_computer_store(settings: Settings) -> dict[str, dict]:
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            return _load_unlocked(settings)
-
-
-def save_computer_store(settings: Settings, store: dict[str, dict]) -> None:
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            _save_unlocked(settings, store)
-
-
 # ---- direct-mode arming -----------------------------------------------------
 
 def arm_direct_mode(settings: Settings, ttl_minutes: int | None = None) -> dict:
@@ -928,10 +916,3 @@ def expire_old_computer(settings: Settings, now: datetime | None = None) -> int:
             elif signature is not None and _store_is_quiet(store):
                 _QUIET_SIGNATURE[str(computer_requests_path(settings))] = signature
     return changed
-
-
-def clear_all_computer_state(settings: Settings) -> None:
-    """Test helper: wipe tasks + arm."""
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            _save_unlocked(settings, {"tasks": {}, "arm": {}})

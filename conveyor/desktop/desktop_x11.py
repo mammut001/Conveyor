@@ -140,14 +140,6 @@ def _action_requests_browser(action: dict) -> bool:
     return bool(target) and canonical_browser(target) is not None
 
 
-def _observe_requests_browser(action: dict) -> bool:
-    return (
-        isinstance(action, dict)
-        and action.get("action") == "observe"
-        and _action_requests_browser(action)
-    )
-
-
 class X11Desktop:
     """Blocking operations on one X display."""
 

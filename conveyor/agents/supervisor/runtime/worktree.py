@@ -48,6 +48,23 @@ def is_git_worktree(path: str) -> bool:
         return False
 
 
+def _has_live_gitdir(canon_wt: str) -> bool:
+    """File-only check that a worktree still points at an existing git admin dir."""
+    dot_git = Path(canon_wt) / ".git"
+    try:
+        if dot_git.is_dir():
+            return (dot_git / "HEAD").is_file()
+        with dot_git.open("rb") as fh:
+            text = fh.read(4096).decode("utf-8")
+        prefix = "gitdir: "
+        if not text.startswith(prefix):
+            return False
+        target = text[len(prefix):].split("\n", 1)[0].strip()
+        return bool(target) and (Path(canon_wt) / target / "HEAD").is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def registered_worktree_of(repo_path: str, worktree_path: str) -> bool:
     """True when git reports path as a worktree of that repository."""
     canon_repo = _canonical_path(repo_path)
@@ -115,7 +132,10 @@ def validate_worktree(
     if not canon_wt:
         return False, "执行前必须先选定一个工作目录"
     wt = Path(canon_wt)
-    if wt == repo or not wt.is_dir() or not is_git_worktree(canon_wt):
+    # With registered_paths, git has just listed the worktree, so a file check is enough.
+    if wt == repo or not wt.is_dir() or not (
+        _has_live_gitdir(canon_wt) if registered_paths is not None else is_git_worktree(canon_wt)
+    ):
         return False, "这个路径不是 Git 的工作目录"
     allowed: list[Path] = []
     for root in managed_roots(settings, canon_repo):

@@ -10,6 +10,7 @@ COMMAND="${1:-status}"
 DISPLAY_NAME="${CONVEYOR_HANDOFF_DISPLAY:-${DISPLAY:-:0}}"
 VNC_PORT="${CONVEYOR_HANDOFF_VNC_PORT:-5901}"
 NOVNC_PORT="${CONVEYOR_HANDOFF_NOVNC_PORT:-6080}"
+STARTUP_DELAY="${CONVEYOR_HANDOFF_STARTUP_DELAY:-0.5}"
 XAUTHORITY_FILE="${CONVEYOR_HANDOFF_XAUTHORITY:-${XAUTHORITY:-}}"
 LISTEN_HOST="127.0.0.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -86,7 +87,12 @@ start_tailnet_access() {
     "http://127.0.0.1:$NOVNC_PORT" >/dev/null 2>&1 </dev/null &
   printf '%s\n' "$!" > "$TAILSCALE_PID"
   chmod 600 "$TAILSCALE_PID"
-  sleep 1
+  # Poll for up to 1 s; stop early if the Serve process has already exited.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pid_alive "$TAILSCALE_PID" || break
+    tailscale_port_in_use && break
+    sleep 0.1
+  done
   if ! pid_alive "$TAILSCALE_PID" || ! tailscale_port_in_use; then
     stop_transport
     die "Tailscale Serve failed to start; handoff transport was stopped"
@@ -124,6 +130,7 @@ require_open_takeover() {
 }
 
 start_transport() {
+  [[ "$STARTUP_DELAY" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "CONVEYOR_HANDOFF_STARTUP_DELAY must be a number of seconds"
   command -v x11vnc >/dev/null 2>&1 || die "x11vnc is required"
   command -v websockify >/dev/null 2>&1 || die "websockify is required"
   command -v python3 >/dev/null 2>&1 || die "python3 is required"
@@ -188,7 +195,7 @@ PY
     -o /dev/null >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$X11VNC_PID"
   chmod 600 "$X11VNC_PID"
-  sleep 0.5
+  sleep "$STARTUP_DELAY"
   if ! pid_alive "$X11VNC_PID"; then
     rm -f "$PASSWORD_FILE" "$VNC_AUTH_FILE" "$X11VNC_PID"
     die "x11vnc failed to start; temporary credentials were removed"
@@ -201,7 +208,7 @@ PY
     "$LISTEN_HOST:$VNC_PORT" >/dev/null 2>&1 &
   printf '%s\n' "$!" > "$WEBSOCKIFY_PID"
   chmod 600 "$WEBSOCKIFY_PID"
-  sleep 0.5
+  sleep "$STARTUP_DELAY"
   if ! pid_alive "$WEBSOCKIFY_PID"; then
     stop_transport
     die "websockify failed to start; temporary credentials were removed"

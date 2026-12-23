@@ -94,46 +94,6 @@ def _goal_id(goal: dict) -> str:
     return str(goal.get("id") or "").strip()
 
 
-def _stored_goal(settings: Any, goal: dict) -> dict:
-    """Fresh goal row from the goals DB; `{}` when it cannot be read."""
-    goal_id = _goal_id(goal)
-    if not goal_id or settings is None:
-        return {}
-    try:
-        from conveyor.agents.supervisor_goals import _get_goal_row
-        return _get_goal_row(settings, goal_id)
-    except Exception:
-        return {}
-
-
-def _goal_int(settings: Any, goal: dict, key: str) -> int:
-    """Positive integer field of the goal, falling back to the stored row."""
-    for source in (goal, _stored_goal(settings, goal)):
-        raw = source.get(key)
-        if isinstance(raw, bool):
-            continue
-        if isinstance(raw, int) and raw > 0:
-            return raw
-        if isinstance(raw, str) and raw.strip().isdigit() and int(raw.strip()) > 0:
-            return int(raw.strip())
-    return 0
-
-
-def _rounds(settings: Any, goal: dict) -> int:
-    """How many iterations the goal has used."""
-    used = goal.get("iterations_used")
-    if isinstance(used, int) and used > 0:
-        return used
-    iterations = goal.get("iterations")
-    if isinstance(iterations, list) and iterations:
-        return len(iterations)
-    try:
-        from conveyor.agents.supervisor_goals import _iterations
-        return len(_iterations(settings, _goal_id(goal)))
-    except Exception:
-        return 0
-
-
 def goal_status_label(state: str, stop_reason: str = "") -> str:
     """Derive a plain Simplified-Chinese label from goal ``state`` + ``stop_reason``.
 

@@ -218,15 +218,16 @@ def target_identity(worktree_path: str) -> dict[str, str]:
     if not wt_root.is_dir():
         raise SupervisorStateError(f"worktree is not a directory: {worktree_path}")
 
-    toplevel_raw = _run_git_bytes(wt_root, "rev-parse", "--show-toplevel", timeout=30)
+    # One call prints the toplevel line, then the sha. Split on the last newline: the path may contain one.
+    rev_raw = _run_git_bytes(wt_root, "rev-parse", "--show-toplevel", "--verify", "HEAD", timeout=30)
+    toplevel_raw, _, head_raw = rev_raw.removesuffix(b"\n").rpartition(b"\n")
     try:
-        toplevel = Path(os.fsdecode(toplevel_raw.rstrip(b"\r\n"))).resolve(strict=True)
+        toplevel = Path(os.fsdecode(toplevel_raw)).resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as exc:
         raise SupervisorStateError(f"cannot resolve git toplevel for {worktree_path!r}: {exc}") from exc
     if toplevel != wt_root:
         raise SupervisorStateError(f"path is not a git worktree root: {worktree_path}")
 
-    head_raw = _run_git_bytes(wt_root, "rev-parse", "--verify", "HEAD", timeout=30)
     try:
         head = head_raw.decode("ascii", "strict").strip()
     except UnicodeDecodeError as exc:

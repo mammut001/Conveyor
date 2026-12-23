@@ -20,11 +20,6 @@ logger = logging.getLogger(__name__)
 _INDEX_LOCK = threading.Lock()
 
 
-def _get_kb_root(settings: Settings) -> Path:
-    """Get KB root directory."""
-    return Path(settings.kb_root or str(settings.codex_memory_root / "kb")).expanduser().resolve()
-
-
 def _get_index_path(settings: Settings) -> Path:
     """Get KB index database path."""
     return Path(settings.kb_index_path or str(settings.codex_memory_root / "kb_index.sqlite")).expanduser().resolve()

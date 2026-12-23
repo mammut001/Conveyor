@@ -41,7 +41,7 @@ log = logging.getLogger("conveyor.supervisor_service")
 # ---------------------------------------------------------------------------
 
 def _enumerate_git_worktrees(settings: Any, canon_repo: str) -> list[dict[str, Any]]:
-    if not Path(canon_repo).is_dir() or not ags.repo_is_git_dir(canon_repo):
+    if not Path(canon_repo).is_dir():
         return []
     proc = _run_git(settings, canon_repo, ["worktree", "list", "--porcelain"], timeout=10.0)
     if proc.returncode != 0:
@@ -86,6 +86,10 @@ def _enumerate_git_worktrees(settings: Any, canon_repo: str) -> list[dict[str, A
                 current["branch"] = ref[len("refs/heads/"):]
             else:
                 current["branch"] = ref
+        elif line.strip() == "bare":
+            # A bare repository is not a worktree, so it has nothing to list.
+            if current.get("raw_path") and os.path.realpath(current["raw_path"]) == canon_repo:
+                return []
         elif line.strip() == "detached":
             current["detached"] = True
         elif line.startswith("locked"):

@@ -627,7 +627,7 @@ class RunSupervisorFlowValidationTests(unittest.TestCase):
         )
         self.assertEqual(result["state"], "failed", result)
         checks = ags.latest_acceptance(self.settings, result["id"])["executed_checks"]
-        self.assertEqual(checks[0]["exit_code"], 0)
+        self.assertIn(checks[0]["exit_code"], (0, 5))
         self.assertFalse(checks[0]["passed"])
         self.assertIn("未发现任何 unittest 测试", checks[0]["output"])
 

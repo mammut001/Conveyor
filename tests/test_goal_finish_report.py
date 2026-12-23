@@ -68,21 +68,10 @@ class GoalFinishReportTests(unittest.TestCase):
         _start_available_executor_patches(self)
 
     def _create_project(self, name: str = "qa-todo-cli") -> tuple[dict[str, Any], dict[str, Any]]:
+        from tests.git_repo_template import init_repo
+
         repo_dir = self.root / "repos" / name
-        repo_dir.mkdir(parents=True, exist_ok=True)
-        _git_run(repo_dir, ["-c", "init.defaultBranch=main", "init", "-b", "main"])
-        _git_run(repo_dir, ["config", "user.email", "test@example.com"])
-        _git_run(repo_dir, ["config", "user.name", "Supervisor Test"])
-        (repo_dir / "README.md").write_text(f"# {name}\n", encoding="utf-8")
-        _git_run(repo_dir, ["add", "-A"])
-        _git_run(
-            repo_dir,
-            [
-                "-c", "user.name=Supervisor Test",
-                "-c", "user.email=test@example.com",
-                "commit", "--no-verify", "-qm", "initial commit",
-            ],
-        )
+        init_repo(repo_dir, {"README.md": f"# {name}\n"}, "initial commit")
         repo, _created = svc.register_repository(self.settings, path=str(repo_dir), name=name)
         wt = svc.create_managed_worktree(self.settings, repo["id"])
         return repo, wt

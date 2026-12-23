@@ -17,14 +17,14 @@ from runner.types import Job, JobMode
 
 
 def _repo(path: Path, marker: str) -> Path:
-    path.mkdir(parents=True)
-    run = lambda *args: subprocess.run(["git", *args], cwd=path, check=True, capture_output=True)  # noqa: E731
-    run("init", "-b", "main")
-    run("config", "user.email", "test@example.com")
-    run("config", "user.name", "Conveyor Test")
-    (path / "README.md").write_text(f"{marker}\n", encoding="utf-8")
-    run("add", "README.md")
-    run("commit", "-m", "initial")
+    from tests.git_repo_template import init_repo
+
+    init_repo(
+        path,
+        {"README.md": f"{marker}\n"},
+        "initial",
+        user_name="Conveyor Test",
+    )
     return path.resolve()
 
 

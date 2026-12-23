@@ -58,15 +58,16 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _make_repo_and_worktree(tmp: Path) -> tuple[Path, Path, str]:
+    from tests.git_repo_template import init_repo
+
     repo = tmp / "projects" / "demo-repo"
-    repo.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", "-b", "main", cwd=repo)
-    _git("config", "user.email", "g1@test.local", cwd=repo)
-    _git("config", "user.name", "G1 Test", cwd=repo)
-    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
-    _git("add", "README.md", cwd=repo)
-    _git("commit", "-qm", "initial", cwd=repo)
-    head = _git("rev-parse", "HEAD", cwd=repo)
+    head = init_repo(
+        repo,
+        {"README.md": "# Demo\n"},
+        "initial",
+        user_name="G1 Test",
+        user_email="g1@test.local",
+    )
     wt = tmp / "tasks" / "worktrees" / "supervisor" / "sup-g1"
     wt.parent.mkdir(parents=True, exist_ok=True)
     _git("worktree", "add", "--detach", str(wt), head, cwd=repo)

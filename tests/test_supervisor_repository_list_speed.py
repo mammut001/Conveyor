@@ -16,6 +16,8 @@ if str(ROOT) not in sys.path:
 
 from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.runtime.models import SupervisorStateError
+from conveyor.agents.supervisor.runtime.worktree import _has_live_gitdir
 from conveyor.agents.supervisor.service import worktrees as worktrees_svc
 from conveyor.core.config import Settings
 from conveyor.core.transcript_store import TranscriptStore
@@ -49,13 +51,9 @@ def _make_settings(root: Path) -> Settings:
 
 
 def _init_git_repo(repo_dir: Path) -> None:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True)
-    (repo_dir / "README.md").write_text("# Test repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
+    from tests.git_repo_template import init_repo
+
+    init_repo(repo_dir, {"README.md": "# Test repo\n"}, "init", user_name="Test")
 
 
 def _insert_task_with_state(settings: Settings, task_id: str, repo_path: str, wt_path: str, state: str) -> None:
@@ -135,8 +133,8 @@ class RepositoryListSpeedTests(unittest.TestCase):
         canon_repo = self.repo["path"]
         canon_wt = ags._canonical_path(wt_path)
 
-        # With registered_paths given: skips repo_is_git_dir and registered_worktree_of,
-        # but still calls is_git_worktree.
+        # With registered_paths given: skips repo_is_git_dir, registered_worktree_of
+        # and is_git_worktree (git already listed the path; a file check is used instead).
         with (
             patch("conveyor.agents.supervisor.runtime.worktree.repo_is_git_dir") as m_repo,
             patch("conveyor.agents.supervisor.runtime.worktree.registered_worktree_of") as m_reg,
@@ -154,7 +152,7 @@ class RepositoryListSpeedTests(unittest.TestCase):
             self.assertEqual((ok, reason), (True, "ok"))
             self.assertEqual(m_repo.call_count, 0)
             self.assertEqual(m_reg.call_count, 0)
-            self.assertEqual(m_wt.call_count, 1)
+            self.assertEqual(m_wt.call_count, 0)
 
         # Not in registered_paths (including empty frozenset) is rejected.
         ok, reason = ags.validate_worktree(
@@ -269,10 +267,10 @@ class RepositoryListSpeedTests(unittest.TestCase):
 
         self.assertEqual(len(repos), 1)
         self.assertEqual(len(repos[0]["worktrees"]), 7)
-        # 2 (_enumerate_git_worktrees) + 2 (_detect_default_branch) + 6 (is_git_worktree) = 10.
+        # 1 (git worktree list) + 2 (_detect_default_branch); worktrees need no git call.
         self.assertEqual(
             len(recorded_cmds),
-            10,
+            3,
             f"expected 10 subprocesses, got {len(recorded_cmds)}: {recorded_cmds}",
         )
         self.assertEqual(m_has_active.call_count, 0)
@@ -453,6 +451,114 @@ class RepositoryListSpeedTests(unittest.TestCase):
         self.assertEqual(inserted["title"], "Created Title")
         self.assertEqual(inserted["archived"], 0)
         self.assertTrue(any(s.strip().upper().startswith("INSERT") for s in sql_log))
+
+
+class TargetIdentityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="conv-target-id-"))
+        self.repo_dir = self.tmp / "repo"
+        _init_git_repo(self.repo_dir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_uses_one_rev_parse_and_reports_head(self) -> None:
+        real_run = subprocess.run
+        cmds: list[list[str]] = []
+
+        def _counting_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(cmd, (list, tuple)):
+                cmds.append(list(cmd))
+            return real_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=_counting_run):
+            ident = ags.target_identity(str(self.repo_dir))
+
+        rev_parse = [c for c in cmds if "rev-parse" in c]
+        self.assertEqual(len(rev_parse), 1, f"expected one rev-parse, got {rev_parse}")
+        head = real_run(
+            ["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(ident["sha"], head)
+        self.assertEqual(len(ident["fingerprint"]), 64)
+        self.assertEqual(ags.target_identity(str(self.repo_dir)), ident)
+
+    def test_accepts_newline_in_worktree_path(self) -> None:
+        odd = self.tmp / "odd\nname"
+        _init_git_repo(odd)
+        ident = ags.target_identity(str(odd))
+        head = subprocess.run(
+            ["git", "-C", str(odd), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(ident["sha"], head)
+
+    def test_rejects_unborn_head(self) -> None:
+        empty = self.tmp / "empty"
+        subprocess.run(["git", "init", "-b", "main", str(empty)], check=True, capture_output=True)
+        with self.assertRaises(SupervisorStateError):
+            ags.target_identity(str(empty))
+
+    def test_rejects_subdirectory_of_repository(self) -> None:
+        sub = self.repo_dir / "sub"
+        sub.mkdir()
+        with self.assertRaises(SupervisorStateError):
+            ags.target_identity(str(sub))
+
+
+class LiveGitdirTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="conv-live-gitdir-"))
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_relative_gitdir_is_live_until_admin_dir_is_deleted(self) -> None:
+        admin = self.tmp / "admin"
+        admin.mkdir()
+        (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (self.wt / ".git").write_text("gitdir: ../admin\n", encoding="utf-8")
+        self.assertTrue(_has_live_gitdir(str(self.wt)))
+        shutil.rmtree(admin)
+        self.assertFalse(_has_live_gitdir(str(self.wt)))
+
+    def test_missing_dot_git_is_not_live(self) -> None:
+        self.assertFalse(_has_live_gitdir(str(self.wt)))
+
+    def test_garbage_dot_git_is_not_live(self) -> None:
+        (self.wt / ".git").write_bytes(b"\xff\xfe not a gitdir file")
+        self.assertFalse(_has_live_gitdir(str(self.wt)))
+        (self.wt / ".git").write_text("hello world\n", encoding="utf-8")
+        self.assertFalse(_has_live_gitdir(str(self.wt)))
+
+    def test_dot_git_directory_needs_head(self) -> None:
+        (self.wt / ".git").mkdir()
+        self.assertFalse(_has_live_gitdir(str(self.wt)))
+        (self.wt / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        self.assertTrue(_has_live_gitdir(str(self.wt)))
+
+
+class EnumerateGitWorktreesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="conv-enum-wt-"))
+        self.settings = _make_settings(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_plain_directory_has_no_worktrees(self) -> None:
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertEqual(worktrees_svc._enumerate_git_worktrees(self.settings, str(plain)), [])
+
+    def test_bare_repository_has_no_worktrees(self) -> None:
+        bare = self.tmp / "bare.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+        canon = ags._canonical_path(str(bare))
+        self.assertEqual(worktrees_svc._enumerate_git_worktrees(self.settings, canon), [])
 
 
 if __name__ == "__main__":

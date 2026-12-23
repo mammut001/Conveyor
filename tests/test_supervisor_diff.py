@@ -329,14 +329,10 @@ class TaskDiffPayloadTests(_DiffFixture):
 
     def test_worktree_outside_managed_root_is_refused(self) -> None:
         # The main repository root is a real git repo, but not a managed worktree.
+        from tests.git_repo_template import init_repo
+
         outside = self.root / "outside"
-        outside.mkdir()
-        _git(outside, "init", "-b", "main")
-        _git(outside, "config", "user.email", "test@example.com")
-        _git(outside, "config", "user.name", "Supervisor Test")
-        (outside / "keep.txt").write_text("outside\n", encoding="utf-8")
-        _git(outside, "add", "-A")
-        _git(outside, "commit", "-qm", "outside repo")
+        init_repo(outside, {"keep.txt": "outside\n"}, "outside repo")
 
         for raw_path in (self.repo_dir, outside):
             task_id = self._create_task(worktree_path=raw_path)

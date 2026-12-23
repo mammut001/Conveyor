@@ -682,7 +682,7 @@ class LoopTests(Case):
         backend.desktop.env["XAUTHORITY"] = str(auth)
 
         async def scenario():
-            with mock.patch.object(desktop_x11, "BROWSER_WAIT_SECONDS", 1.5):
+            with mock.patch.object(desktop_x11, "BROWSER_WAIT_SECONDS", 0.2):
                 await backend._prepare()
 
         asyncio.run(scenario())

@@ -11,7 +11,7 @@ from pathlib import Path
 
 _LOCK = threading.Lock()
 _CACHE_DIR: Path | None = None
-_TEMPLATES: dict[tuple[tuple[tuple[str, str], ...], str], tuple[Path, str]] = {}
+_TEMPLATES: dict[tuple[tuple[tuple[str, str], ...], str, str, str], tuple[Path, str]] = {}
 
 
 def _ensure_cache_dir() -> Path:
@@ -23,18 +23,23 @@ def _ensure_cache_dir() -> Path:
     return _CACHE_DIR
 
 
-def _build_template(files_key: tuple[tuple[str, str], ...], message: str) -> tuple[Path, str]:
+def _build_template(
+    files_key: tuple[tuple[str, str], ...],
+    message: str,
+    user_name: str,
+    user_email: str,
+) -> tuple[Path, str]:
     cache_dir = _ensure_cache_dir()
     template_dir = cache_dir / f"repo-{len(_TEMPLATES)}"
     template_dir.mkdir(parents=True)
     subprocess.run(["git", "init", "-b", "main", str(template_dir)], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(template_dir), "config", "user.email", "test@example.com"],
+        ["git", "-C", str(template_dir), "config", "user.email", user_email],
         check=True,
         capture_output=True,
     )
     subprocess.run(
-        ["git", "-C", str(template_dir), "config", "user.name", "Supervisor Test"],
+        ["git", "-C", str(template_dir), "config", "user.name", user_name],
         check=True,
         capture_output=True,
     )
@@ -53,15 +58,26 @@ def _build_template(files_key: tuple[tuple[str, str], ...], message: str) -> tup
     return template_dir, head
 
 
-def init_repo(repo_dir: Path, files: Mapping[str, str], message: str = "initial commit") -> str:
+def init_repo(
+    repo_dir: Path,
+    files: Mapping[str, str],
+    message: str = "initial commit",
+    user_name: str = "Supervisor Test",
+    user_email: str = "test@example.com",
+) -> str:
     """Copy a cached git repo containing ``files`` into ``repo_dir`` and return HEAD."""
     files_key = tuple(sorted(files.items()))
-    key = (files_key, message)
+    key = (files_key, message, user_name, user_email)
     with _LOCK:
         entry = _TEMPLATES.get(key)
         if entry is None:
-            entry = _build_template(files_key, message)
+            entry = _build_template(files_key, message, user_name, user_email)
             _TEMPLATES[key] = entry
         template_dir, head = entry
-    shutil.copytree(template_dir, repo_dir, symlinks=True)
+    dirs_exist_ok = False
+    if repo_dir.exists():
+        if not repo_dir.is_dir() or any(repo_dir.iterdir()):
+            raise FileExistsError(f"destination already exists and is not empty: {repo_dir}")
+        dirs_exist_ok = True
+    shutil.copytree(template_dir, repo_dir, symlinks=True, dirs_exist_ok=dirs_exist_ok)
     return head
