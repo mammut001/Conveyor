@@ -420,14 +420,10 @@ async def onboard_style_button(update: Update, context: ContextTypes.DEFAULT_TYP
 async def onboard_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if not await _guard(update):
         return ConversationHandler.END
-    # Write the default profile so the first-run nudge stops; keep an existing one.
+    # An empty profile stops the first-run nudge while leaving .env
+    # authoritative, so later OPERATOR_* edits still take effect.
     if not operator_profile_exists(settings):
-        save_operator_profile(settings, {
-            "operator_name": settings.operator_name,
-            "operator_language": settings.operator_language,
-            "operator_style": settings.operator_style,
-            "operator_standing": settings.operator_standing,
-        })
+        save_operator_profile(settings, {})
     await _reply(update, "Onboarding 取消。继续用 .env 默认值。")
     return ConversationHandler.END
 

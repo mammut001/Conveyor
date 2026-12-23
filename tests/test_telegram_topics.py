@@ -15,6 +15,7 @@ from conveyor.agents import agent_context as ac
 from conveyor.agents.agents import AgentStore
 from channel.telegram import TelegramChatOutbound, inbound_from_update, split_chat_thread
 from conveyor.core.config import Settings
+from conveyor.core.config import load_operator_profile, load_settings
 from personal_tools.long_term_memory import allowed_for
 from telegram.error import BadRequest
 from conveyor.channels import telegram_topics
@@ -178,6 +179,77 @@ class TelegramTopicsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replies, ["Onboarding 取消。继续用 .env 默认值。"])
         dispatch.assert_awaited_once()
         self.assertEqual(dispatch.await_args.args[0].text, "你好")
+
+    async def test_skip_leaves_env_authoritative(self) -> None:
+        bot = self._bot()
+        update = self._fake_update("/skip", chat_type="private", is_forum=False, is_topic_message=False, thread_id=None)
+        env = {
+            "TELEGRAM_BOT_TOKEN": "test-token",
+            "TELEGRAM_ALLOWED_USER_ID": "12345",
+            "CODEX_WORKSPACE_ROOT": str(self.settings.codex_workspace_root),
+            "CODEX_TASK_ROOT": str(self.settings.codex_task_root),
+            "CODEX_MEMORY_ROOT": str(self.settings.codex_memory_root),
+            "OPERATOR_STYLE": "terse",
+        }
+        with patch("conveyor.entrypoints.bot.settings", self.settings), \
+                patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot._reply", AsyncMock()), \
+                patch.dict(os.environ, env):
+            await bot.onboard_cancel(update, SimpleNamespace(user_data={}))
+            # /skip must not freeze the .env values it saw into operator.json.
+            self.assertEqual(load_operator_profile(self.settings.codex_memory_root), {})
+            os.environ["OPERATOR_STYLE"] = "detailed"
+            self.assertEqual(load_settings("/nonexistent").operator_style, "detailed")
+
+    async def test_multi_line_memo_stays_one_bullet(self) -> None:
+        """/memo keeps its newlines, but MEMORY.md is line-based: the note
+        must land as a single bullet, dedup, and move whole."""
+        from handlers.memo import handle_memo
+        from runner import CodexRunner
+        from tests.test_computer_dispatch import FakePort, _msg
+
+        body = "部署步骤\n先停服务\n## 注意\n再重启"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        worktree = Path(tmp.name) / "wt"
+        worktree.mkdir()
+        runner = CodexRunner(replace(
+            self.settings,
+            codex_task_root=Path(tmp.name) / "tasks",
+            codex_workspace_root=Path(tmp.name) / "ws",
+        ))
+
+        async def fake_classify(_text: str) -> str:
+            return "unfiled"
+
+        replies: list[str] = []
+        port = FakePort()
+
+        async def collect(_msg, text):
+            replies.append(text)
+            return "ph"
+
+        port.reply = collect
+        with patch.object(runner, "_ensure_today_worktree", AsyncMock(return_value=worktree)), \
+                patch.object(runner, "classify_memo", fake_classify):
+            await handle_memo(_msg(""), port, runner, text=f"记 {body}")
+            await handle_memo(_msg(""), port, runner, text=f"记 {body}")
+            await handle_memo(_msg(""), port, runner, text="记 另一条")
+        memory = (worktree / "MEMORY.md").read_text(encoding="utf-8")
+        self.assertTrue(replies[1].startswith("已存在"), replies)
+        self.assertEqual(memory.count("- 部署步骤"), 1, memory)
+        # A pasted "## " line stays inside the bullet, not a heading.
+        self.assertNotIn("\n## 注意", memory)
+        self.assertIn("再重启", runner._extract_section(memory, "unfiled"))
+
+        async def to_convention(text: str) -> str:
+            return "convention" if "部署" in text else "unfiled"
+
+        with patch.object(runner, "classify_memo", to_convention):
+            moved, count = await runner.reclassify_unfiled(memory)
+        self.assertEqual(count, 1)
+        self.assertIn("## convention\n- 部署步骤 先停服务 ## 注意 再重启", moved)
+        self.assertNotIn("先停服务", moved.split("## unfiled")[1])
 
     async def test_topics_bind_ignores_a_reply_thread_outside_a_forum_topic(self) -> None:
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USER_ID": "1001"}):
