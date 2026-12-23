@@ -179,6 +179,42 @@ class SessionSearchStoreTests(unittest.TestCase):
         sup_hits = self.store.search("Refactoring", channel="supwt-")
         self.assertEqual({h["session_id"] for h in sup_hits}, {sup_sid_1, sup_sid_2})
 
+    def test_hidden_rows_cannot_push_out_matching_ones(self) -> None:
+        # Newer archived, supervisor-worktree, other-channel and other-operator
+        # rows with the same phrase must not use up the whole read and hide the
+        # one web conversation the filters do allow.
+        visible_sid = session_identity("web", "rollout-1", "web-console")
+        self.store.append(
+            visible_sid, "user", "请检查部署回滚流程",
+            channel="web", operator_id="web-console", source_chat_id="rollout-1",
+        )
+        archived_sid = session_identity("web", "old-1", "web-console")
+        self.store.append(
+            archived_sid, "user", "部署回滚的旧记录",
+            channel="web", operator_id="web-console", source_chat_id="old-1",
+        )
+        self.assertTrue(self.store.archive_session(archived_sid))
+        for i in range(130):
+            sup_sid = session_identity("web", f"supwt-wt{i}", "web-console")
+            self.store.append(
+                sup_sid, "assistant", f"部署回滚 说明 {i}",
+                channel="web", operator_id="web-console", source_chat_id=f"supwt-wt{i}",
+            )
+            tg_sid = session_identity("telegram", f"tg-{i}", "web-console")
+            self.store.append(
+                tg_sid, "assistant", f"部署回滚 群聊 {i}",
+                channel="telegram", operator_id="web-console", source_chat_id=f"tg-{i}",
+            )
+            other_sid = session_identity("web", f"theirs-{i}", "someone-else")
+            self.store.append(
+                other_sid, "assistant", f"部署回滚 其他操作员 {i}",
+                channel="web", operator_id="someone-else", source_chat_id=f"theirs-{i}",
+            )
+
+        web_scoped = self.store.search("部署回滚", channel="web", operator_id="web-console")
+        self.assertEqual([h["session_id"] for h in web_scoped], [visible_sid])
+        self.assertIn("部署回滚", web_scoped[0]["snippet"])
+
     def test_operator_isolation(self) -> None:
         s_alice = session_identity("telegram", "c1", "alice")
         s_bob = session_identity("telegram", "c2", "bob")

@@ -135,6 +135,88 @@ class WebSessionTests(unittest.TestCase):
             self.assertEqual(wide[durable_id]["latest_job"]["metadata"], {"turn": 1})
             self.assertEqual(wide[job_only_id]["title"], "secret prompt")
 
+    def test_archived_or_deleted_conversation_does_not_return_as_job_only(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            now = datetime.now(timezone.utc).isoformat()
+            connection = queue._get_conn()
+            try:
+                with connection:
+                    for job_id, chat_id in (("q1", "archived-chat"), ("q2", "deleted-chat")):
+                        connection.execute(
+                            """INSERT INTO queued_jobs
+                               (id, operator_id, channel, chat_id, mode, prompt, state,
+                                created_at, updated_at, position, metadata_json)
+                               VALUES (?, 'operator', 'web', ?, 'run', 'prompt', 'completed', ?, ?, 0, '{}')""",
+                            (job_id, chat_id, now, now),
+                        )
+            finally:
+                connection.close()
+
+            store = get_transcript_store(settings)
+            archived_id = session_identity("web", "archived-chat", "operator")
+            deleted_id = session_identity("web", "deleted-chat", "operator")
+            for session_id, chat_id in ((archived_id, "archived-chat"), (deleted_id, "deleted-chat")):
+                store.append_turn(
+                    session_id, "hello", "world", channel="web",
+                    operator_id="operator", source_chat_id=chat_id,
+                )
+            control = WebControl(settings, runner, queue)
+            self.assertIn(archived_id, [item["id"] for item in control.list_sessions()])
+
+            self.assertTrue(control.archive_session(archived_id))
+            self.assertTrue(control.delete_session(deleted_id))
+            sessions = {item["id"]: item for item in control.list_sessions()}
+            self.assertNotIn(archived_id, sessions)
+            self.assertNotIn(deleted_id, sessions)
+            # Their jobs stay in the job list.
+            self.assertEqual({job["id"] for job in control.list_jobs(10)}, {"q1", "q2"})
+            # Deleting an already deleted conversation stays a no-op, not a comeback.
+            self.assertFalse(control.delete_session(deleted_id))
+            self.assertEqual({item["id"] for item in control.list_sessions()}, set())
+
+    def test_session_that_only_ever_had_jobs_still_shows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            now = datetime.now(timezone.utc).isoformat()
+            connection = queue._get_conn()
+            try:
+                with connection:
+                    connection.execute(
+                        """INSERT INTO queued_jobs
+                           (id, operator_id, channel, chat_id, mode, prompt, state,
+                            created_at, updated_at, position, metadata_json)
+                           VALUES ('q1', 'operator', 'web', 'task-only', 'run', 'task prompt',
+                                   'completed', ?, ?, 0, '{}')""",
+                        (now, now),
+                    )
+            finally:
+                connection.close()
+
+            control = WebControl(settings, runner, queue)
+            sessions = control.list_sessions()
+            self.assertEqual([item["id"] for item in sessions],
+                             [session_identity("web", "task-only", "operator")])
+            self.assertEqual(sessions[0]["message_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
