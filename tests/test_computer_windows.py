@@ -967,6 +967,11 @@ class SingleDigitGoalTest(unittest.TestCase):
             "点 1 然后打开计算器",
             "点 12",
             "按 3 次 5",
+            "点击3次刷新",
+            "按3次 Tab",
+            "点击 3 月",
+            "点击 3 号标签页",
+            "click 3 times",
             "open the calculator",
             "open Notes and press 5",
             "press 5 and then open the calculator",
@@ -984,6 +989,10 @@ class SingleDigitGoalTest(unittest.TestCase):
             ("open the calculator and press 5", "5"),
             ("Launch calculator, then click 7", "7"),
             ("switch to the calculator and press 9 and done", "9"),
+            ("点击数字 5 按钮", "5"),
+            ("只点击数字 7，不要点击其他按钮", "7"),
+            ("点击数字 7，不要点击其他按键", "7"),
+            ("click 5 only, do not click anything else", "5"),
         ):
             with self.subTest(goal=goal):
                 self.assertEqual(extract_single_digit_click_goal(goal), digit)
@@ -1006,6 +1015,37 @@ class TargetAppMatchTest(unittest.TestCase):
         self.assertIsNone(infer_target_app("musical"))
         self.assertEqual(infer_target_app("打开Notes"), "Notes")
         self.assertEqual(infer_target_app("open Notes"), "Notes")
+        # The opposite rule: a named app wins unless it is an ordinary phrase.
+        for goal, app in (
+            ("Observe Finder only, do not click", "Finder"),
+            ("Only observe Calendar, do not click", "Calendar"),
+            ("只观察 Apple Music，不要点击", "Apple Music"),
+            ("Quit Finder", "Finder"),
+            ("Close Preview", "Preview"),
+            ("Open Apple Music", "Apple Music"),
+            ("Open Mac Mail", "Mail"),
+            ("Search Notes for hello", "Notes"),
+            # A bundle name is an app, a domain is not.
+            ("打开 Notes.app", "Notes"),
+            ("Open Google Chrome.app", "Google Chrome"),
+            ("用 Safari.app 打开网页 example.org 看标题", "Safari"),
+            ("观察 Safari.app 当前窗口，不要点击", "Safari"),
+            ("Open Safari.go to apple.com", "Safari"),
+        ):
+            with self.subTest(goal=goal):
+                self.assertEqual(infer_target_app(goal), app)
+
+        for goal in (
+            "release notes",
+            "new mail",
+            "background music",
+            "print preview",
+            "finder.com",
+            "gmail.com",
+            "https://calendar.google.com",
+        ):
+            with self.subTest(goal=goal):
+                self.assertIsNone(infer_target_app(goal))
 
         with tempfile.TemporaryDirectory() as tmp:
             transport = LocalCuaTransport("cua-driver", settings=_settings(Path(tmp)))
