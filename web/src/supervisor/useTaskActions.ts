@@ -83,7 +83,7 @@ export function useTaskActions({
   setPendingByContext: Dispatch<SetStateAction<Record<string, PendingDispatch | null>>>
   setDataByContext: Dispatch<SetStateAction<Record<string, WorktreeDataSnapshot>>>
   loadContextData: (repo: SupervisorRepo, worktree: SupervisorWorktree, isPoll?: boolean) => Promise<void>
-  refreshRepositories: () => Promise<void>
+  refreshRepositories: (options?: { fresh?: boolean }) => Promise<void>
   selectedTask: SupervisorTask | null
   capabilities: SupervisorCapabilities | null
   setRetryPrepNote: Dispatch<SetStateAction<string>>
@@ -189,7 +189,7 @@ export function useTaskActions({
       void loadContextData(selectedRepo, selectedWorktree, false)
       // The sidebar badge reads GET /repositories: without this, worktree A keeps saying 可以开始
       // after its task started and the owner switched away.
-      void refreshRepositories()
+      void refreshRepositories({ fresh: true })
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || ''
       setDispatchErrorCode(code === 'executor_check_failed' ? code : '')
@@ -244,7 +244,7 @@ export function useTaskActions({
         }
       })
       // Unlock the sidebar badge for the worktree the task ran on, even if the owner moved on.
-      void refreshRepositories()
+      void refreshRepositories({ fresh: true })
     } catch (err) {
       setDispatchError(err instanceof Error ? err.message : '取消任务请求失败')
     } finally {
@@ -296,7 +296,7 @@ export function useTaskActions({
       }
       if (selectedRepo && selectedWorktree) {
         void loadContextData(selectedRepo, selectedWorktree, false)
-        void refreshRepositories()
+        void refreshRepositories({ fresh: true })
       }
     } catch (err) {
       setDispatchError(err instanceof Error ? err.message : '继续验收失败，请稍后再试')
