@@ -56,7 +56,12 @@ function systemStatus() {
 async function install(
   page: Page,
   items: Record<string, unknown>[],
-  extra?: { inbox?: Record<string, unknown>[]; draftStatus?: string },
+  extra?: {
+    inbox?: Record<string, unknown>[]
+    draftStatus?: string
+    onPost?: (path: string, body: Record<string, unknown>, route: Route) => Promise<boolean> | boolean
+    getItems?: () => Record<string, unknown>[]
+  },
 ) {
   const posted: Posted[] = []
   let polls = 0
@@ -88,11 +93,15 @@ async function install(
     if (path === '/api/browser/approvals') return json({ kill_switch: false, approvals: [] })
     if (path === '/api/approval-inbox' && method === 'GET') {
       polls += 1
-      return json({ items, counts: { total: items.length } })
+      const current = extra?.getItems ? extra.getItems() : items
+      return json({ items: current, counts: { total: current.length } })
     }
     if (method === 'POST') {
-      posted.push({ path, body: JSON.parse(request.postData() || '{}') })
-      return json({ ok: true, status: extra?.draftStatus || 'accepted' })
+      const body = JSON.parse(request.postData() || '{}')
+      posted.push({ path, body })
+      if (extra?.onPost && await extra.onPost(path, body, route)) return
+      const fallbackStatus = path.endsWith('/draft') ? 'sent' : path.endsWith('/reject') ? 'rejected' : 'accepted'
+      return json({ ok: true, status: extra?.draftStatus || fallbackStatus })
     }
     return json({})
   })
@@ -126,6 +135,8 @@ test('批准 shows the browser form it will submit, exactly as the server sent i
   await expect(row.locator('.pending-fields')).toContainText('****')
   await expect(row.locator('.pending-fields dd').nth(2)).toHaveText('第一行\n第二行')
   await expect(row).toContainText('hash-abc-123')
+  await expect(row.locator('.pending-hash')).toHaveCSS('color', 'rgb(100, 107, 120)')
+  await expect(row.locator('.pending-hash')).toHaveCSS('font-size', '12px')
   await expect(row.getByRole('img', { name: '批准前截取的页面截图' })).toHaveAttribute('src', screenshot)
 
   const approve = row.getByRole('button', { name: '批准', exact: true })
@@ -138,7 +149,11 @@ test('批准 shows the browser form it will submit, exactly as the server sent i
 
   // No preview: nothing to approve against, so the button is off and says why.
   const missing = page.locator('#pwa-review-g3-nopreview')
-  await expect(missing.locator('.pending-blocked')).toHaveText('预览数据缺失，不能批准；请拒绝后重新准备。')
+  const blocked = missing.locator('.pending-blocked')
+  await expect(blocked).toHaveText('预览数据缺失，不能批准；请拒绝后重新准备。')
+  await expect(blocked).toHaveCSS('color', 'rgb(180, 35, 24)')
+  await expect(blocked).toHaveCSS('font-size', '13px')
+  await expect(blocked).toHaveCSS('margin-top', '6px')
   await expect(missing.getByRole('button', { name: '批准', exact: true })).toBeDisabled()
 })
 
@@ -352,6 +367,139 @@ test('a push link scrolls to its row once; polling does not drag the owner back'
   await page.clock.fastForward(16_000)
   await expect.poll(() => polls()).toBeGreaterThan(pollsLater)
   expect(Math.abs(await second.evaluate(node => node.getBoundingClientRect().top) - secondTop)).toBeLessThan(4)
+})
+
+test('HTTP 200 relay statuses and G3 results are not recorded as bare 已批准', async ({ page }) => {
+  const responses: Record<string, Record<string, unknown>> = {
+    'r-decided': { id: 'r-decided', kind: 'relay', status: 'already_decided', result: '' },
+    'r-expired': { id: 'r-expired', kind: 'relay', status: 'expired', result: '' },
+    'r-kill': { id: 'r-kill', kind: 'relay', status: 'kill_switch_on', result: '' },
+    'r-unknown': { id: 'r-unknown', kind: 'relay', status: 'unknown', result: '' },
+    'r-unrecognized': { id: 'r-unrecognized', kind: 'relay', status: 'mystery_state', result: '' },
+    'g3-denied': { id: 'g3-denied', kind: 'tool', status: 'accepted', result: 'browser denied: g3_preview_mismatch' },
+    'g3-uncertain': {
+      id: 'g3-uncertain', kind: 'tool', status: 'accepted',
+      result: 'browser submit uncertain: needs_reconciliation; do not retry',
+    },
+  }
+  await install(page, [
+    approval('r-decided', { kind: 'relay', source: 'telegram', summary: '中继审批一' }),
+    approval('r-expired', { kind: 'relay', source: 'telegram', summary: '中继审批二' }),
+    approval('r-kill', { kind: 'relay', source: 'telegram', summary: '中继审批三' }),
+    approval('r-unknown', { kind: 'relay', source: 'telegram', summary: '中继审批四' }),
+    approval('r-unrecognized', { kind: 'relay', source: 'telegram', summary: '中继审批五' }),
+    approval('g3-denied', {
+      tool_name: 'browser.g3_dispatch', summary: '提交表单一',
+      g3_preview: g3Preview(), g3_hash: 'h1', g3_screenshot: screenshot,
+    }),
+    approval('g3-uncertain', {
+      tool_name: 'browser.g3_dispatch', summary: '提交表单二',
+      g3_preview: g3Preview(), g3_hash: 'h2', g3_screenshot: screenshot,
+    }),
+  ], {
+    onPost: async (path, _body, route) => {
+      const match = /^\/api\/approval-inbox\/([^/]+)\/approve$/.exec(path)
+      if (!match) return false
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(responses[match[1]]),
+      })
+      return true
+    },
+  })
+  await page.goto('/#pending')
+
+  await page.locator('#pwa-review-r-kill').getByRole('button', { name: '批准', exact: true }).click()
+  const killErr = page.locator('#pwa-review-r-kill .pending-row-error')
+  await expect(killErr).toContainText('紧急开关已开启，未执行')
+  await expect(killErr).toHaveCSS('color', 'rgb(180, 35, 24)')
+  await expect(killErr).toHaveCSS('font-size', '13px')
+  await expect(page.locator('#pwa-review-r-kill')).toHaveAttribute('data-open', 'true')
+
+  await page.locator('#pwa-review-r-unknown').getByRole('button', { name: '批准', exact: true }).click()
+  await expect(page.locator('#pwa-review-r-unknown .pending-row-error')).toContainText('审批状态未知，未执行')
+  await expect(page.locator('#pwa-review-r-unknown')).toHaveAttribute('data-open', 'true')
+
+  for (const id of ['r-decided', 'r-expired', 'r-unrecognized', 'g3-denied', 'g3-uncertain']) {
+    const row = page.locator(`#pwa-review-${id}`)
+    await row.getByRole('button', { name: '批准', exact: true }).click()
+    await expect(row).toHaveAttribute('data-open', 'false')
+  }
+  await page.locator('details.pending-history > summary').click()
+
+  await expect(page.locator('#pwa-review-r-decided .pending-outcome')).toHaveText('已在别处处理')
+  await expect(page.locator('#pwa-review-r-expired .pending-outcome')).toHaveText('已过期')
+  await expect(page.locator('#pwa-review-r-unrecognized .pending-outcome')).toHaveText('结果不确定')
+  await expect(page.locator('#pwa-review-g3-denied .pending-outcome')).toHaveText('未提交：browser denied: g3_preview_mismatch')
+  await expect(page.locator('#pwa-review-g3-uncertain .pending-outcome')).toHaveText('结果不确定，请勿重试：browser submit uncertain: needs_reconciliation; do not retry')
+})
+
+test('unreadable 200 draft responses stay uncertain, and live reconciliation overrides handled', async ({ page }) => {
+  let items: Record<string, unknown>[] = [
+    approval('draft-bad-send', {
+      summary: 'Outbound draft', tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: 'A', body: 'B' },
+      draft_hash: 'h-send', draft_card: true, arg: '[outbound draft]',
+      expires_at: '2026-12-31T00:00:00Z',
+    }),
+    approval('draft-bad-deny', {
+      summary: 'Outbound draft', tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: 'C', body: 'D' },
+      draft_hash: 'h-deny', draft_card: true, arg: '[outbound draft]',
+      expires_at: '2026-12-31T00:00:00Z',
+    }),
+    approval('draft-race', {
+      summary: 'Outbound draft', tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: 'E', body: 'F' },
+      draft_hash: 'h-race', draft_card: true, arg: '[outbound draft]',
+      expires_at: '2026-12-31T00:00:00Z',
+    }),
+  ]
+  await install(page, items, {
+    getItems: () => items,
+    onPost: async (path, _body, route) => {
+      if (path === '/api/approval-inbox/draft-bad-send/draft' || path === '/api/approval-inbox/draft-bad-deny/draft') {
+        await route.fulfill({ status: 200, contentType: 'text/html', body: '<html>truncated</html>' })
+        return true
+      }
+      if (path === '/api/approval-inbox/draft-race/draft') {
+        items = items.map(item => item.id === 'draft-race'
+          ? approval('draft-race', {
+            kind: 'reconciliation', source: 'chat', tool_name: 'email.send',
+            summary: 'Outbound status uncertain — inspect destination; do not retry',
+            arg: 'Sending or outcome uncertain; no automatic retry', editable: false, draft: null,
+          })
+          : item)
+        await route.fulfill({
+          status: 200, contentType: 'application/json',
+          body: JSON.stringify({ status: 'sent', result: 'Email sent' }),
+        })
+        return true
+      }
+      return false
+    },
+  })
+  await page.goto('/#pending')
+
+  const badSend = page.locator('#pwa-review-draft-bad-send')
+  await badSend.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(badSend.getByRole('alert')).toContainText('无法确认是否已经发出')
+  await expect(badSend).toHaveAttribute('data-open', 'true')
+  await expect(badSend.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
+
+  const badDeny = page.locator('#pwa-review-draft-bad-deny')
+  await badDeny.getByRole('button', { name: '拒绝发送', exact: true }).click()
+  await expect(badDeny.getByRole('alert')).toContainText('返回结果无法确认')
+  await expect(badDeny).toHaveAttribute('data-open', 'true')
+  await expect(badDeny).not.toContainText('已发送')
+  await expect(badDeny).not.toContainText('已拒绝')
+
+  const race = page.locator('#pwa-review-draft-race')
+  await race.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(race).toHaveAttribute('data-open', 'true')
+  await expect(race).toContainText('结果不确定，请到对方那里核对，不要重试。')
+  await expect(race.locator('.pending-outcome')).toHaveCount(0)
 })
 
 test('a link to a history row opens 历史 once, and closing it stays closed', async ({ page }) => {

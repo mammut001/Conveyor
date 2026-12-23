@@ -373,7 +373,8 @@ export function splitRows(rows: PendingRow[]): { open: PendingRow[]; history: Pe
 /** Force rows the user already handled into 历史, and keep ones the server dropped. */
 export function applyHandled(live: PendingRow[], handled: PendingRow[]): PendingRow[] {
   const outcomes = new Map(handled.map(row => [row.key, row.outcome || '已处理']))
-  const merged = live.map(row => outcomes.has(row.key)
+  // A live reconciliation incident means the outcome is uncertain; never hide it behind an earlier click.
+  const merged = live.map(row => outcomes.has(row.key) && !row.reconciliation
     ? { ...row, open: false, outcome: outcomes.get(row.key), primary: undefined, secondary: undefined }
     : row)
   const keys = new Set(merged.map(row => row.key))

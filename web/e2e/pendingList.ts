@@ -71,7 +71,7 @@ export async function exercisePendingList(page: Page): Promise<void> {
     if (decision && method === 'POST') {
       const id = decodeURIComponent(decision[1])
       state.approvals = state.approvals.filter(item => item.id !== id)
-      return json({ ok: true })
+      return json({ ok: true, status: decision[2] === 'approve' ? 'accepted' : 'rejected' })
     }
     if (path === '/api/supervisor/goals') {
       if (state.failGoals) return json({ error: 'database is locked' }, 500)
