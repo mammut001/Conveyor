@@ -18,10 +18,14 @@ const CONVEYOR_AGENT = {
 type Trackers = {
   jobsRequests: number
   sessionDetailRequests: number
+  takeoverRequests: number
 }
 
-async function install(page: Page): Promise<Trackers> {
-  const trackers: Trackers = { jobsRequests: 0, sessionDetailRequests: 0 }
+async function install(
+  page: Page,
+  options: { takeoverStatus?: Record<string, unknown> } = {},
+): Promise<Trackers> {
+  const trackers: Trackers = { jobsRequests: 0, sessionDetailRequests: 0, takeoverRequests: 0 }
 
   await page.addInitScript((tokenValue: string) => {
     localStorage.setItem('conveyor-token', tokenValue)
@@ -120,7 +124,10 @@ async function install(page: Page): Promise<Trackers> {
     if (path === '/api/approval-inbox') return json({ counts: { total: 0 }, items: [] })
     if (path === '/api/supervisor/goals') return json({ goals: [], count: 0 })
     if (path === '/api/supervisor/repositories') return json({ repositories: [] })
-    if (path === '/api/takeover/status') return json({ available: false })
+    if (path === '/api/takeover/status') {
+      trackers.takeoverRequests += 1
+      return json(options.takeoverStatus ?? { available: false })
+    }
     if (path === '/api/screen/status') return json({ enabled: false, available: false })
     return json({})
   })
@@ -175,5 +182,42 @@ test('对话 refreshes the session transcript every 15 s, not every 3 s (R79)', 
   // ~3 ticks: jobs keeps its 3 s poll, the transcript waits for the 5th tick.
   expect(trackers.jobsRequests).toBeGreaterThanOrEqual(2)
   expect(trackers.sessionDetailRequests).toBeLessThanOrEqual(1)
+})
+
+test('takeover polling stops while hidden and refreshes at once when visible', async ({ page }) => {
+  test.setTimeout(40_000)
+  const trackers = await install(page, {
+    takeoverStatus: {
+      enabled: true,
+      takeover: null,
+      privacy_mode: false,
+      closing: null,
+      transport: null,
+    },
+  })
+
+  await page.clock.install()
+  const firstTakeover = page.waitForResponse('**/api/takeover/status')
+  await page.goto('/')
+  await expect(page.locator('main.app-shell')).toBeVisible()
+  await firstTakeover
+  await page.clock.runFor(2000)
+  expect(trackers.takeoverRequests).toBeGreaterThanOrEqual(1)
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  trackers.takeoverRequests = 0
+  for (let i = 0; i < 30; i += 1) {
+    await page.clock.runFor(1000)
+  }
+  expect(trackers.takeoverRequests).toBe(0)
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => trackers.takeoverRequests, { timeout: 1500 }).toBe(1)
 })
 
