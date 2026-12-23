@@ -19,6 +19,16 @@ import type {
   WorktreeDraft,
 } from './types'
 
+function useScopedState<T>(contextKey: string, initial: T) {
+  const [byContext, setByContext] = useState<Record<string, T>>({})
+  const value = contextKey ? (byContext[contextKey] ?? initial) : initial
+  const setValue = useCallback((next: T) => {
+    if (!contextKey) return
+    setByContext(prev => ({ ...prev, [contextKey]: next }))
+  }, [contextKey])
+  return [value, setValue] as const
+}
+
 function buildRolesPayload(effectiveRoles: RoleOverrides) {
   const rolesPayload: Record<SupervisorRoleKey, { executor: string; model?: string }> = {
     analyst: {
@@ -56,8 +66,6 @@ export function useTaskActions({
   refreshRepositories,
   selectedTask,
   capabilities,
-  setDispatchError,
-  setDeployError,
   setRetryPrepNote,
 }: {
   apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
@@ -78,17 +86,18 @@ export function useTaskActions({
   refreshRepositories: () => Promise<void>
   selectedTask: SupervisorTask | null
   capabilities: SupervisorCapabilities | null
-  setDispatchError: Dispatch<SetStateAction<string>>
-  setDeployError: Dispatch<SetStateAction<string>>
   setRetryPrepNote: Dispatch<SetStateAction<string>>
 }) {
-  // Action busy/error states scoped to current context
-  const [dispatchBusy, setDispatchBusy] = useState(false)
+  // 派发 / 部署的进行中与失败都记在发起请求的那个工作目录上：切到别的目录看不到它的
+  // 错误和「正在派发」，切回来还在。
+  const [dispatchBusy, setDispatchBusy] = useScopedState(contextKey, false)
+  const [dispatchError, setDispatchError] = useScopedState(contextKey, '')
   // When the executor itself fails its pre-flight check the start is rejected with this code;
   // the error area then offers a shortcut to the 执行者 page instead of a bare sentence.
-  const [dispatchErrorCode, setDispatchErrorCode] = useState('')
+  const [dispatchErrorCode, setDispatchErrorCode] = useScopedState(contextKey, '')
   const [cancelBusyTaskId, setCancelBusyTaskId] = useState('')
-  const [deployBusy, setDeployBusy] = useState(false)
+  const [deployBusy, setDeployBusy] = useScopedState(contextKey, false)
+  const [deployError, setDeployError] = useScopedState(contextKey, '')
 
   const currentPending = contextKey ? (pendingByContext[contextKey] || null) : null
 
@@ -331,9 +340,11 @@ export function useTaskActions({
 
   return {
     dispatchBusy,
+    dispatchError,
     dispatchErrorCode,
     cancelBusyTaskId,
     deployBusy,
+    deployError,
     currentPending,
     handleCreateAndDispatch,
     handleCancelTask,

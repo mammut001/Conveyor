@@ -147,9 +147,6 @@ export function SupervisorWorkspace({
 
   const [pendingByContext, setPendingByContext] = useState<Record<string, PendingDispatch | null>>({})
 
-  const [dispatchError, setDispatchError] = useState('')
-  const [deployError, setDeployError] = useState('')
-
   const contextGenRef = useRef(0)
   const contextAbortRef = useRef<AbortController | null>(null)
   const goalInputRef = useRef<HTMLTextAreaElement>(null)
@@ -280,8 +277,6 @@ export function SupervisorWorkspace({
     userPickedContextRef.current = true
     contextGenRef.current += 1
     contextAbortRef.current?.abort()
-    setDispatchError('')
-    setDeployError('')
     setRetryPrepNote('')
     setMergeOpen(false)
     setHasActiveGoalInWorktree(false)
@@ -446,9 +441,11 @@ export function SupervisorWorkspace({
 
   const {
     dispatchBusy,
+    dispatchError,
     dispatchErrorCode,
     cancelBusyTaskId,
     deployBusy,
+    deployError,
     currentPending,
     handleCreateAndDispatch,
     handleCancelTask,
@@ -473,8 +470,6 @@ export function SupervisorWorkspace({
     refreshRepositories,
     selectedTask,
     capabilities,
-    setDispatchError,
-    setDeployError,
     setRetryPrepNote,
   })
 
