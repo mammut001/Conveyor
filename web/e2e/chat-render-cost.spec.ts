@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url'
 import { createServer, type ViteDevServer } from 'vite'
 
 type RenderEvent = { id: string; phase: string }
-type RcEvents = { rows: RenderEvent[]; list: RenderEvent[] }
+type RcEvents = {
+  rows: RenderEvent[]
+  list: RenderEvent[]
+  lastEventAt: number
+  markdownCount: number
+}
 type CallbackRecord = { name: string; gen: number; arg?: unknown }
 
 declare global {
@@ -115,7 +120,7 @@ const HARNESS_HTML = `<!doctype html>
   ShiftableDate.UTC = RealDate.UTC;
   window.Date = ShiftableDate;
 
-  window.__rcEvents = { rows: [], list: [] };
+  window.__rcEvents = { rows: [], list: [], lastEventAt: 0, markdownCount: 0 };
   const calls = [];
   let triggerRerender = () => {};
   let currentGen = 0;
@@ -164,7 +169,12 @@ function instrumentChatMessageRow(code: string, id: string): string | null {
       `const __RcProfiledRow = (props) =>
   __rcH(__RcProfiler, {
     id: props.message.id,
-    onRender: (pid, phase) => { window.__rcEvents?.rows.push({ id: pid, phase }); },
+    onRender: (pid, phase) => {
+      if (window.__rcEvents) {
+        window.__rcEvents.rows.push({ id: pid, phase });
+        window.__rcEvents.lastEventAt = performance.now();
+      }
+    },
   }, __rcH(ChatMessageRowInner, props));
 export const ChatMessageRow = memo(__RcProfiledRow);`,
     )
@@ -175,7 +185,12 @@ export const ChatMessageRow = memo(__RcProfiledRow);`,
     out += `\nexport function ChatMessageRow(props) {
   return __rcH(__RcProfiler, {
     id: props.message.id,
-    onRender: (pid, phase) => { window.__rcEvents?.rows.push({ id: pid, phase }); },
+    onRender: (pid, phase) => {
+      if (window.__rcEvents) {
+        window.__rcEvents.rows.push({ id: pid, phase });
+        window.__rcEvents.lastEventAt = performance.now();
+      }
+    },
   }, __rcH(__RcOrigRow, props));
 }\n`
     changed = true
@@ -187,7 +202,12 @@ export const ChatMessageRow = memo(__RcProfiledRow);`,
       `const __RcProfiledList = (props) =>
   __rcH(__RcProfiler, {
     id: '__list__',
-    onRender: (pid, phase) => { window.__rcEvents?.list.push({ id: pid, phase }); },
+    onRender: (pid, phase) => {
+      if (window.__rcEvents) {
+        window.__rcEvents.list.push({ id: pid, phase });
+        window.__rcEvents.lastEventAt = performance.now();
+      }
+    },
   }, __rcH(ChatMessageListInner, props));
 export const ChatMessageList = memo(__RcProfiledList);`,
     )
@@ -195,6 +215,26 @@ export const ChatMessageList = memo(__RcProfiledList);`,
   }
 
   return changed ? header + out : null
+}
+
+function instrumentMarkdownContent(code: string, id: string): string | null {
+  if (!id.replace(/\\/g, '/').endsWith('/src/components/MarkdownContent.tsx')) return null
+  if (!code.includes('export default function MarkdownContent(')) return null
+  return `import { useEffect as __rcUseEffect, createElement as __rcMdH } from 'react';
+${code.replace('export default function MarkdownContent(', 'function __RcOrigMarkdownContent(')}
+export default function MarkdownContent(props) {
+  __rcUseEffect(() => {
+    if (window.__rcEvents) {
+      window.__rcEvents.markdownCount += 1;
+      window.__rcEvents.lastEventAt = performance.now();
+    }
+    return () => {
+      if (window.__rcEvents) window.__rcEvents.markdownCount -= 1;
+    };
+  }, []);
+  return __rcMdH(__RcOrigMarkdownContent, props);
+}
+`
 }
 
 let viteServer: ViteDevServer
@@ -218,7 +258,7 @@ test.beforeAll(async () => {
     plugins: [{
       name: 'chat-render-cost-fixture',
       transform(code, id) {
-        const next = instrumentChatMessageRow(code, id)
+        const next = instrumentChatMessageRow(code, id) ?? instrumentMarkdownContent(code, id)
         return next ? { code: next, map: null } : null
       },
       configureServer(server) {
@@ -287,6 +327,8 @@ async function openAndWait(page: Page) {
   await page.goto(`${viteOrigin}/__chat_render_cost`)
   await expect(page.getByText('好的，建议先确认测试通过再合并。')).toBeVisible()
   await expect(page.locator('.transcript-message')).toHaveCount(7)
+  // FormattedText renders a Suspense fallback with the same text until lazy MarkdownContent commits.
+  await waitForMarkdownAndIdle(page)
   expect(pageErrors).toEqual([])
 }
 
@@ -304,17 +346,22 @@ async function readEvents(page: Page): Promise<RcEvents> {
   }))
 }
 
+async function waitForMarkdownAndIdle(page: Page) {
+  await page.waitForFunction(() => {
+    const expected = document.querySelectorAll('.formatted-text-flow').length
+    const events = window.__rcEvents
+    return expected > 0
+      && events.markdownCount >= expected
+      && events.lastEventAt > 0
+      && performance.now() - events.lastEventAt >= 500
+  }, undefined, { polling: 50 })
+}
+
 // Sending flips `busy`, which re-renders the task_suggestion row. On a loaded machine that
-// commit can still land after resetEvents(), so wait for two equal reads before resetting.
+// commit can still land after resetEvents(), so wait until profiler events go quiet.
 async function waitForRowEventsToSettle(page: Page) {
   await expect(page.locator('.chat-thinking')).toBeVisible()
-  let previous = -1
-  let current = (await readEvents(page)).rows.length
-  while (current !== previous) {
-    previous = current
-    await page.waitForTimeout(150)
-    current = (await readEvents(page)).rows.length
-  }
+  await waitForMarkdownAndIdle(page)
 }
 
 test('typing, parent re-renders, and SSE deltas do not re-render existing rows', async ({ page }) => {
