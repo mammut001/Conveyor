@@ -122,17 +122,17 @@ Body: `{}`
 
 ---
 
-## 6. Web Console UI (`ApprovalInboxPanel.tsx`)
+## 6. Web Console UI (`PendingPanel.tsx`)
 
-- **Tab Display**: The **Approvals** tab is rendered in the top navigation bar when `features.approval_inbox` is enabled.
-- **Pending Count Badge**: Automatically polls `GET /api/approval-inbox` every 5 seconds while visible, displaying total pending approvals.
-- **Card View**: Displays source badges (Chat, Routine, Webhook, Job), tool summary, routine name, timestamps, and formatted read-only fields.
-- **Edit Workflow**:
-  - Clicking **Edit** opens editable fields with live client-side validation hints.
-  - Clicking **Approve edited** displays a compact summary of modified fields (`field: old -> new`).
-  - Requires a second click (**Confirm approve edited**) to submit.
-- **Reject Safety**: Rejecting requires a two-click confirmation (**Reject** -> **Confirm reject**).
-- **Webhook Warning**: Items triggered by external webhooks display a prominent caution banner: `⚠️ Triggered by an external webhook - review carefully`.
+- **Navigation**: Approvals appear as rows (labelled `审批`) on the unified **待处理** page (`web/src/components/PendingPanel.tsx`, `web/src/pending/rows.ts`, `web/src/pending/actions.ts`) when `features.approval_inbox` is enabled. There is no separate Approvals tab.
+- **Polling & Badge**:
+  - While the **待处理** page is closed (`view !== 'pending'`) and the tab is visible and unlocked, `App.tsx` polls `GET /api/approval-inbox` every 5 seconds to update the approval count included in the **待处理** navigation badge.
+  - While the **待处理** page is open and the tab is visible, `PendingPanel.tsx` reloads `/api/approval-inbox` (along with inbox, goals, and browser approvals) every 15 seconds and reports the live count back to the badge (discarding older in-flight badge polls).
+- **Row View**: Shows the source label (`对话`, `定时任务`, `外部通知`, `任务`, `Telegram`, `飞书`, or the item's `routine_name`), summary/tool text, and timestamp. Additional fields (such as `kind`, `action`, `job_id`, `tool_name`, `danger`, `arg`, non-card `draft` fields, `routine_id`, `session_id`, `source`, `origin_channel`, `redacted`, `editable`, `expires_at`) are shown under **查看详情**. `browser.g3_dispatch` rows display the preview (method, target, source page, fields, SHA-256 hash, screenshot) and disable **批准** when preview data is missing. `kind === 'reconciliation'` rows are read-only with no **批准** / **拒绝** buttons.
+- **Outbound Draft Cards**: Items with `draft` and `draft_hash` render `OutboundDraftCard.tsx`, which lets the operator review or edit the card's fields and decide via `POST /api/approval-inbox/<id>/draft` (**发送**, optional **只保存为草稿**, **拒绝发送**).
+- **No Generic Argument Editor**: Apart from `OutboundDraftCard` (`draft_card` rows), the web console currently has no editor for approval arguments (no edit form or `draft`-editing flow wired to `POST /api/approval-inbox/<id>/approve`). **批准** approves the item as it stands (`approvalAsIsBody` sends `expected_arg` for `kind === 'tool'`, and `expected_hash` for `browser.g3_dispatch`). The backend edit API remains available so the owner can decide whether to restore a web editor.
+- **Reject Behaviour**: Clicking **拒绝** sends `POST /api/approval-inbox/<id>/reject` immediately with `{}` (single click, no confirmation step, and no `expected_arg`).
+- **Webhook Display**: Items with `source === 'webhook'` are labelled `外部通知` (unless a `routine_name` overrides the heading); there is currently no separate webhook caution banner.
 
 ---
 
