@@ -355,19 +355,18 @@ export default function App() {
     const signal = init?.signal || pollAbortRef.current.signal
     const cache = etagCacheRef.current
     const cacheable = CONDITIONAL_PATHS.has(path) && (init?.method || 'GET').toUpperCase() === 'GET'
-    const send = (conditional: boolean) => {
-      const etag = conditional ? cache.get(path)?.etag : undefined
-      return fetch(path, {
-        ...init,
-        signal,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(etag ? { 'If-None-Match': etag } : {}), ...(init?.headers || {}) },
-      })
-    }
-    let response = await send(cacheable)
+    // Read the entry once: a 304 means the body its ETag was sent for, not whatever
+    // an overlapping poll stored while this request was in flight.
+    const cached = cacheable ? cache.get(path) : undefined
+    const send = (etag?: string) => fetch(path, {
+      ...init,
+      signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(etag ? { 'If-None-Match': etag } : {}), ...(init?.headers || {}) },
+    })
+    let response = await send(cached?.etag)
     if (cacheable && response.status === 304) {
-      const cached = cache.get(path)
       if (cached) return cached.body as T
-      response = await send(false)
+      response = await send()
     }
     if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
     const body = await response.json().catch(() => ({}))
