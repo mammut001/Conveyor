@@ -875,6 +875,91 @@ class MergeUntrackedObstacleTests(_MergeFixture):
         self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
         self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
 
+    def test_stale_lock_leaving_merge_head_is_cleaned_with_merge_quit(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        source_sha = _head(self.wt_path)
+        lock = self.repo_dir / ".git" / "index.lock"
+        merge_head = self.repo_dir / ".git" / "MERGE_HEAD"
+        lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+        abort_rcs: list[int] = []
+        quit_rcs: list[int] = []
+
+        def _older_git_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_head.write_text(f"{source_sha}\n", encoding="utf-8")
+                return 128, "", "error: Unable to write index.\n"
+            result = real_git(settings, path, args, **kwargs)
+            if args[:2] == ["merge", "--abort"]:
+                abort_rcs.append(result[0])
+            elif args[:2] == ["merge", "--quit"]:
+                quit_rcs.append(result[0])
+            return result
+
+        try:
+            with patch.object(merge_mod, "_git", _older_git_merge):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
+            self.assertTrue(lock.exists())
+        finally:
+            lock.unlink(missing_ok=True)
+            merge_head.unlink(missing_ok=True)
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "merge_failed")
+        self.assertEqual(
+            exc.to_payload().get("error"),
+            "合并失败，已经撤销，主工作目录没有变化：error: Unable to write index.",
+        )
+        self.assertTrue(abort_rcs and abort_rcs[0] != 0, abort_rcs)
+        self.assertEqual(quit_rcs, [0])
+        self.assertFalse(merge_head.exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_failed_abort_and_quit_reports_merge_abort_failed(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        source_sha = _head(self.wt_path)
+        lock = self.repo_dir / ".git" / "index.lock"
+        merge_head = self.repo_dir / ".git" / "MERGE_HEAD"
+        lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+
+        def _stuck_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_head.write_text(f"{source_sha}\n", encoding="utf-8")
+                return 128, "", "error: Unable to write index.\n"
+            if args[:2] == ["merge", "--quit"]:
+                return 128, "", "fatal: unable to quit\n"
+            return real_git(settings, path, args, **kwargs)
+
+        try:
+            with patch.object(merge_mod, "_git", _stuck_merge):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
+            self.assertTrue(merge_head.exists())
+            self.assertTrue(lock.exists())
+        finally:
+            lock.unlink(missing_ok=True)
+            merge_head.unlink(missing_ok=True)
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 500)
+        self.assertEqual(exc.to_payload().get("code"), "merge_abort_failed")
+        error = exc.to_payload().get("error", "")
+        self.assertTrue(
+            error.startswith("合并失败，没能把主工作目录恢复原状，请手动检查并修复（"),
+            error,
+        )
+        self.assertIn("MERGE_HEAD", error)
+        self.assertIn("fatal: unable to quit", error)
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
     def test_timeout_during_merge_leaves_no_merge_head(self) -> None:
         self._worktree_change_committed()
         head_before = _head(self.repo_dir)
