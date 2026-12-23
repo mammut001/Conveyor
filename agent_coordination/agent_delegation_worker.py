@@ -101,6 +101,8 @@ async def poll_once(settings):
     if not enabled(settings):
         return 0
     from conveyor.agents import agents
+    if not db.has_open_items(settings, agents.WEB_OPERATOR):
+        return 0
     started = 0
     for info in agents.AgentStore(settings).list():
         if not enabled(settings):

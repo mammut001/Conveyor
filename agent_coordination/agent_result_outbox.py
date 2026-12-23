@@ -124,6 +124,15 @@ def _claim(settings, channel, *, now=None):
     if not configured(settings) or agent_security.killed(settings):
         return None
     now = time.time() if now is None else now
+    from conveyor.agents import agent_mailbox_db as mailbox_db
+    if not mailbox_db.has_rows(
+            settings, "agent_result_notifications",
+            """SELECT 1 FROM agent_result_notifications
+               WHERE channel=? AND
+               ((state IN ('pending','retry') AND next_attempt<=?)
+               OR (state='leased' AND lease_expires<=?))
+               LIMIT 1""", (channel, now, now)):
+        return None
     with _db(settings) as db:
         if agent_security.killed(settings):
             return None

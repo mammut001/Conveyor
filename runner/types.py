@@ -29,6 +29,86 @@ from typing import Awaitable, Callable
 ProgressCallback = Callable[[str], Awaitable[None]]
 
 
+class StreamedProse(str):
+    """Progress text whose assistant.delta event the runner stores itself."""
+
+
+# What redact_text recognises a secret by is partly what stands before it
+# (security/secrets.py): "Bearer ", "Authorization:" and "password:" / "token=" /
+# "api_key =" and the like, with whitespace around the separator. Redaction can
+# also swallow the separator, so such a key at the end of the text is held back.
+_SECRET_CONTEXT_TAIL = re.compile(
+    r"(?:authorization:\s*)?bearer\s*\Z"
+    r"|authorization:\s*\Z"
+    r"|(?:token|secret|password|api[_-]?key)\s*(?:[:=]\s*)?\Z",
+    re.IGNORECASE,
+)
+
+
+class RedactedProseBuffer:
+    """Redacts streamed prose as it arrives, keeping the last word back.
+
+    A secret split across two pieces is only recognisable once its whole word
+    has arrived, so the text after the last whitespace waits for the next
+    piece, a flush, or the cap. The cap matters for text without spaces
+    (Chinese, long URLs): past it everything but the last 200 characters is
+    released so the stream keeps moving.
+
+    Some secrets are recognised by the words before them ("password: x"), so
+    the raw text of the current line (at most CONTEXT_CHARS) is kept and the
+    whole line is redacted each time. Only the part not yet released is
+    returned. A key at the end ("password:", "Bearer") is held back as well,
+    because the redaction can swallow its separator.
+    """
+
+    MAX_HELD_CHARS = 400
+    KEEP_CHARS = 200
+    CONTEXT_CHARS = 2000
+
+    def __init__(self) -> None:
+        self._line = ""
+        self._cut = 0
+        self._released = ""
+
+    def feed(self, text: str) -> str:
+        """Add a piece and return the redacted text that is safe to store now."""
+        self._line += text
+        end = len(self._line)
+        cut = end
+        while cut and not self._line[cut - 1].isspace():
+            cut -= 1
+        if end - cut > self.MAX_HELD_CHARS:
+            cut = end - self.KEEP_CHARS
+        cut = max(cut, self._cut)
+        key = _SECRET_CONTEXT_TAIL.search(self._line, max(self._cut, cut - self.KEEP_CHARS), cut)
+        if key:
+            cut = key.start()
+        if cut == self._cut:
+            return ""
+        redacted = redact_text(self._line[:cut])
+        ready = self._after_released(redacted)
+        start = max(self._line.rfind("\n", 0, cut) + 1, end - self.CONTEXT_CHARS)
+        if start > 0:
+            self._line = self._line[start:]
+            cut -= start
+            redacted = redact_text(self._line[:cut])
+        self._cut = cut
+        self._released = redacted
+        return ready
+
+    def flush(self) -> str:
+        """Return the held-back text, redacted, and forget it."""
+        ready = self._after_released(redact_text(self._line))
+        self._line = self._released = ""
+        self._cut = 0
+        return ready
+
+    def _after_released(self, redacted: str) -> str:
+        # Later context can change what was redacted before; return only what
+        # follows the common part, so nothing is repeated and nothing leaks.
+        return redacted[len(os.path.commonprefix([self._released, redacted])):]
+
+
 DEFAULT_CODEX_SANDBOX = "workspace-write"
 
 

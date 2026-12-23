@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.redaction import truncate, redact_text
 from runner import CodexRunner, JobMode, JobState
+from runner.types import StreamedProse
 
 if TYPE_CHECKING:
     from handlers.job_queue import QueuedJob
@@ -305,8 +306,11 @@ async def _execute_codex_job(
 
     async def progress(message_text: str) -> None:
         nonlocal last_progress, edit_broken, compact_fallback_sent
+        # A runner that streams text also stores its assistant.delta event;
+        # truncate() below would drop the StreamedProse marker.
+        already_stored = isinstance(message_text, StreamedProse)
         outgoing = truncate(message_text)
-        if queue_job_id:
+        if queue_job_id and not already_stored:
             try:
                 from conveyor.agents.agent_events import emit_event
                 emit_event(
@@ -411,6 +415,13 @@ async def _execute_codex_job(
         job.external_id = queue_job_id
         from handlers.job_queue import get_job_queue
         get_job_queue().bind_runtime_job(queue_job_id, job)
+        # After bind_runtime_job: it rewrites the whole metadata_json, which
+        # would drop the owner written before it.
+        try:
+            from conveyor.core.runtime_control import bind_live_job
+            bind_live_job(runner.settings, queue_job_id, runner)
+        except Exception:
+            logger.debug("Could not bind execution owner for %s", queue_job_id, exc_info=True)
 
     # On Feishu, send a structured "job started" card right after
     # the runner accepts the job. The placeholder ("⏳ 收到，处理中…")
@@ -470,6 +481,12 @@ async def _execute_codex_job(
                                 job.external_id = queue_job_id
                                 from handlers.job_queue import get_job_queue
                                 get_job_queue().bind_runtime_job(queue_job_id, job)
+                                try:
+                                    from conveyor.core.runtime_control import bind_live_job
+                                    bind_live_job(runner.settings, queue_job_id, runner)
+                                except Exception:
+                                    logger.debug(
+                                        "Could not bind execution owner for %s", queue_job_id, exc_info=True)
                             continue
                         except Exception as retry_start_exc:
                             logger.warning("Retry start failed: %s", retry_start_exc)
@@ -609,6 +626,24 @@ class RecoveredOutboundPort:
     async def reply(self, msg: InboundMessage, text: str) -> str | None:
         return await self.send_new(msg, text)
 
+    async def _send_feishu_http(self, text: str | None = None, card: dict | None = None) -> str | None:
+        """Send without the live channel: the Feishu bot runs in another process."""
+        app_id = getattr(self.settings, "lark_app_id", "")
+        app_secret = getattr(self.settings, "lark_app_secret", "")
+        from conveyor.channels import feishu_text_api
+        loop = asyncio.get_running_loop()
+        if card is not None:
+            return await loop.run_in_executor(
+                None, feishu_text_api.send_card, app_id, app_secret, self.chat_id, card,
+            )
+        sent = await loop.run_in_executor(
+            None, feishu_text_api.send_text, app_id, app_secret, self.chat_id, text or "",
+        )
+        return "recovered-msg-id" if sent else None
+
+    def _feishu_http_configured(self) -> bool:
+        return bool(getattr(self.settings, "lark_app_id", "") and getattr(self.settings, "lark_app_secret", ""))
+
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:
         if self.channel == "telegram":
             from scripts.telegram_api import send_message
@@ -622,14 +657,15 @@ class RecoveredOutboundPort:
                 return None
         elif self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_new(msg, text)
-                else:
-                    logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
+                if self._feishu_http_configured():
+                    return await self._send_feishu_http(text=text)
+                logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
             except Exception:
                 logger.exception("Failed to send recovered feishu message")
         return None
@@ -640,12 +676,16 @@ class RecoveredOutboundPort:
     async def send_card(self, msg: InboundMessage, card: dict, *, reply_to: str | None = None) -> str | None:
         if self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_card(msg, card, reply_to=reply_to)
+                if self._feishu_http_configured():
+                    message_id = await self._send_feishu_http(card=card)
+                    if message_id:
+                        return message_id
             except Exception:
                 logger.exception("Failed to send recovered feishu card")
         from channel.feishu_cards import flatten_card_to_text

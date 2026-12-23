@@ -8,12 +8,15 @@ import http.client
 import json
 import logging
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.error import URLError
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
@@ -413,6 +416,58 @@ class TestRoutineRunner(unittest.TestCase):
                     self.assertEqual(rec["status"], status)
                     self.assertEqual(rec["output"], output)
                     self.assertEqual(tg_text, f"⏰ 定时任务「早报」（{label}）：\n\n{output}")
+
+    def test_feishu_delivery_outcomes(self):
+        self.settings.lark_app_id = "cli-test"
+        self.settings.lark_app_secret = "secret-test"
+        self.settings.routines_feishu_chat_id = "oc_test_chat"
+        r = routines.create_routine(
+            self.settings, name="飞书早报", schedule="0 8 * * *", prompt="总结进展",
+            deliver=["web", "feishu"],
+        )
+        answered = AsyncMock(return_value=(
+            "answered",
+            SimpleNamespace(body="一切正常", reason="", confidence="high", removed_links=0),
+        ))
+
+        async def _run(send):
+            with patch("handlers.chat.ask_chat", new=answered), \
+                 patch("conveyor.automation.routines.send_text", new=send):
+                return await routines.run_routine_now(self.settings, r["id"])
+
+        rec = asyncio.run(_run(MagicMock(return_value=True)))
+        self.assertEqual(rec["delivery"]["feishu"], "ok")
+        rec = asyncio.run(_run(MagicMock(return_value=False)))
+        self.assertEqual(rec["delivery"]["feishu"], "error: send failed")
+        rec = asyncio.run(_run(MagicMock(side_effect=URLError("no route"))))
+        self.assertEqual(rec["delivery"]["feishu"], "error: URLError")
+
+    def test_feishu_delivery_does_not_load_the_sdk(self):
+        script = f"""
+import asyncio, sys, tempfile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from conveyor.automation import routines
+
+settings = SimpleNamespace(
+    codex_memory_root=tempfile.mkdtemp(), user_timezone="America/Toronto",
+    routines_enabled=True, lark_app_id="cli-test", lark_app_secret="secret-test",
+    routines_feishu_chat_id="oc_test_chat",
+)
+r = routines.create_routine(settings, "飞书", "0 8 * * *", "p", deliver=["feishu"])
+answered = AsyncMock(return_value=("answered", SimpleNamespace(body="ok", reason="")))
+with patch("handlers.chat.ask_chat", new=answered), \\
+     patch("conveyor.automation.routines.send_text", new=AsyncMock(return_value=True)):
+    rec = asyncio.run(routines.run_routine_now(settings, r["id"]))
+assert rec["delivery"]["feishu"] == "ok", rec["delivery"]
+print("lark_oapi" in sys.modules)
+"""
+        root = Path(__file__).resolve().parents[1]
+        out = subprocess.run(
+            [sys.executable, "-c", script], cwd=root, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True,
+        ).stdout.strip().splitlines()[-1]
+        self.assertEqual(out, "False")
 
     def test_notification_text(self):
         self.assertEqual(

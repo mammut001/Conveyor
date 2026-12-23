@@ -162,13 +162,9 @@ class FeishuRelayNotifier:
         app_secret = getattr(self.settings, "lark_app_secret", None)
         if not app_id or not app_secret:
             return None
-        token_url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
-        token_payload = json.dumps({"app_id": app_id, "app_secret": app_secret}).encode("utf-8")
-        req = urllib.request.Request(token_url, data=token_payload, headers={"Content-Type": "application/json"}, method="POST")
+        from conveyor.channels.feishu_text_api import tenant_access_token
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                tok_data = json.load(resp)
-            return tok_data.get("tenant_access_token")
+            return tenant_access_token(app_id, app_secret) or None
         except Exception:
             logger.debug("Failed to get Feishu tenant access token", exc_info=True)
             return None

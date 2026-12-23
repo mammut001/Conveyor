@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import sys
 from pathlib import Path
 import tempfile
@@ -21,9 +22,10 @@ from runner.pi_agent import (
     normalize_pi_model,
     pi_api_key_env,
 )
+from conveyor.core.redaction import redact_text
 from runner.operators import run as run_ops
 from runner.providers import create_agent_backend, create_runtime_runner
-from runner.types import Job, JobMode, JobState
+from runner.types import Job, JobMode, JobState, RedactedProseBuffer, StreamedProse
 from conveyor.web.web_chat import WebChatPort, run_web_chat
 
 
@@ -830,6 +832,276 @@ class PiBackendTests(unittest.TestCase):
             self.assertFalse(end.thinking)
             self.assertEqual(end.progress, "")
             self.assertEqual(end.kind, "")
+
+
+class RedactedProseBufferTests(unittest.TestCase):
+    """The buffer redacts what it stores and still returns every character."""
+
+    SECRET = "sk-abcdefghijklmnopqrstuvwxyz012345"
+
+    def test_secret_split_at_every_position_is_redacted(self) -> None:
+        text = f"key {self.SECRET} done"
+        for cut in range(1, len(self.SECRET)):
+            with self.subTest(cut=cut):
+                buffer = RedactedProseBuffer()
+                stored = buffer.feed(text[: cut + 4]) + buffer.feed(text[cut + 4:])
+                stored += buffer.flush()
+                self.assertNotIn("abcdefghijklmnop", stored)
+                self.assertEqual(stored, redact_text(text))
+
+    # (text, secret value, words that must survive)
+    LABELLED = (
+        ("password: hunter2secret ok", "hunter2secret", ("password", "ok")),
+        ("Authorization: Bearer abcdefghijklmnop1234 ok", "abcdefghijklmnop1234", ("Authorization", "ok")),
+        ("API_KEY = sk-abcdefghijklmnopqrstuvwxyz123456 done", "abcdefghijklmnop", ("API_KEY", "done")),
+        ("use sk-abcdefghijklmnopqrstuvwxyz123456 now", "abcdefghijklmnop", ("use", "now")),
+        (
+            "password: hunter2secret ok\nthen Bearer abcdefghijklmnop1234 end\n",
+            "hunter2secret",
+            ("password", "ok", "then", "end"),
+        ),
+    )
+
+    @staticmethod
+    def _stream(pieces: list[str]) -> str:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed(piece) for piece in pieces)
+        return stored + buffer.flush()
+
+    def test_secret_labelled_by_the_words_before_it_is_redacted(self) -> None:
+        for text, secret, words in self.LABELLED:
+            splits = [[text[:cut], text[cut:]] for cut in range(len(text) + 1)]
+            for pieces in [*splits, list(text)]:
+                with self.subTest(text=text, pieces=pieces[:2]):
+                    stored = self._stream(pieces)
+                    self.assertNotIn(secret, stored)
+                    self.assertNotIn("abcdefghijklmnop1234", stored)
+                    for word in words:
+                        self.assertIn(word, stored)
+                    self.assertEqual(stored, redact_text(text))
+
+    def test_prose_comes_out_unchanged(self) -> None:
+        for text in ("今天天气很好，我们去公园玩。\n\n第二段 has English too.\n  indented\n", "Plain words, one by one.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._stream(list(text)), text)
+                self.assertEqual(self._stream([text[:7], text[7:]]), text)
+
+    def test_long_paragraph_starts_to_come_out_before_it_ends(self) -> None:
+        buffer = RedactedProseBuffer()
+        paragraph = "lorem ipsum dolor sit amet " * 400
+        stored = "".join(buffer.feed(paragraph[i:i + 10]) for i in range(0, len(paragraph), 10))
+        self.assertGreater(len(stored), len(paragraph) // 2)
+        self.assertEqual(stored + buffer.flush(), paragraph)
+
+    def test_context_stays_bounded_on_a_long_line(self) -> None:
+        seen: list[int] = []
+
+        def counting_redact(text: str) -> str:
+            seen.append(len(text))
+            return redact_text(text)
+
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", counting_redact):
+            for _ in range(2000):
+                buffer.feed("word ")
+        self.assertLessEqual(max(seen), buffer.CONTEXT_CHARS + len("word "))
+
+    def test_changed_redaction_is_never_repeated(self) -> None:
+        # Redaction that rewrites text released earlier: only the part after
+        # the common prefix comes out.
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", lambda text: text.replace("a b", "X")):
+            self.assertEqual(buffer.feed("a "), "a ")
+            self.assertEqual(buffer.feed("b "), "X ")
+
+    def test_text_without_spaces_is_not_held_for_ever(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed("中" * 100) for _ in range(10))
+        tail = buffer.flush()
+        self.assertGreaterEqual(len(stored), 1000 - buffer.MAX_HELD_CHARS)
+        self.assertLessEqual(len(tail), buffer.MAX_HELD_CHARS)
+        self.assertEqual(stored + tail, "中" * 1000)
+
+    def test_newline_only_pieces_survive(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = buffer.feed("第一行\n") + buffer.feed("\n") + buffer.feed("\n第二行\n")
+        self.assertEqual(stored + buffer.flush(), "第一行\n\n\n第二行\n")
+
+    def test_final_flush_returns_the_held_word_once(self) -> None:
+        buffer = RedactedProseBuffer()
+        self.assertEqual(buffer.feed("hello wor"), "hello ")
+        self.assertEqual(buffer.flush(), "wor")
+        self.assertEqual(buffer.flush(), "")
+
+
+class PiStreamedProsePersistenceTests(unittest.TestCase):
+    """One assistant.delta row per batch, and the live text is not repeated."""
+
+    def _job(self, tmp: Path, settings: Settings) -> Job:
+        return Job(
+            "job-streamed",
+            JobMode.RUN,
+            "写一段话",
+            "unused",
+            state=JobState.RUNNING,
+            worktree_path=settings.codex_workspace_root,
+            log_path=settings.codex_task_root / "job.log",
+            final_message_path=settings.codex_task_root / "final.txt",
+            external_id="queue-job-1",
+        )
+
+    @staticmethod
+    def _delta(text: str) -> dict:
+        return {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}}
+
+    def _rows(self, settings: Settings) -> list[sqlite3.Row]:
+        db = Path(settings.codex_memory_root) / "state" / "job_queue.sqlite3"
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return conn.execute(
+                "SELECT kind, payload_json FROM agent_events WHERE job_id = ? ORDER BY sequence",
+                ("queue-job-1",),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    def _delta_rows(self, settings: Settings) -> list[str]:
+        return [
+            json.loads(row["payload_json"])["text"]
+            for row in self._rows(settings)
+            if row["kind"] == "assistant.delta"
+        ]
+
+    def test_deltas_around_a_tool_are_stored_once_and_in_order(self) -> None:
+        before = "先检查一下" + "，然后继续" * 18
+        after = "，再看这里" + "，最后收尾" * 18
+        pieces_before = [before[i:i + 3] for i in range(0, len(before), 3)]
+        pieces_after = [after[i:i + 3] for i in range(0, len(after), 3)]
+        pieces = pieces_before + pieces_after
+        self.assertGreaterEqual(len(pieces), 50)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            events = [
+                *(self._delta(piece) for piece in pieces_before),
+                {
+                    "type": "tool_execution_start", "toolName": "bash",
+                    "toolCallId": "call-1", "args": {"command": "ls"},
+                },
+                {"type": "tool_execution_end", "toolCallId": "call-1"},
+                *(self._delta(piece) for piece in pieces_after),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": before + after}]}]},
+            ]
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-streamed", events))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.0):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            rows = self._rows(settings)
+            deltas = [json.loads(row["payload_json"])["text"] for row in rows
+                      if row["kind"] == "assistant.delta"]
+            self.assertLess(len(deltas), len(pieces))
+            tool_at = next(i for i, row in enumerate(rows) if row["kind"] == "tool.started")
+            before_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[:tool_at]
+                                  if row["kind"] == "assistant.delta")
+            after_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[tool_at + 1:]
+                                 if row["kind"] == "assistant.delta")
+            self.assertEqual(before_text, before)
+            self.assertEqual(after_text, after)
+
+    def test_killed_run_stores_the_last_piece(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            script = tmp / "fake-pi-killed"
+            script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, signal, sys, time\n"
+                "sys.stdin.read()\n"
+                "def delta(text):\n"
+                "    print(json.dumps({'type': 'message_update', "
+                "'assistantMessageEvent': {'type': 'text_delta', 'delta': text}}), flush=True)\n"
+                "delta('写到一半')\n"
+                "time.sleep(0.05)\n"
+                "delta('，最后一句')\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            backend.pi_bin = str(script)
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, -9)
+            # Whatever the throttle did, the tail must be in the stored rows.
+            deltas = self._delta_rows(settings)
+            self.assertEqual("".join(deltas), "写到一半，最后一句")
+            self.assertTrue(deltas[-1].endswith("最后一句"))
+
+    def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
+        pieces = ["先看这个密钥 sk-ab", "cdefghijklmnopqrstuvwxyz0123 然后继续"]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            # The gap makes the throttle flush between the two halves, which
+            # is where a secret used to end up stored in pieces.
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-split-secret", [
+                self._delta(pieces[0]),
+                0.15,
+                self._delta(pieces[1]),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": full}]}]},
+            ]))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            stored = "".join(self._delta_rows(settings))
+            self.assertEqual(stored, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", stored)
+
+    def test_progress_text_is_a_streamed_prose_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-marker", [
+                self._delta(" 缩进保留"),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": " 缩进保留"}]}]},
+            ]))
+            job = self._job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            prose = [u for u in updates if u.endswith(" ▍")]
+            self.assertTrue(prose)
+            for update in prose:
+                self.assertIsInstance(update, StreamedProse)
+                self.assertEqual(update, " 缩进保留 ▍")
+            # The cursor text is unchanged: the web port strips exactly " ▍".
+            self.assertEqual(updates[-1], " 缩进保留 ▍")
+
 
 class PiSystemPromptTests(unittest.TestCase):
     def test_system_prompt_names_the_workspace(self) -> None:
