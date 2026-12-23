@@ -583,6 +583,17 @@ class RecordingPort:
         self._record(text)
         return await self._inner.edit_progress(msg, placeholder_id, text)
 
+    async def deliver_final(self, msg: Any, placeholder_id: str, text: str) -> Any:
+        self._record(text)
+        return await self._inner.deliver_final(msg, placeholder_id, text)
+
+    async def send_failure(self, msg: Any, text: str) -> Any:
+        self._record(text)
+        return await self._inner.send_failure(msg, text)
+
+    async def note_queued(self, msg: Any, text: str) -> Any:
+        return await self._inner.note_queued(msg, text)
+
 
 _JOB_TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
 

@@ -39,7 +39,7 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from channel.types import InboundMessage, OutboundPort
+from channel.types import InboundMessage, OutboundPort, port_defines
 from conveyor.core.redaction import truncate, redact_text
 from runner import CodexRunner, JobMode, JobState
 
@@ -218,9 +218,8 @@ async def submit_codex_job(
 
 async def _note_queued(port: OutboundPort, msg: InboundMessage, text: str) -> None:
     """Tell the user the job is queued without treating that as the final reply."""
-    note = getattr(port, "note_queued", None)
-    if note is not None:
-        await note(msg, text)
+    if port_defines(port, "note_queued"):
+        await port.note_queued(msg, text)
     else:
         await port.reply(msg, text)
 
@@ -459,7 +458,7 @@ async def _execute_codex_job(
                         retried_quota = True
                         next_label = next_worker.get("label") or next_worker.get("id") or "执行者"
                         retry_notice = f"当前执行者额度用完，已换用 {next_label} 重试"
-                        if hasattr(port, "note_queued"):
+                        if port_defines(port, "note_queued"):
                             # A notice, not the reply: the retried job's answer still lands.
                             await port.note_queued(msg, retry_notice)
                         elif hasattr(port, "send_new"):
@@ -494,7 +493,7 @@ async def _execute_codex_job(
         # message. Same logic for the error and last_progress
         # branches below.
         summary_truncated = truncate(summary)
-        if callable(getattr(type(port), "deliver_final", None)):
+        if port_defines(port, "deliver_final"):
             # Progress lines are status only there, so the answer needs its
             # own delivery even when it matches the last progress text;
             # deliver_final drops a repeat of a final it already stored.
@@ -515,7 +514,7 @@ async def _execute_codex_job(
     elif job.error:
         err_truncated = truncate(redact_text(job.error), 3500)
         final_answer = f"[error] {err_truncated}"
-        if err_truncated.strip() != last_progress.strip():
+        if port_defines(port, "deliver_final") or err_truncated.strip() != last_progress.strip():
             if is_feishu:
                 try:
                     from channel.feishu_cards import job_failed_card
@@ -526,13 +525,12 @@ async def _execute_codex_job(
                 except Exception:
                     logger.debug("Feishu job_failed_card failed", exc_info=True)
                     await port.send_new(msg, err_truncated)
-            else:
+            elif port_defines(port, "send_failure"):
                 # Ports that can mark a failure (the web console) get it as one, so the
                 # page shows an error card from the run's state instead of guessing.
-                if callable(getattr(type(port), "send_failure", None)):
-                    await port.send_failure(msg, err_truncated)
-                else:
-                    await port.send_new(msg, err_truncated)
+                await port.send_failure(msg, err_truncated)
+            else:
+                await port.send_new(msg, err_truncated)
     elif last_progress and last_progress != PLACEHOLDER_TEXT:
         final_answer = last_progress
         await port.send_new(msg, last_progress)

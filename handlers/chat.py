@@ -28,7 +28,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Literal
 
-from channel.types import InboundMessage, OutboundPort, ReplyContext
+from channel.types import InboundMessage, OutboundPort, ReplyContext, port_defines
 from handlers.chat_answer import (  # noqa: F401
     ESCALATE_TOKEN,
     SEARCH_TOKEN,
@@ -201,7 +201,7 @@ def _provider_error_text(exc: Exception) -> str:
 async def _deliver_final(port: OutboundPort, msg: InboundMessage, placeholder: str, text: str) -> bool:
     """Deliver the answer. Ports that must tell an answer from a status line
     get an explicit call; the rest edit the placeholder as before."""
-    if callable(getattr(type(port), "deliver_final", None)):
+    if port_defines(port, "deliver_final"):
         return await port.deliver_final(msg, placeholder, text)
     return await port.edit_progress(msg, placeholder, text)
 
