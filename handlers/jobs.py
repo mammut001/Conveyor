@@ -419,7 +419,7 @@ async def _execute_codex_job(
         # would drop the owner written before it.
         try:
             from conveyor.core.runtime_control import bind_live_job
-            bind_live_job(runner.settings, queue_job_id)
+            bind_live_job(runner.settings, queue_job_id, runner)
         except Exception:
             logger.debug("Could not bind execution owner for %s", queue_job_id, exc_info=True)
 
@@ -483,7 +483,7 @@ async def _execute_codex_job(
                                 get_job_queue().bind_runtime_job(queue_job_id, job)
                                 try:
                                     from conveyor.core.runtime_control import bind_live_job
-                                    bind_live_job(runner.settings, queue_job_id)
+                                    bind_live_job(runner.settings, queue_job_id, runner)
                                 except Exception:
                                     logger.debug(
                                         "Could not bind execution owner for %s", queue_job_id, exc_info=True)

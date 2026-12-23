@@ -38,12 +38,22 @@ def create_runtime_runner(settings: Any, provider: str | None = None) -> CodexRu
 
     if use_pool:
         from runner.pooled import PooledRunner
-        return PooledRunner(settings)
-    selected = (provider or backend_env or "codex").strip().lower()
-    if selected in {"", "codex"}:
-        return CodexRunner(settings)
-    if selected in {"claude", "claude-code"}:
-        return ClaudeCodeBackend(settings)
-    if selected in {"pi", "pi-agent", "pi_agent"}:
-        return PiBackend(settings)
-    raise ValueError(f"Unsupported agent backend: {selected}. Expected one of: {', '.join(SUPPORTED_BACKENDS)}")
+        runner: CodexRunner = PooledRunner(settings)
+    else:
+        selected = (provider or backend_env or "codex").strip().lower()
+        if selected in {"", "codex"}:
+            runner = CodexRunner(settings)
+        elif selected in {"claude", "claude-code"}:
+            runner = ClaudeCodeBackend(settings)
+        elif selected in {"pi", "pi-agent", "pi_agent"}:
+            runner = PiBackend(settings)
+        else:
+            raise ValueError(
+                f"Unsupported agent backend: {selected}. "
+                f"Expected one of: {', '.join(SUPPORTED_BACKENDS)}")
+    # Pool members and throwaway backends are CodexRunner subclasses and
+    # register from their constructor; the entrypoint's own runner must be the
+    # one job lookups use.
+    from conveyor.core.runtime_control import register_runtime_runner
+    register_runtime_runner(runner, primary=True)
+    return runner

@@ -32,6 +32,14 @@ class FailingRunner(FakeRunner):
         raise RuntimeError("cancel failed")
 
 
+class RegisteringRunner(FakeRunner):
+    """A backend like PiBackend or a pool member: it registers on construction."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(job_id)
+        runtime_control.register_runtime_runner(self)
+
+
 class RuntimeControlTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -201,11 +209,14 @@ class LiveBindingTests(unittest.TestCase):
         self.addCleanup(runtime_control._controls.pop, key, None)
         self.settings = SimpleNamespace(codex_memory_root=self.root)
         self.runner = FakeRunner("q1")
-        runtime_control.register_runtime_runner(self.runner)
         self.addCleanup(self._reset_globals)
+        # Another module may have left a runner registered; start from clean.
+        self._reset_globals()
+        runtime_control.register_runtime_runner(self.runner)
 
     def _reset_globals(self) -> None:
         runtime_control._live_command_tasks.clear()
+        getattr(runtime_control, "_watch_targets", {}).clear()
         getattr(runtime_control, "_bound_jobs", set()).clear()
         getattr(runtime_control, "_last_touch_at", {}).clear()
         runtime_control._touch_clock = time.monotonic
@@ -276,6 +287,64 @@ class LiveBindingTests(unittest.TestCase):
         self.assertEqual(self.control.binds, 2)
         self.assertEqual(self.control.owner_for_job("missing"), runtime_control.runtime_owner_id())
 
+    def test_a_switch_to_another_runner_while_the_old_watcher_sleeps_rebinds(self) -> None:
+        """A quota retry restarts the job on another worker under the same id.
+
+        The old watcher is still sleeping when the retry binds, so it takes the
+        'already bound' path and keeps a watcher that polls a runner with no
+        current job: it exits, and the cancel command is never claimed.
+        """
+        other = FakeRunner("q1")
+
+        async def scenario():
+            runtime_control.bind_live_job(self.settings, "q1", self.runner)
+            first = runtime_control._live_command_tasks["q1"]
+            await asyncio.sleep(0.05)   # the old watcher polled and is sleeping
+            self.assertFalse(first.done())
+            # The console already knows the owner, so the press lands first.
+            control = runtime_control.get_runtime_control(self.settings)
+            command = control.submit("q1", runtime_control._live_owner_id, COMMAND_CANCEL)
+            self.runner.current_job = None          # worker 1's job ended
+            other.current_job = SimpleNamespace(external_id="q1")   # retry on worker 2
+            runtime_control.bind_live_job(self.settings, "q1", other)
+            second = runtime_control._live_command_tasks["q1"]
+            await asyncio.gather(first, return_exceptions=True)
+            await asyncio.wait_for(asyncio.shield(second), timeout=2)
+            return first, second, control.get(command.id).status
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher):
+            first, second, command_status = asyncio.run(scenario())
+        self.assertTrue(first.done())
+        self.assertIsNot(second, first)
+        self.assertTrue(other.cancelled)
+        self.assertEqual(command_status, "completed")
+
+    def test_a_command_the_old_watcher_claimed_is_delivered_to_the_new_one(self) -> None:
+        other = FakeRunner("q1")
+
+        async def scenario():
+            runtime_control.bind_live_job(self.settings, "q1", self.runner)
+            first = runtime_control._live_command_tasks["q1"]
+            await asyncio.sleep(0.05)   # the old watcher polled and is sleeping
+            self.assertFalse(first.done())
+            control = runtime_control.get_runtime_control(self.settings)
+            command = control.submit("q1", runtime_control._live_owner_id, COMMAND_CANCEL)
+            # The old watcher claimed it just before its runner lost the job.
+            self.assertIsNotNone(control.claim_next(runtime_control._live_owner_id, "q1"))
+            self.runner.current_job = None
+            other.current_job = SimpleNamespace(external_id="q1")
+            runtime_control.bind_live_job(self.settings, "q1", other)
+            second = runtime_control._live_command_tasks["q1"]
+            await asyncio.gather(first, return_exceptions=True)
+            await asyncio.wait_for(asyncio.shield(second), timeout=2)
+            return control.get(command.id)
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher):
+            result = asyncio.run(scenario())
+        self.assertTrue(other.cancelled)
+        self.assertFalse(self.runner.cancelled)
+        self.assertEqual(result.status, "completed")
+
     def test_without_a_running_loop_it_binds_but_remembers_nothing(self) -> None:
         owner = runtime_control.bind_live_job(self.settings, "q1")
         self.assertEqual(owner, runtime_control._live_owner_id)
@@ -284,6 +353,41 @@ class LiveBindingTests(unittest.TestCase):
         # No watcher can ever prune it, so a later call writes again.
         runtime_control.bind_live_job(self.settings, "q1")
         self.assertEqual(self.control.binds, 2)
+
+    def test_the_runners_own_job_is_bound_even_after_another_backend_registers(self) -> None:
+        """A later pool member or throwaway backend must not hide this job.
+
+        Every CodexRunner subclass registers from its constructor, so the
+        process-wide runner can name a backend that never ran this job.
+        """
+        runtime_control._live_runner = RegisteringRunner("some-other-job")
+
+        async def scenario():
+            owner = runtime_control.bind_live_job(self.settings, "q1", self.runner)
+            task = runtime_control._live_command_tasks.get("q1")
+            control = runtime_control.get_runtime_control(self.settings)
+            command = control.submit("q1", owner, COMMAND_CANCEL)
+            await asyncio.wait_for(asyncio.shield(task), timeout=2)
+            return owner, control.get(command.id).status
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher):
+            owner, command_status = asyncio.run(scenario())
+        self.assertEqual(owner, runtime_control._live_owner_id)
+        self.assertEqual(self.control.owner_for_job("q1"), owner)
+        self.assertTrue(self.runner.cancelled)
+        self.assertEqual(command_status, "completed")
+
+    def test_a_registering_backend_leaves_the_lookup_on_the_entrypoint_runner(self) -> None:
+        """emit_codex_event has no runner to pass, so its fallback must still work.
+
+        Every backend registers from its constructor: a pool member or the
+        throwaway PiBackend of one destructive task must not take the lookup.
+        """
+        from runner.providers import create_runtime_runner
+
+        primary = create_runtime_runner(self.settings, provider="codex")
+        RegisteringRunner("q1")
+        self.assertIs(runtime_control._live_runner, primary)
 
     def test_updated_at_refreshes_at_most_once_per_interval(self) -> None:
         from conveyor.agents.agent_events import emit_codex_event
@@ -378,7 +482,8 @@ class JobStartBindingTests(unittest.TestCase):
         runtime_control.register_runtime_runner(self.runner)
         runtime_control._live_command_tasks.clear()
         self.addCleanup(runtime_control._live_command_tasks.clear)
-        for registry in (getattr(runtime_control, "_bound_jobs", set()),
+        for registry in (getattr(runtime_control, "_watch_targets", {}),
+                         getattr(runtime_control, "_bound_jobs", set()),
                          getattr(runtime_control, "_last_touch_at", {})):
             registry.clear()
             self.addCleanup(registry.clear)
@@ -456,6 +561,38 @@ class JobStartBindingTests(unittest.TestCase):
         self.assertEqual(metadata.get("execution_owner_id"), owner)
         self.assertEqual(self.runner.cancels, 1)
         self.assertEqual(command_status, "completed")
+
+    def test_the_owner_is_bound_when_the_global_names_another_backend(self) -> None:
+        """The handler passes its own runner; the global must not decide."""
+        from channel.types import InboundMessage
+        from handlers import jobs as jobs_module
+        from handlers.jobs import handle_codex_job
+        from runner.types import JobMode
+
+        msg = InboundMessage(channel="telegram", operator_id="o", chat_id="c",
+                             message_id="m", text="run it")
+        runtime_control._live_runner = _NonCodexRunner(self.settings)
+
+        async def scenario():
+            await handle_codex_job(msg, _Port(), self.runner, mode=JobMode.RUN,
+                                   prompt="run it", wait=False)
+            job_id = self._only_queue_job()
+            control = runtime_control.get_runtime_control(self.settings)
+            for _ in range(100):
+                if job_id in runtime_control._live_command_tasks:
+                    break
+                await asyncio.sleep(0.01)
+            for _ in range(100):
+                if self._state(job_id) == "completed":
+                    break
+                await asyncio.sleep(0.01)
+            return control.owner_for_job(job_id)
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher), \
+                mock.patch.object(jobs_module, "_sleep", lambda s: asyncio.sleep(0.01)):
+            bound_owner = asyncio.run(scenario())
+
+        self.assertEqual(bound_owner, runtime_control.runtime_owner_id())
 
 
 if __name__ == "__main__":
