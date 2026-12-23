@@ -3,11 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import json
 import logging
 import os
 import sqlite3
-import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +25,7 @@ from .executions import (
     _execution_row,
     _register_spawned_execution,
     _update_execution,
+    reserve_execution,
 )
 from .locks import (
     _clear_lock_writer_if_matches,
@@ -38,7 +37,6 @@ from .models import (
     ExecutionResult,
     MAX_STORED_OUTPUT_CHARS,
     SupervisorStateError,
-    TERMINAL_STATES,
     _validate_role_policy,
     current_execution_context,
     reason_or,
@@ -52,6 +50,9 @@ from .process import (
 from .snapshot import (
     _sha256,
     target_identity,
+)
+from .spawn_gate import (
+    LauncherGate,
 )
 from .spawn_io import (
     _abort_launcher_gate,
@@ -67,7 +68,6 @@ from .spawn_outcome import (
 )
 from .store import (
     _canonical_path,
-    _connect,
     _evidence_root,
     _root,
     _utc_now,
@@ -147,6 +147,57 @@ def _build_argv_for_spawn(argv_builder: Any, role: RoleConfig, cwd: str | None) 
     except (TypeError, ValueError):
         pass
     return list(argv_builder(role))
+
+
+async def _supervise(
+    *,
+    loop: asyncio.AbstractEventLoop,
+    deadline: float,
+    pgid: int,
+    effective_task_id: str,
+    handle: _LiveHandle,
+    cancel_probe: _CancelProbe,
+    limit_event: asyncio.Event,
+    limit_info: dict[str, Any],
+    wait_task: asyncio.Task[int],
+) -> tuple[bool, bool, sqlite3.Error | None]:
+    """Poll a running process group until exit, cancel, timeout, limit, or DB failure."""
+    cancelled = False
+    timed_out = False
+    state_read_error: sqlite3.Error | None = None
+    limit_wait_task = asyncio.create_task(limit_event.wait())
+    try:
+        while not cancelled:
+            if handle.cancel_requested or (effective_task_id and cancel_probe()):
+                cancelled = True
+                kill_process_group(pgid)
+                break
+            if limit_info["exceeded"]:
+                kill_process_group(pgid)
+                break
+            if wait_task.done():
+                break
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                timed_out = True
+                kill_process_group(pgid)
+                break
+            if cancel_probe.error is not None:
+                state_read_error = cancel_probe.error
+                kill_process_group(pgid)
+                break
+            done, _ = await asyncio.wait(
+                {wait_task, limit_wait_task},
+                timeout=min(0.2, max(0.01, remaining)),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            _ = done
+    finally:
+        if not limit_wait_task.done():
+            limit_wait_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await limit_wait_task
+    return cancelled, timed_out, state_read_error
 
 
 async def _spawn_cli(
@@ -275,104 +326,50 @@ async def _spawn_cli(
         return _fail("task cancelled before subprocess spawn", cancelled_flag=True)
 
     try:
-        conn = _connect(settings)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            if effective_task_id:
-                t_row = conn.execute(
-                    "SELECT state, metadata_json FROM supervisor_tasks WHERE id = ?",
-                    (effective_task_id,),
-                ).fetchone()
-                if t_row is not None:
-                    if t_row["state"] in TERMINAL_STATES:
-                        conn.rollback()
-                        _LIVE.pop(execution_id, None)
-                        return _fail(f"task already terminal ({t_row['state']})", cancelled_flag=True)
-                    if not spawn_digest:
-                        try:
-                            t_meta = json.loads(t_row["metadata_json"] or "{}")
-                            if t_meta.get("discussion_digest"):
-                                spawn_digest = str(t_meta["discussion_digest"])
-                        except Exception:
-                            pass
-
-            initial_exec_meta: dict[str, Any] = {}
-            if spawn_digest:
-                initial_exec_meta["discussion_digest"] = spawn_digest
-
-            conn.execute(
-                """INSERT INTO supervisor_executions
-                   (execution_id, task_id, role, executor, model, prompt_sha256,
-                    pid, pgid, process_identity, owner_id, owner_pid, owner_process_identity,
-                    status, started_at, finished_at, metadata_json)
-                   VALUES (?,?,?,?,?,?,NULL,NULL,'',?,?,?,'spawning',?,NULL,?)""",
-                (
-                    execution_id,
-                    effective_task_id,
-                    role.name,
-                    executors,
-                    role.model or "",
-                    prompt_sha,
-                    owner_id,
-                    owner_pid,
-                    owner_proc_ident,
-                    started,
-                    json.dumps(initial_exec_meta, ensure_ascii=False),
-                ),
-            )
-            if effective_task_id:
-                conn.execute(
-                    "UPDATE supervisor_locks SET writer_status = 'spawning' WHERE task_id = ?",
-                    (effective_task_id,),
-                )
-            conn.commit()
-            registered_in_db = True
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        spawn_digest, terminal_state = reserve_execution(
+            settings,
+            execution_id=execution_id,
+            task_id=effective_task_id,
+            role=role,
+            executor=executors,
+            prompt_sha=prompt_sha,
+            owner_id=owner_id,
+            owner_pid=owner_pid,
+            owner_identity=owner_proc_ident,
+            started=started,
+            spawn_digest=spawn_digest,
+        )
     except Exception as exc:
         _LIVE.pop(execution_id, None)
         return _fail(f"failed to reserve spawning execution: {exc}")
+    if terminal_state:
+        _LIVE.pop(execution_id, None)
+        return _fail(f"task already terminal ({terminal_state})", cancelled_flag=True)
+    registered_in_db = True
 
     # 2. Gate/launcher handshake to prevent external tools writing before durable bind
-    gate_r: int | None = None
-    gate_w: int | None = None
-    spawn_cmd = cmd
-    pass_fds_tuple: tuple[int, ...] = ()
-    try:
-        gate_r, gate_w = os.pipe()
-        launcher_code = (
-            "import os, sys\n"
-            "try:\n"
-            "    fd = int(sys.argv[1])\n"
-            "    tok = os.read(fd, 1)\n"
-            "    try:\n"
-            "        os.close(fd)\n"
-            "    except OSError:\n"
-            "        pass\n"
-            "    if tok != b'G':\n"
-            "        sys.exit(125)\n"
-            "    os.execvp(sys.argv[2], sys.argv[2:])\n"
-            "except Exception as exc:\n"
-            "    sys.stderr.write(f'launcher failed: {exc}\\n')\n"
-            "    sys.stderr.flush()\n"
-            "    sys.exit(127)\n"
+    gate = LauncherGate.open(
+        release_fn=_release_launcher_gate,
+        abort_fn=_abort_launcher_gate,
+    )
+    spawn_cmd = gate.wrap(cmd)
+    pass_fds_tuple = gate.pass_fds
+
+    def _startup_failed(status: str, message: str, error_kind: str) -> ExecutionResult:
+        nonlocal db_finalized
+        gate.abort()
+        gate.close_read()
+        _LIVE.pop(execution_id, None)
+        _update_execution_with_retry(
+            settings,
+            execution_id,
+            status=status,
+            error=message,
+            metadata={"error_kind": error_kind},
         )
-        spawn_cmd = [sys.executable, "-c", launcher_code, str(gate_r), *cmd]
-        pass_fds_tuple = (gate_r,)
-    except Exception:
-        if gate_r is not None:
-            with contextlib.suppress(OSError):
-                os.close(gate_r)
-            gate_r = None
-        if gate_w is not None:
-            with contextlib.suppress(OSError):
-                os.close(gate_w)
-            gate_w = None
-        spawn_cmd = cmd
-        pass_fds_tuple = ()
+        db_finalized = True
+        _clear_lock_writer_spawning(settings, effective_task_id)
+        return _fail(message, error_kind=error_kind)
 
     stdin_task: asyncio.Task[None] | None = None
     stdout_task: asyncio.Task[tuple[bytes, int]] | None = None
@@ -389,30 +386,17 @@ async def _spawn_cli(
     lingering_descendant = False
     state_read_error: sqlite3.Error | None = None
     registration_error: Exception | None = None
+    unexpected_error: Exception | None = None
     limit_event = asyncio.Event()
     limit_info: dict[str, Any] = {"exceeded": False, "stream": "", "bytes": 0}
 
     try:
         rem_start = deadline - loop.time()
         if rem_start <= 0:
-            _abort_launcher_gate(gate_w)
-            gate_w = None
-            if gate_r is not None:
-                with contextlib.suppress(OSError):
-                    os.close(gate_r)
-                gate_r = None
-            _LIVE.pop(execution_id, None)
-            _update_execution_with_retry(
-                settings,
-                execution_id,
-                status="timeout",
-                error=f"timed out after {timeout_seconds}s before subprocess startup",
-                metadata={"error_kind": "executor_timeout"},
-            )
-            _clear_lock_writer_spawning(settings, effective_task_id)
-            return _fail(
+            return _startup_failed(
+                "timeout",
                 f"timed out after {timeout_seconds}s before subprocess startup",
-                error_kind="executor_timeout",
+                "executor_timeout",
             )
 
         try:
@@ -434,52 +418,21 @@ async def _spawn_cli(
                 timeout=rem_start,
             )
         except asyncio.TimeoutError:
-            _abort_launcher_gate(gate_w)
-            gate_w = None
-            if gate_r is not None:
-                with contextlib.suppress(OSError):
-                    os.close(gate_r)
-                gate_r = None
-            _LIVE.pop(execution_id, None)
-            _update_execution_with_retry(
-                settings,
-                execution_id,
-                status="timeout",
-                error=f"timed out after {timeout_seconds}s during subprocess startup",
-                metadata={"error_kind": "executor_timeout"},
-            )
-            _clear_lock_writer_spawning(settings, effective_task_id)
-            return _fail(
+            return _startup_failed(
+                "timeout",
                 f"timed out after {timeout_seconds}s during subprocess startup",
-                error_kind="executor_timeout",
+                "executor_timeout",
             )
         # ValueError covers a NUL character in argv; UnicodeError (its subclass)
         # covers a lone surrogate. Both mean the executor never started.
         except (OSError, ValueError) as exc:
-            _abort_launcher_gate(gate_w)
-            gate_w = None
-            if gate_r is not None:
-                with contextlib.suppress(OSError):
-                    os.close(gate_r)
-                gate_r = None
-            _LIVE.pop(execution_id, None)
-            _update_execution_with_retry(
-                settings,
-                execution_id,
-                status="failed",
-                error=f"failed to spawn executor {cmd[0]!r}: {exc}",
-                metadata={"error_kind": "executor_unavailable"},
-            )
-            _clear_lock_writer_spawning(settings, effective_task_id)
-            return _fail(
+            return _startup_failed(
+                "failed",
                 f"failed to spawn executor {cmd[0]!r}: {exc}",
-                error_kind="executor_unavailable",
+                "executor_unavailable",
             )
         finally:
-            if gate_r is not None:
-                with contextlib.suppress(OSError):
-                    os.close(gate_r)
-                gate_r = None
+            gate.close_read()
 
         pgid = proc.pid
         proc_identity = _process_identity(proc.pid) or ""
@@ -504,19 +457,16 @@ async def _spawn_cli(
             registration_error = exc
 
         if registration_error is not None:
-            _abort_launcher_gate(gate_w)
-            gate_w = None
+            gate.abort()
             kill_process_group(pgid)
             return _fail(f"execution registration failed: {registration_error}")
 
         if handle.cancel_requested or (effective_task_id and cancel_probe()):
             cancelled = True
-            _abort_launcher_gate(gate_w)
-            gate_w = None
+            gate.abort()
             kill_process_group(pgid)
         else:
-            _release_launcher_gate(gate_w)
-            gate_w = None
+            gate.release()
 
         stdout_task = asyncio.create_task(
             _read_stream_bounded(
@@ -545,38 +495,18 @@ async def _spawn_cli(
             with contextlib.suppress(Exception):
                 proc.stdin.close()
 
-        limit_wait_task = asyncio.create_task(limit_event.wait())
-        try:
-            while not cancelled:
-                if handle.cancel_requested or (effective_task_id and cancel_probe()):
-                    cancelled = True
-                    kill_process_group(pgid)
-                    break
-                if limit_info["exceeded"]:
-                    kill_process_group(pgid)
-                    break
-                if wait_task.done():
-                    break
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    timed_out = True
-                    kill_process_group(pgid)
-                    break
-                if cancel_probe.error is not None:
-                    state_read_error = cancel_probe.error
-                    kill_process_group(pgid)
-                    break
-                done, _ = await asyncio.wait(
-                    {wait_task, limit_wait_task},
-                    timeout=min(0.2, max(0.01, remaining)),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                _ = done
-        finally:
-            if not limit_wait_task.done():
-                limit_wait_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await limit_wait_task
+        if not cancelled:
+            cancelled, timed_out, state_read_error = await _supervise(
+                loop=loop,
+                deadline=deadline,
+                pgid=pgid,
+                effective_task_id=effective_task_id,
+                handle=handle,
+                cancel_probe=cancel_probe,
+                limit_event=limit_event,
+                limit_info=limit_info,
+                wait_task=wait_task,
+            )
 
         if stdin_task is not None and not stdin_task.done():
             if cancelled or timed_out or limit_info["exceeded"] or state_read_error is not None or wait_task.done():
@@ -634,12 +564,8 @@ async def _spawn_cli(
                 stderr_bytes, stderr_total = stderr_task.result()
 
     except asyncio.CancelledError:
-        _abort_launcher_gate(gate_w)
-        gate_w = None
-        if gate_r is not None:
-            with contextlib.suppress(OSError):
-                os.close(gate_r)
-            gate_r = None
+        gate.abort()
+        gate.close_read()
         if pgid:
             kill_process_group(pgid)
         if registered_in_db:
@@ -653,13 +579,12 @@ async def _spawn_cli(
                 )
                 db_finalized = True
         raise
+    except Exception as exc:
+        unexpected_error = exc
+        raise
     finally:
-        _abort_launcher_gate(gate_w)
-        gate_w = None
-        if gate_r is not None:
-            with contextlib.suppress(OSError):
-                os.close(gate_r)
-            gate_r = None
+        gate.abort()
+        gate.close_read()
         # Always terminate & reap entire process group and clean up tasks/pipes.
         for bg_t in (stdin_task, stdout_task, stderr_task):
             if bg_t is not None and not bg_t.done():
@@ -703,14 +628,26 @@ async def _spawn_cli(
                 effective_task_id,
             )
 
-        if registered_in_db and not db_finalized and registration_error is not None:
-            with contextlib.suppress(Exception):
-                _update_execution_with_retry(
-                    settings,
-                    execution_id,
-                    status="failed",
-                    error=f"registration error: {registration_error}",
-                )
+        if registered_in_db and not db_finalized:
+            if registration_error is not None:
+                with contextlib.suppress(Exception):
+                    _update_execution_with_retry(
+                        settings,
+                        execution_id,
+                        status="failed",
+                        error=f"registration error: {registration_error}",
+                    )
+                    db_finalized = True
+            elif unexpected_error is not None:
+                with contextlib.suppress(Exception):
+                    _update_execution_with_retry(
+                        settings,
+                        execution_id,
+                        status="failed",
+                        error=f"unexpected spawn error: {type(unexpected_error).__name__}: {unexpected_error}",
+                        metadata={"error_kind": "runtime_error"},
+                    )
+                    db_finalized = True
 
     if handle.cancel_requested or (effective_task_id and cancel_probe()):
         cancelled = True

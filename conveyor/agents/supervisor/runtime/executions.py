@@ -12,6 +12,9 @@ from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, truncate
 from .locks import (
     _clear_lock_writer_if_matches,
 )
+from .models import (
+    TERMINAL_STATES,
+)
 from .process import (
     _pgid_alive,
     _process_identity,
@@ -250,6 +253,83 @@ def _update_execution(settings: Any, execution_id: str, *, status: str | None = 
             usage=usage,
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def reserve_execution(
+    settings: Any,
+    *,
+    execution_id: str,
+    task_id: str,
+    role: RoleConfig,
+    executor: str,
+    prompt_sha: str,
+    owner_id: str,
+    owner_pid: int,
+    owner_identity: str,
+    started: str,
+    spawn_digest: str,
+) -> tuple[str, str]:
+    """Reserve a 'spawning' execution row before fork/exec.
+
+    Returns ``(spawn_digest, terminal_state)``. When ``terminal_state`` is
+    non-empty the task is already terminal and nothing was inserted.
+    """
+    conn = _connect(settings)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if task_id:
+            t_row = conn.execute(
+                "SELECT state, metadata_json FROM supervisor_tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if t_row is not None:
+                if t_row["state"] in TERMINAL_STATES:
+                    conn.rollback()
+                    return spawn_digest, str(t_row["state"])
+                if not spawn_digest:
+                    try:
+                        t_meta = json.loads(t_row["metadata_json"] or "{}")
+                        if t_meta.get("discussion_digest"):
+                            spawn_digest = str(t_meta["discussion_digest"])
+                    except Exception:
+                        pass
+
+        initial_exec_meta: dict[str, Any] = {}
+        if spawn_digest:
+            initial_exec_meta["discussion_digest"] = spawn_digest
+
+        conn.execute(
+            """INSERT INTO supervisor_executions
+               (execution_id, task_id, role, executor, model, prompt_sha256,
+                pid, pgid, process_identity, owner_id, owner_pid, owner_process_identity,
+                status, started_at, finished_at, metadata_json)
+               VALUES (?,?,?,?,?,?,NULL,NULL,'',?,?,?,'spawning',?,NULL,?)""",
+            (
+                execution_id,
+                task_id,
+                role.name,
+                executor,
+                role.model or "",
+                prompt_sha,
+                owner_id,
+                owner_pid,
+                owner_identity,
+                started,
+                json.dumps(initial_exec_meta, ensure_ascii=False),
+            ),
+        )
+        if task_id:
+            conn.execute(
+                "UPDATE supervisor_locks SET writer_status = 'spawning' WHERE task_id = ?",
+                (task_id,),
+            )
+        conn.commit()
+        return spawn_digest, ""
     except Exception:
         conn.rollback()
         raise
