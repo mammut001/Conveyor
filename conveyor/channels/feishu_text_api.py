@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -24,9 +25,9 @@ MAX_ATTEMPTS = 3
 RETRY_DELAYS = (0.5, 1.5)
 
 # Codes lark_oapi.channel.errors classifies as retryable: stale tokens and
-# rate limits. 5xx-style codes are retryable too, see _retryable().
+# rate limits. HTTP 429 and 5xx-style codes are retryable too, see _retryable().
 _RETRYABLE_CODES = frozenset({
-    99991663, 99991664, 99991665, 99991666, 99991668,
+    429, 99991663, 99991664, 99991665, 99991666, 99991668,
     99991402, 11020, 11021,
 })
 
@@ -64,20 +65,15 @@ def send_card(app_id: str, app_secret: str, receive_id: str, card: dict) -> str 
         "receive_id": receive_id,
         "msg_type": "interactive",
         "content": json.dumps(card, ensure_ascii=False),
+        # One uuid for the card, reused on retry, so Feishu drops a repeat post.
         "uuid": str(uuid.uuid4()),
     }
-    for attempt in range(MAX_ATTEMPTS):
-        answer = _post_json(url, body, token)
-        code = answer.get("code")
-        if code == 0:
-            data = answer.get("data") or {}
-            message_id = data.get("message_id") if isinstance(data, dict) else None
-            return str(message_id) if message_id else None
-        if not _retryable(code) or attempt == MAX_ATTEMPTS - 1:
-            logger.warning("Feishu card rejected: code=%s", code)
-            return None
-        time.sleep(RETRY_DELAYS[attempt])
-    return None
+    answer = _post_with_retry(url, body, token, "card")
+    if answer is None:
+        return None
+    data = answer.get("data") or {}
+    message_id = data.get("message_id") if isinstance(data, dict) else None
+    return str(message_id) if message_id else None
 
 
 def _send_chunk(token: str, receive_id_type: str, receive_id: str, chunk: str) -> bool:
@@ -89,16 +85,27 @@ def _send_chunk(token: str, receive_id_type: str, receive_id: str, chunk: str) -
         # One uuid for the chunk, reused on retry, so Feishu drops a repeat post.
         "uuid": str(uuid.uuid4()),
     }
+    return _post_with_retry(url, body, token, "message") is not None
+
+
+def _post_with_retry(url: str, body: dict, token: str, kind: str) -> dict | None:
     for attempt in range(MAX_ATTEMPTS):
-        answer = _post_json(url, body, token)
+        try:
+            answer = _post_json(url, body, token)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == MAX_ATTEMPTS - 1:
+                logger.warning("Feishu %s failed: %s", kind, type(exc).__name__)
+                return None
+            time.sleep(RETRY_DELAYS[attempt])
+            continue
         code = answer.get("code")
         if code == 0:
-            return True
+            return answer
         if not _retryable(code) or attempt == MAX_ATTEMPTS - 1:
-            logger.warning("Feishu message rejected: code=%s", code)
-            return False
+            logger.warning("Feishu %s rejected: code=%s", kind, code)
+            return None
         time.sleep(RETRY_DELAYS[attempt])
-    return False
+    return None
 
 
 def _post_json(url: str, payload: dict, token: str = "") -> dict:
@@ -110,8 +117,23 @@ def _post_json(url: str, payload: dict, token: str = "") -> dict:
     request.add_header("Content-Type", "application/json; charset=utf-8")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            with exc:
+                raw = exc.read().decode("utf-8", errors="replace")
+        except OSError:
+            return {"code": exc.code}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {"code": exc.code}
+        code = parsed.get("code") if isinstance(parsed, dict) else None
+        if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+            return parsed
+        return {"code": exc.code}
 
 
 def _retryable(code) -> bool:
