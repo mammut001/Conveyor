@@ -56,7 +56,7 @@ function systemStatus() {
 async function install(
   page: Page,
   items: Record<string, unknown>[],
-  extra?: { inbox?: Record<string, unknown>[] },
+  extra?: { inbox?: Record<string, unknown>[]; draftStatus?: string },
 ) {
   const posted: Posted[] = []
   let polls = 0
@@ -92,7 +92,7 @@ async function install(
     }
     if (method === 'POST') {
       posted.push({ path, body: JSON.parse(request.postData() || '{}') })
-      return json({ ok: true, status: 'accepted' })
+      return json({ ok: true, status: extra?.draftStatus || 'accepted' })
     }
     return json({})
   })
@@ -179,6 +179,135 @@ test('a draft card sends and denies through the draft endpoint, and other approv
   await plain.getByText('查看详情', { exact: true }).click()
   await expect(plain.locator('.pending-detail')).toContainText('job-9')
   await expect(plain.locator('.pending-detail')).toContainText('应用改动')
+})
+
+test('an uncertain send keeps its warning on the card and is not filed as 已处理', async ({ page }) => {
+  const { posted } = await install(page, [
+    approval('draft-uncertain', {
+      summary: 'Outbound draft · human Send required',
+      tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: '周报', body: '本周没有异常。' },
+      draft_hash: 'draft-hash-2',
+      draft_card: true,
+      arg: '[outbound draft]',
+      expires_at: '2026-12-31T00:00:00Z',
+    }),
+  ], { draftStatus: 'needs_reconciliation' })
+  await page.goto('/#pending')
+
+  const row = page.locator('#pwa-review-draft-uncertain')
+  await row.getByRole('button', { name: '发送', exact: true }).click()
+
+  // The warning must be readable, so the card stays on an open row instead of moving to 历史.
+  await expect(row.getByRole('alert')).toContainText('无法确认是否已经发出')
+  await expect(row).toHaveAttribute('data-open', 'true')
+  await expect(page.getByRole('list', { name: '历史' })).toHaveCount(0)
+  // Nothing may be sent twice while the outcome is unknown.
+  await expect(row.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
+  expect(posted.filter(item => item.path === '/api/approval-inbox/draft-uncertain/draft')).toHaveLength(1)
+})
+
+test('a long argument and a plain draft are shown whole instead of being dropped', async ({ page }) => {
+  const body = '这是一封很长的邮件。'.repeat(60)
+  await install(page, [
+    approval('long-arg', {
+      summary: '发送邮件',
+      arg: body,
+      draft: { to: 'boss@example.com', subject: '长邮件', body },
+    }),
+  ])
+  await page.goto('/#pending')
+
+  const row = page.locator('#pwa-review-long-arg')
+  await expect(row.getByRole('button', { name: '批准', exact: true })).toBeEnabled()
+  await row.getByText('查看详情', { exact: true }).click()
+
+  const detail = row.locator('.pending-detail')
+  await expect(detail).toContainText('收件人')
+  await expect(detail).toContainText('boss@example.com')
+  await expect(detail).toContainText('主题')
+  // The 600-character body appears in full, in a block that scrolls rather than one clipped line.
+  const values = detail.locator('pre.pending-value-long')
+  await expect(values).toHaveCount(2)
+  await expect(values.first()).toHaveText(body)
+  await expect(values.first()).toHaveCSS('max-height', '220px')
+  await expect(values.first()).toHaveCSS('overflow-y', 'auto')
+})
+
+test('a reconciliation incident is read-only: no 批准 / 拒绝 and no promise to submit', async ({ page }) => {
+  await install(page, [
+    approval('g3-reconcile-1', {
+      kind: 'reconciliation',
+      source: 'browser',
+      tool_name: 'browser.g3_dispatch',
+      summary: 'G3 needs_reconciliation — remote submission may have succeeded; check the site manually. NEVER retry this request.',
+      arg: 'Read-only incident. No approve/retry action is available.',
+      editable: false,
+      g3_preview: g3Preview(),
+      g3_hash: 'hash-reconcile',
+      g3_screenshot: screenshot,
+    }),
+    approval('draft-reconcile', {
+      kind: 'reconciliation',
+      source: 'chat',
+      tool_name: 'email.send',
+      summary: 'Outbound status uncertain — inspect destination; do not retry',
+      arg: 'Sending or outcome uncertain; no automatic retry',
+      editable: false,
+      draft: null,
+    }),
+  ])
+  await page.goto('/#pending')
+
+  const row = page.locator('#pwa-review-g3-reconcile-1')
+  await expect(row).toContainText('结果不确定，请到对方那里核对，不要重试。')
+  await expect(row.getByRole('button', { name: '批准', exact: true })).toHaveCount(0)
+  await expect(row.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
+  await expect(row.locator('.pending-preview')).toContainText('当时提交的字段')
+  await expect(row.locator('.pending-preview')).not.toContainText('将原样提交的字段')
+  await row.getByText('技术细节', { exact: true }).click()
+  await expect(row.locator('.pending-tech pre')).toContainText('NEVER retry')
+
+  const outbound = page.locator('#pwa-review-draft-reconcile')
+  await expect(outbound).toContainText('结果不确定，请到对方那里核对，不要重试。')
+  await expect(outbound.getByRole('button', { name: '批准', exact: true })).toHaveCount(0)
+  await expect(outbound.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
+})
+
+test('a draft shows its real deadline and turns off 发送 when it expires on screen', async ({ page }) => {
+  const now = Date.now()
+  await page.clock.install({ time: new Date(now) })
+  await install(page, [
+    approval('draft-old', {
+      summary: 'Outbound draft · human Send required', tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: '周报', body: '本周没有异常。' },
+      draft_hash: 'draft-hash-old', draft_card: true, arg: '[outbound draft]',
+      expires_at: Math.floor(now / 1000) - 60,
+    }),
+    approval('draft-soon', {
+      summary: 'Outbound draft · human Send required', tool_name: 'email.send',
+      draft: { to: 'boss@example.com', subject: '周报', body: '本周没有异常。' },
+      draft_hash: 'draft-hash-soon', draft_card: true, arg: '[outbound draft]',
+      expires_at: Math.floor(now / 1000) + 10,
+    }),
+  ])
+  await page.goto('/#pending')
+
+  const old = page.locator('#pwa-review-draft-old')
+  await expect(old).toContainText('前有效')
+  await expect(old).not.toContainText('58946')
+  await expect(old).toContainText('草稿已过期，请重新生成。')
+  await expect(old.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
+
+  const soon = page.locator('#pwa-review-draft-soon')
+  await expect(soon).toContainText('前有效')
+  await expect(soon).not.toContainText('草稿已过期')
+  await expect(soon.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
+
+  // The deadline arrives between polls, and 发送 must go off without waiting for one.
+  await page.clock.fastForward(11_000)
+  await expect(soon).toContainText('草稿已过期，请重新生成。')
+  await expect(soon.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
 })
 
 test('a push link scrolls to its row once; polling does not drag the owner back', async ({ page }) => {

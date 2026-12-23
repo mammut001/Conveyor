@@ -130,6 +130,16 @@
 .pending-detail dl > div { display: flex; gap: 10px; min-width: 0; }
 .pending-detail dt { flex: 0 0 30%; color: #646b78; }
 .pending-detail dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A long argument or draft body is shown whole, in a block that scrolls instead of one clipped line. */
+.pending-value-long {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: inherit;
+}
 .pending-draft { flex: 1 1 100%; min-width: 0; }
 .pending-row-error {
   margin: 6px 0 0;
