@@ -98,7 +98,7 @@ def read_pi_console_secret(settings: Any, key: str) -> str:
     logs or returns anything but the value; failures are silent.
     """
     try:
-        from conveyor.web.console_secrets import path_for, read_secret
+        from conveyor.core.secret_store import path_for, read_secret
         secrets_path = getattr(settings, "secrets_file", None)
         if secrets_path is None and getattr(settings, "codex_memory_root", None) is not None:
             secrets_path = path_for(settings)

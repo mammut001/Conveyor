@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 from conveyor.browser.browser_auth_policy import _origin, origins
-from conveyor.web.console_secrets import (
+from conveyor.core.secret_store import (
     SecretStoreError, _LOCK, delete_secret, list_secrets, read_secret, set_secret,
 )
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied

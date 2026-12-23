@@ -2,7 +2,7 @@
 
 Supports Gemini Decisions, Jev (TypeSafe AI), and custom decision-model
 endpoints using standard-library ``urllib`` with a strict 4-second timeout.
-API keys are read strictly from ``conveyor.web.console_secrets.read_secret``
+API keys are read strictly from ``conveyor.core.secret_store.read_secret``
 and are never read from logs or echoed in errors/responses.
 
 Every call updates one small health record per provider in ``config.toml``
@@ -24,7 +24,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from conveyor.core import provider_config
-from conveyor.web import console_secrets
+from conveyor.core import secret_store as console_secrets
 from conveyor.agents.intents.decider_config import (
     _parse_config_sections,
     _read_stored_section,
