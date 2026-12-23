@@ -14,17 +14,6 @@ export type TranscriptMessage = {
   metadata?: Record<string, unknown>;
 };
 
-export type SessionTranscript = {
-  id: string;
-  channel?: string | null;
-  operator_id?: string | null;
-  title: string;
-  created_at: string;
-  updated_at: string;
-  archived: number;
-  messages?: TranscriptMessage[];
-};
-
 export function runtimeOwnerFromJob(job: any): RuntimeOwner {
   const metadata = job?.metadata ?? {};
   return {

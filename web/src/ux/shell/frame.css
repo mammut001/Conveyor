@@ -1,0 +1,288 @@
+/* Global error banner: a short Chinese sentence, the technical detail muted. */
+.primary-interface .app-shell > .error-banner.global {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid #f3d0cc;
+  border-radius: 0;
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.shell-error-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+}
+.shell-error-text small {
+  color: #8f6b66;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.primary-interface .app-shell > .error-banner.global > button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: #b42318;
+  font-size: 18px;
+  line-height: 1;
+}
+.primary-interface .app-shell > .error-banner.global > button:hover { background: #fde4e1; }
+
+/* Global notice banner: for auto-dismiss system notices. */
+.primary-interface .app-shell > .shell-notice.global {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid #d0d5dd;
+  background: #f8f9fa;
+  color: #344054;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .app-shell > .shell-notice.global > button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #667085;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.primary-interface .app-shell > .shell-notice.global > button:hover {
+  background: #eaecf0;
+}
+
+/* ---------------------------------------------------------------------------
+   Workspace: the right panel (详情) only on 对话 / 任务, and only when opened.
+   --------------------------------------------------------------------------- */
+.primary-interface .workspace {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.primary-interface .workspace.shell-context-closed {
+  grid-template-columns: 232px minmax(0, 1fr);
+}
+@media (min-width: 821px) {
+  .primary-interface .context-panel.shell-context-hidden { display: none; }
+}
+@media (max-width: 1180px) {
+  .primary-interface .workspace.shell-context-open { grid-template-columns: 210px minmax(0, 1fr) 320px; }
+  .primary-interface .workspace.shell-context-closed { grid-template-columns: 210px minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .primary-interface .workspace.shell-context-open { grid-template-columns: 190px minmax(0, 1fr) 280px; }
+  .primary-interface .workspace.shell-context-closed { grid-template-columns: 190px minmax(0, 1fr); }
+}
+
+/* Every page scrolls inside the middle column (the column itself never grows). */
+.primary-interface .stream-panel > :not(.stream-header):not(.composer) { min-height: 0; }
+.primary-interface .stream-panel > :not(.stream-header):not(.composer):not(.event-stream):not(.stream-chat-column):not(.work-page) { overflow-y: auto; }
+/* 工作: the list and the existing detail share one column. The detail keeps its own scroller. */
+.primary-interface .stream-panel > .work-page {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.primary-interface .work-page > .work-list { flex: 0 0 auto; overflow: visible; }
+.primary-interface .work-page > .event-stream,
+.primary-interface .work-page > .sup-workspace,
+.primary-interface .work-page > .workflow-panel,
+.primary-interface .work-page > .welcome-state {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+.primary-interface .work-page > .composer { flex: 0 0 auto; }
+.primary-interface .stream-panel > .stream-chat-column { overflow: hidden !important; }
+
+/* Page header: one line — title, task state, a muted subtitle; 详情 toggle on the right. */
+.primary-interface .stream-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 7px 20px;
+  border-bottom: 1px solid #eceef0;
+  background: #fff;
+}
+.primary-interface .stream-header .shell-heading {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 10px;
+  min-width: 0;
+}
+.primary-interface .stream-header .shell-heading h1 {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  color: #1f2328;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .stream-header .shell-heading .status-badge {
+  flex: none;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.primary-interface .stream-header .shell-subtitle {
+  flex: 0 100 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .stream-header .shell-header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shell-header-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #344054;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.shell-header-button:hover {
+  border-color: #c4cad4;
+  background: #f9fafb;
+}
+.shell-header-button.active {
+  border-color: #ecc9bc;
+  background: #fbede7;
+  color: #a94c34;
+}
+.shell-agent-switch .agent-avatar { font-size: 12px !important; }
+
+/* The 助手 / 会话 list heading carries the phone drawer's close button; desktop has no drawer. */
+.primary-interface .sessions-panel > .panel-heading > .drawer-close-btn { display: none; }
+
+/* Takeover privacy banner sits right under the top bar (the old 32px strip is gone). */
+.primary-interface .takeover-privacy-banner { top: 52px; }
+
+/* Lock confirmation (desktop and phone). */
+.shell-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(17, 24, 39, .38);
+}
+.shell-confirm {
+  width: min(400px, 100%);
+  padding: 20px;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+  color: #1f2328;
+  box-shadow: 0 24px 60px rgba(17, 24, 39, .2);
+}
+.shell-confirm-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #fef3f2;
+  color: #b42318;
+}
+.shell-confirm h2 {
+  margin: 12px 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.shell-confirm p {
+  margin: 0;
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.shell-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.shell-button {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #344054;
+  font-size: 14px;
+  cursor: pointer;
+}
+.shell-button:hover { background: #f9fafb; }
+.shell-button--danger {
+  border-color: #f0b8b1;
+  color: #b42318;
+}
+.shell-button--danger:hover { background: #fef3f2; }
+
+/* Narrow desktop: tighten topbar labels and collapse button text cleanly. */
+@media (max-width: 1000px) {
+  .primary-interface .topbar { gap: 8px; padding: 0 12px; }
+  .primary-interface .topbar .brand small { display: none; }
+  .shell-nav-item { padding: 0 10px; }
+  .primary-interface .top-status .top-status-running { display: none; }
+  .primary-interface .topbar .settings-button,
+  .shell-lock-button { width: 34px; padding: 0; justify-content: center; }
+  .primary-interface .topbar .settings-button > span,
+  .shell-lock-button > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

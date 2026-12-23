@@ -1,0 +1,205 @@
+/* ---------- 改动 ---------- */
+.primary-interface .context-panel .changes-outcome {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .context-panel .changes-outcome.success { background: #ecfdf3; color: #15803d; }
+.primary-interface .context-panel .changes-outcome.warning { background: #fffaeb; color: #b54708; }
+.primary-interface .context-panel .changes-outcome.muted { background: #f3f4f6; color: #4b5563; }
+.primary-interface .context-panel .changes-outcome small {
+  display: block;
+  margin-top: 2px;
+  color: #646b78;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel .changes-note { margin: 0 0 8px; color: #646b78; font-size: 12px; line-height: 1.5; }
+.primary-interface .context-panel .changed-files {
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border-top: 1px solid #f0f1f3;
+  list-style: none;
+}
+.primary-interface .context-panel .changed-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid #f0f1f3;
+}
+.primary-interface .context-panel .file-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+.primary-interface .context-panel .file-chip--added { background: #ecfdf3; color: #15803d; }
+.primary-interface .context-panel .file-chip--modified { background: #fffaeb; color: #b54708; }
+.primary-interface .context-panel .file-chip--deleted { background: #fef3f2; color: #b42318; }
+.primary-interface .context-panel .file-chip--renamed { background: #eff4ff; color: #3e4784; }
+.primary-interface .context-panel .changed-file-path {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.primary-interface .context-panel .changed-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: #1f2328; text-overflow: ellipsis; }
+.primary-interface .context-panel .changed-file-dir { flex: 1 1 0%; min-width: 0; overflow: hidden; color: #646b78; text-overflow: ellipsis; }
+.primary-interface .context-panel .diff-stat {
+  flex: none;
+  display: inline-flex;
+  gap: 6px;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.primary-interface .context-panel .diff-stat-add { color: #15803d; }
+.primary-interface .context-panel .diff-stat-del { color: #b42318; }
+
+.primary-interface .context-panel .diff-view {
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+}
+.primary-interface .context-panel .diff-view > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  background: #f9fafb;
+  color: #1f2328;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+}
+.primary-interface .context-panel .diff-view > summary::-webkit-details-marker { display: none; }
+.primary-interface .context-panel .diff-view > summary::before { content: "▸"; width: 10px; color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .diff-view[open] > summary::before { content: "▾"; }
+.primary-interface .context-panel .diff-view > summary .diff-stat { margin-left: auto; }
+.primary-interface .context-panel .diff-view pre.diff-body {
+  max-width: 100%;
+  max-height: min(50vh, 440px);
+  margin: 0;
+  padding: 6px 0;
+  overflow: auto;
+  border-top: 1px solid #e5e7eb;
+  border-radius: 0;
+  background: #fff;
+  color: #1f2328;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+  tab-size: 4;
+}
+.primary-interface .context-panel .diff-lines { display: inline-block; min-width: 100%; }
+.primary-interface .context-panel .diff-line { display: block; padding: 0 10px; }
+.primary-interface .context-panel .diff-line--add { background: #ecfdf3; color: #14532d; }
+.primary-interface .context-panel .diff-line--del { background: #fef3f2; color: #7a271a; }
+.primary-interface .context-panel .diff-line--hunk { background: #f5f8ff; color: #3e4784; }
+.primary-interface .context-panel .diff-line--meta { color: #646b78; }
+.primary-interface .context-panel .diff-line--file {
+  margin-top: 6px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-top: 1px solid #eef0f2;
+  background: #f3f4f6;
+  color: #1f2328;
+  font-weight: 600;
+}
+.primary-interface .context-panel .diff-line--file:first-child { margin-top: -6px; border-top: 0; }
+.primary-interface .context-panel .diff-view pre.diff-body--empty {
+  padding: 10px;
+  color: #646b78;
+  font-family: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.primary-interface .context-panel .diff-truncated { display: block; padding: 6px 10px 2px; color: #646b78; font-family: inherit; }
+.primary-interface .context-panel .changes-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.primary-interface .context-panel .changes-actions button { width: 100%; min-height: 36px; }
+.primary-interface .context-panel .changes-hint { margin: 6px 0 0; color: #646b78; font-size: 12px; text-align: right; }
+
+/* ---------- 助手设定 ---------- */
+.primary-interface .context-panel .clamp-text { display: grid; justify-items: start; gap: 2px; }
+.primary-interface .context-panel .agent-instructions {
+  margin: 0;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel .agent-instructions.is-clamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+}
+.primary-interface .context-panel .text-toggle {
+  min-height: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: #b45539;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.primary-interface .context-panel .text-toggle:hover { color: #a94c34; }
+.primary-interface .context-panel .agent-folder {
+  display: grid;
+  gap: 2px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #f0f1f3;
+}
+.primary-interface .context-panel .agent-folder span { color: #646b78; font-size: 12px; }
+.primary-interface .context-panel .agent-folder code {
+  padding: 0;
+  background: none;
+  color: #1f2328;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.primary-interface .context-panel :is(.screen-privacy-note, .screen-request-status) {
+  margin: 6px 0 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.primary-interface .context-panel .screen-request-status.failed { color: #b42318; }
+/* An unknown failure code: a muted technical detail on its own line, never the main message. */
+.primary-interface .context-panel .screen-request-detail {
+  display: block;
+  margin-top: 2px;
+  color: #646b78;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,315 @@
+/* ---------- 任务 view ---------- */
+
+/* ==========================================================================
+   任务 view: notices, live run, tool calls, composer
+   ========================================================================== */
+/* The request bubble matches 对话's: same shape, colour and padding, no shadow. */
+.primary-interface .task-stream .transcript-message.role-user {
+  padding: 10px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: #f0f1f3;
+  box-shadow: none;
+}
+/* Replies carry the agent's letter avatar, sized as in 对话. */
+.primary-interface .task-stream .transcript-avatar.chat-avatar { width: 28px; height: 28px; border-radius: 50%; font-size: 13px; }
+
+.primary-interface .task-stream .task-notice {
+  position: static;
+  display: grid;
+  gap: 2px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+  box-shadow: none;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.55;
+  backdrop-filter: none;
+}
+.primary-interface .task-stream .task-notice strong { color: #1f2328; font-weight: 600; }
+.primary-interface .task-stream .task-notice.failed { border-color: #fecdca; background: #fef3f2; }
+.primary-interface .task-stream .task-notice.failed strong { color: #b42318; }
+.primary-interface .task-stream .task-notice--sticky {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  border-color: #f2d7cd;
+  background: rgba(255, 249, 246, .97);
+}
+.primary-interface .task-stream .task-notice--sticky strong { color: #a94c34; }
+.primary-interface .task-stream .task-notice-detail {
+  color: #646b78;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.primary-interface .task-stream .task-notice-raw summary { cursor: pointer; color: #646b78; font-size: 12px; }
+.primary-interface .task-stream .task-notice button {
+  justify-self: start;
+  min-height: 32px;
+  margin-top: 4px;
+  padding: 4px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.primary-interface .task-stream .live-job-banner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.primary-interface .task-stream .live-job-count { color: #4b5563; font-size: 12px; }
+/* "● 生成中" already says it is streaming; the block cursor only landed on a line of its own. */
+.primary-interface .task-stream .live-streaming .typing-cursor { display: none; }
+
+.primary-interface .task-stream .live-tools-list,
+.primary-interface .task-stream .completed-tools-body { display: grid; gap: 6px; }
+.primary-interface .task-stream .live-tools-list { margin: 0 0 14px; }
+.primary-interface .task-stream .tool-call {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+.primary-interface .task-stream .tool-call.failed { border-color: #fecdca; }
+.primary-interface .task-stream .tool-call-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 12px;
+  list-style: none;
+}
+.primary-interface .task-stream details.tool-call > summary { cursor: pointer; }
+.primary-interface .task-stream details.tool-call > summary::-webkit-details-marker { display: none; }
+.primary-interface .task-stream details.tool-call > summary:hover { background: #f9fafb; }
+.primary-interface .task-stream details.tool-call > summary:focus-visible { outline: 2px solid #b45539; outline-offset: -2px; }
+.primary-interface .task-stream .tool-call-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d0d5dd; }
+.primary-interface .task-stream .tool-call-dot.running { background: #b45539; animation: tasks-tool-pulse 1.4s ease-in-out infinite; }
+.primary-interface .task-stream .tool-call-dot.completed { background: #15803d; }
+.primary-interface .task-stream .tool-call-dot.failed { background: #b42318; }
+@keyframes tasks-tool-pulse { 50% { opacity: .35; } }
+.primary-interface .task-stream .tool-call-title {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.primary-interface .task-stream .tool-call-title strong { flex: none; color: #1f2328; font-size: 13px; font-weight: 500; }
+.primary-interface .task-stream .tool-call-title code {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  background: none;
+  color: #646b78;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.primary-interface .task-stream .tool-call-status { flex: none; color: #646b78; font-size: 12px; }
+.primary-interface .task-stream .tool-call-status.running { color: #b45539; }
+.primary-interface .task-stream .tool-call-status.completed { color: #15803d; }
+.primary-interface .task-stream .tool-call-status.failed { color: #b42318; font-weight: 500; }
+.primary-interface .task-stream .tool-call-time { flex: none; color: #9ca3af; font-size: 12px; font-variant-numeric: tabular-nums; }
+.primary-interface .task-stream .tool-call-chevron { flex: none; width: 12px; color: #9ca3af; font-size: 12px; text-align: center; transition: transform .15s ease; }
+.primary-interface .task-stream details.tool-call[open] .tool-call-chevron { transform: rotate(180deg); }
+.primary-interface .task-stream .tool-call-error {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid #fde4e1;
+  background: #fef3f2;
+  color: #b42318;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.primary-interface .task-stream .tool-call-output {
+  max-height: 320px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-top: 1px solid #eef0f2;
+  background: #f9fafb;
+  color: #1f2328;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.primary-interface .task-stream .completed-tools-drawer {
+  margin: 8px 0 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+.primary-interface .task-stream .completed-tools-summary { gap: 8px; min-height: 40px; padding: 8px 12px; color: #4b5563; font-size: 13px; }
+.primary-interface .task-stream .completed-tools-summary:hover { background: #f9fafb; }
+.primary-interface .task-stream .completed-tools-text { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.primary-interface .task-stream .completed-tools-text strong { color: #1f2328; font-weight: 500; }
+.primary-interface .task-stream .completed-tools-failed { color: #b42318; }
+.primary-interface .task-stream .expand-hint { flex: none; color: #646b78; font-size: 12px; white-space: nowrap; }
+.primary-interface .task-stream .expand-hint::after { content: "▾"; display: inline-block; margin-left: 4px; transition: transform .15s ease; }
+.primary-interface .task-stream .completed-tools-drawer[open] .expand-hint::after { transform: rotate(180deg); }
+.primary-interface .task-stream .completed-tools-drawer .when-open,
+.primary-interface .task-stream .completed-tools-drawer[open] .when-closed { display: none; }
+.primary-interface .task-stream .completed-tools-drawer[open] .when-open { display: inline; }
+.primary-interface .task-stream .completed-tools-body { padding: 10px; border-top: 1px solid #eef0f2; background: #f9fafb; }
+
+.primary-interface .task-stream .task-welcome h2 { color: #1f2328; font-size: 22px; font-weight: 600; letter-spacing: 0; }
+.primary-interface .task-stream .task-welcome p { max-width: 460px; color: #646b78; font-size: 14px; line-height: 1.7; }
+.primary-interface .task-stream .task-welcome .prompt-chip { min-height: 36px; font-size: 13px; }
+
+/* Composer: textarea full width, then mode switch · hint · 发送 on one row. */
+.primary-interface .composer.task-composer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: min(860px, calc(100% - 48px));
+  margin: 4px auto 14px;
+  padding: 10px 10px 8px 14px;
+  border: 1px solid #d0d5dd;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+}
+.primary-interface .composer.task-composer:focus-within { border-color: #b45539; box-shadow: 0 0 0 3px rgba(189, 92, 64, .12); }
+/* QA N24: when the conversation already shows the failure (with 重试) beside it, the composer
+   itself is not in an error state — it keeps the neutral border, red focus ring and all. */
+.primary-interface .composer.task-composer--settled:focus-within { border-color: #d0d5dd; box-shadow: 0 1px 2px rgba(16, 24, 40, .05); }
+.primary-interface .composer.task-composer::after { content: none; display: none; }
+.primary-interface .task-composer .composer-handoff-note { padding: 0 0 2px; color: #646b78; font-size: 12px; }
+/* A composer slot that only explains something (a failed send, a read-only 工作目录对话):
+   no textarea, so the note takes the full width and the buttons sit on their own row. */
+.primary-interface .composer.task-composer--notice { gap: 8px; }
+.primary-interface .task-composer--notice .task-composer-error-text { color: #b42318; font-size: 13px; line-height: 1.6; }
+.primary-interface .task-composer--notice .task-composer-error-text small { display: block; margin-top: 2px; color: #646b78; font-size: 12px; }
+.primary-interface .task-composer--notice .task-composer-readonly-text { color: #1f2328; font-size: 13px; line-height: 1.6; }
+.primary-interface .task-composer--notice .task-composer-bar { flex-wrap: wrap; row-gap: 8px; }
+.primary-interface .task-composer--notice .shell-button { min-height: 40px; padding: 8px 18px; border-radius: 8px; font-family: inherit; font-size: 14px; font-weight: 600; }
+.primary-interface .task-composer textarea {
+  width: 100%;
+  min-height: 48px;
+  max-height: 220px;
+  padding: 2px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: #1f2328;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  field-sizing: content;
+}
+.primary-interface .task-composer textarea::placeholder { color: #9ca3af; }
+.primary-interface .task-composer-bar { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
+.primary-interface .task-composer .task-mode-switch {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: #f2f4f7;
+}
+.primary-interface .task-composer .task-mode-switch button {
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #646b78;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.primary-interface .task-composer .task-mode-switch button:hover { color: #1f2328; }
+.primary-interface .task-composer .task-mode-switch button.active { background: #fff; color: #1f2328; box-shadow: 0 1px 2px rgba(16, 24, 40, .1); }
+.primary-interface .task-composer .task-mode-switch button:focus-visible,
+.primary-interface .task-composer .send-button:focus-visible { outline: 2px solid #b45539; outline-offset: 2px; }
+.primary-interface .task-composer-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .task-composer .send-button {
+  flex: none;
+  min-height: 34px;
+  padding: 6px 18px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* The mobile UI flag forces a three-column grid on every composer; keep this one stacked. */
+.primary-interface .mobile-ui .composer.task-composer { align-items: stretch; gap: 6px; }
+
+/* ==========================================================================
+   Narrow screens: 40px tap targets, the hint gets its own line
+   ========================================================================== */
+@media (max-width: 560px) {
+  .primary-interface .composer.task-composer { width: calc(100% - 20px); margin: 6px auto 10px; padding: 8px 8px 8px 12px; }
+  .primary-interface .task-composer-bar { flex-wrap: wrap; row-gap: 6px; }
+  .primary-interface .task-composer-hint { order: -1; flex-basis: 100%; }
+  .primary-interface .task-composer .task-mode-switch button { min-height: 40px; padding: 6px 14px; }
+  .primary-interface .task-composer .send-button { min-height: 40px; margin-left: auto; padding: 8px 20px; }
+  .primary-interface .task-stream .tool-call-time { display: none; }
+  /* Same gutters as 对话 on phones. */
+  .primary-interface .event-stream.task-stream { padding: 16px 12px; }
+  /* As in 对话, replies drop the avatar on phones. */
+  .primary-interface .task-stream .transcript-message.role-assistant > .chat-avatar { display: none; }
+  .primary-interface .task-stream .tool-call-row { min-height: 44px; }
+  .primary-interface .task-stream .task-welcome { margin: 20px auto 12px; }
+  .primary-interface .task-stream .task-welcome .brand-mark { width: 40px; height: 40px; margin-bottom: 12px; }
+  .primary-interface .task-stream .task-welcome h2 { font-size: 19px; }
+  .primary-interface .task-stream .task-welcome p { font-size: 13px; }
+  .primary-interface .task-stream .task-welcome .suggested-prompts { margin-top: 16px; }
+
+  .primary-interface .context-panel .action-row button,
+  .primary-interface .context-panel .changes-actions button,
+  .primary-interface .context-panel .job-stop,
+  .primary-interface .context-panel .emergency,
+  .primary-interface .context-panel .screen-capture-button,
+  .primary-interface .context-panel .context-section-toggle,
+  .primary-interface .context-panel .diff-view > summary,
+  .primary-interface .context-panel .telemetry-summary,
+  .primary-interface .context-panel .text-toggle,
+  .primary-interface .agent-card--compact .agent-tabs button { min-height: 40px; }
+  .primary-interface .context-panel .session-run { min-height: 44px; }
+}
+
+@media (pointer: coarse) {
+  .primary-interface .task-composer .task-mode-switch button { min-height: 40px; }
+}
+
+/* r4 onboarding QA: touch targets on phones are at least 40px; the idle emergency stop reads as secondary. */
+@media (pointer: coarse) {
+  .primary-interface .session-archive-btn,
+  .primary-interface .task-notice-action,
+  .primary-interface .setup-checklist-action-btn { min-width: 40px; min-height: 40px; }
+}
+.primary-interface .emergency.is-idle { color: #646b78; border-color: #d7dde7; background: transparent; }
+.primary-interface .task-notice-hint { display: block; margin-top: 4px; color: #646b78; font-size: 12px; }
+.primary-interface .transcript-truncated-note { margin: 0 0 8px; color: #646b78; font-size: 12px; text-align: center; }
