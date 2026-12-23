@@ -24,14 +24,10 @@ class WorktreeCleanupTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        from tests.git_repo_template import init_repo
+
         self.repo = self.root / "repo"
-        self.repo.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.repo, check=True)
-        subprocess.run(["git", "config", "user.name", "Conveyor Test"], cwd=self.repo, check=True)
-        (self.repo / "README.md").write_text("initial\n", encoding="utf-8")
-        subprocess.run(["git", "add", "README.md"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-m", "initial"], cwd=self.repo, check=True, capture_output=True)
+        init_repo(self.repo, {"README.md": "initial\n"}, "initial", user_name="Conveyor Test")
 
         env_patch = {
             "TELEGRAM_BOT_TOKEN": "test-token",

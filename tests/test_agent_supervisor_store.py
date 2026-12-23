@@ -47,16 +47,10 @@ def git(*argv: str, cwd: Path) -> str:
 
 
 def make_repo(tmp: Path) -> tuple[Path, Path, str]:
+    from tests.git_repo_template import init_repo
+
     repo = tmp / "repo"
-    repo.mkdir()
-    git("init", "-q", cwd=repo)
-    git("config", "user.email", "t@t.com", cwd=repo)
-    git("config", "user.name", "t", cwd=repo)
-    (repo / "a.txt").write_text("hello")
-    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True, capture_output=True)
-    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
-                          capture_output=True, text=True).stdout.strip()
+    head = init_repo(repo, {"a.txt": "hello"}, "init", user_name="t", user_email="t@t.com")
     wt = tmp / "wt"
     subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt), head],
                    check=True, capture_output=True)
@@ -134,14 +128,10 @@ class SupervisorStoreTests(unittest.TestCase):
         ok, _ = validate_worktree(self.settings, str(self.repo), str(self.wt))
         self.assertTrue(ok)
         # a git repo that is not the task repo's worktree must be rejected
+        from tests.git_repo_template import init_repo
+
         other = self.tmp / "other"
-        other.mkdir()
-        git("init", "-q", cwd=other)
-        git("config", "user.email", "t@t.com", cwd=other)
-        git("config", "user.name", "t", cwd=other)
-        (other / "x").write_text("x")
-        subprocess.run(["git", "add", "."], cwd=other, check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-qm", "x"], cwd=other, check=True, capture_output=True)
+        init_repo(other, {"x": "x"}, "x", user_name="t", user_email="t@t.com")
         ok, reason = validate_worktree(self.settings, str(self.repo), str(other))
         self.assertFalse(ok)
         self.assertIn("不属于所选仓库", reason)

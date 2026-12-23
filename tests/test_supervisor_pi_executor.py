@@ -90,15 +90,16 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _make_repo_and_worktree(tmp: Path) -> tuple[Path, Path, str]:
+    from tests.git_repo_template import init_repo
+
     repo = tmp / "repo"
-    repo.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo)
-    _git("config", "user.email", "pi-exec@test.local", cwd=repo)
-    _git("config", "user.name", "PiExec", cwd=repo)
-    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git("add", "app.py", cwd=repo)
-    _git("commit", "-qm", "initial", cwd=repo)
-    head = _git("rev-parse", "HEAD", cwd=repo)
+    head = init_repo(
+        repo,
+        {"app.py": "VALUE = 1\n"},
+        "initial",
+        user_name="PiExec",
+        user_email="pi-exec@test.local",
+    )
     wt = tmp / "wt"
     _git("worktree", "add", "--detach", str(wt), head, cwd=repo)
     return repo, wt, head

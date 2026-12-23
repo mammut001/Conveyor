@@ -51,13 +51,9 @@ def _make_settings(root: Path) -> Settings:
 
 
 def _init_git_repo(repo_dir: Path) -> None:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True)
-    (repo_dir / "README.md").write_text("# Test repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
+    from tests.git_repo_template import init_repo
+
+    init_repo(repo_dir, {"README.md": "# Test repo\n"}, "init", user_name="Test")
 
 
 def _insert_task_with_state(settings: Settings, task_id: str, repo_path: str, wt_path: str, state: str) -> None:

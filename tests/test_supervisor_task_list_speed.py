@@ -52,19 +52,9 @@ def _make_settings(tmp: Path) -> Settings:
 
 
 def _init_git_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "t@t.com"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "t"], check=True)
-    (repo_dir / "a.txt").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo_dir), "add", "a.txt"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "commit", "-qm", "init"], check=True, capture_output=True)
-    return subprocess.run(
-        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"a.txt": "hello\n"}, "init", user_name="t", user_email="t@t.com")
 
 
 class ClaimTaskIdlePrecheckTests(unittest.TestCase):
