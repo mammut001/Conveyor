@@ -728,6 +728,13 @@ class WorkerUnitTests(unittest.TestCase):
             "HTTP/1.1 429",
             "error 429",
             "429 high demand",
+            # rate limit wordings and error codes
+            "Error: rate limit reached, retry later",
+            "provider said rate-limit",
+            "you are being rate limited",
+            "rate_limit_error",
+            "rate_limit_exceeded",
+            "rate_limited",
         ]
         for text in table:
             result = workers.classify_failure(text)
@@ -741,6 +748,10 @@ class WorkerUnitTests(unittest.TestCase):
             ("FAILED tests/test_quota.py::test_x", False),
             ("error: quota.py failed on line 4290", False),
             ("traceback at sup-1798016646-429abc/worktree", False),
+            ("FAILED tests/test_rate_limit.py::test_x", False),
+            ("handlers/rate_limit.py:12: AssertionError", False),
+            ("tests/test_rate_limited.py::test_backoff", False),
+            ("moderate limit was too low", False),
             ("HTTP 429", True),
             ("status 429", True),
             ("429 Too Many Requests", True),

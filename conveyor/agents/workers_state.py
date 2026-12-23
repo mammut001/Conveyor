@@ -38,7 +38,10 @@ QUOTA_PATTERN = re.compile(
     r"|(?:exceeded|exhausted|reached|out of)\b[^.\n]{0,40}\bquota\b(?!\.py)"
     r"|quota\s+(?:limit|exceeded|exhausted|reached)"
     r"|insufficient[_\s-]quota"
-    r"|rate[\s_-]*limit"
+    # "rate limit" as words, or the snake_case error code; a file name such as
+    # tests/test_rate_limit.py is neither.
+    r"|(?<![\w])rate[\s-]+limit"
+    r"|(?<![\w])rate_(?:limit_(?:error|exceeded)|limited)\b"
     r"|usage\s+limit"
     r"|credit\s+balance"
     r"|额度已用完"
