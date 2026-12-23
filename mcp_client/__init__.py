@@ -34,7 +34,8 @@ async def run_mcp_tool(
             try:
                 _parse(settings, tool_name, arg)
             except ValueError:
-                return "Outbound recipient not permitted by allowlist"
+                from conveyor.core.action_result import ActionResult
+                return ActionResult("Outbound recipient not permitted by allowlist", ok=False)
     return await get_mcp_manager().call_tool(settings, tool_name, arg)
 
 

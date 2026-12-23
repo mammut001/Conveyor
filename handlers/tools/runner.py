@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 
 from channel.types import InboundMessage, OutboundPort
+from conveyor.core.action_result import ActionResult, action_ok
 from conveyor.core.config import Settings
 from handlers.route_result import RouteResult
 from handlers.jobs import handle_codex_job
@@ -35,8 +37,18 @@ from handlers.tools.confirm_request import (
     _request_confirmation,
     _audit_rejected,
     _relay_gate,
+    _relay_gate_verdict,
 )
 from runner import CodexRunner, JobMode
+
+
+@dataclass(frozen=True)
+class ConfirmationOutcome:
+    """Explicit outcome of execute_confirmed / cancel_pending."""
+
+    status: str
+    executed: bool
+    result: str = ""
 
 logger = logging.getLogger(__name__)
 
@@ -61,14 +73,14 @@ async def run_tool(
     from conveyor.agents.agent_security import killed
     if killed(settings) and (tool_name.startswith("agent.")
                      or tool_name == "main.route_delegate"):
-        return "agent tools disabled by emergency kill switch"
+        return ActionResult("agent tools disabled by emergency kill switch", ok=False)
     if killed(settings) and agent_context.enabled(settings):
         try:
             ctx = agent_context.for_request(settings, channel, chat_id, operator_id)
             if ctx.agent_id != "default":
-                return "agent tools disabled by emergency kill switch"
+                return ActionResult("agent tools disabled by emergency kill switch", ok=False)
         except agent_context.AgentContextDenied:
-            return "agent tool denied"
+            return ActionResult("agent tool denied", ok=False)
     if agent_context.enabled(settings) and not (operator_id or channel or chat_id):
         bound = agent_context.current()
         if bound is not None:
@@ -78,10 +90,10 @@ async def run_tool(
     from conveyor.agents import named_agents
     if not named_agents.tool_allowed(settings, channel, chat_id, tool_name,
                                      operator_id=operator_id):
-        return "agent tool denied"
+        return ActionResult("agent tool denied", ok=False)
     from conveyor.browser import egress_taint
     if egress_taint.requires_approval(settings, tool_name, operator_id=operator_id, channel=channel, chat_id=chat_id) and not egress_approved:
-        return "Outbound blocked: private data was read; approval required"
+        return ActionResult("Outbound blocked: private data was read; approval required", ok=False)
     egress_taint.mark_read(settings, tool_name, operator_id=operator_id, channel=channel, chat_id=chat_id)
     from conveyor.agents import agent_messaging_v2
     from agent_coordination import agent_delegation
@@ -130,7 +142,7 @@ async def run_tool(
         )
     spec = get_tool(tool_name)
     if spec is None:
-        return f"未知工具: {tool_name}"
+        return ActionResult(f"未知工具: {tool_name}", ok=False)
     try:
         if tool_name == "computer.task" and channel and chat_id:
             # The conversation decides which desktop the task runs on (an
@@ -147,7 +159,7 @@ async def run_tool(
         return await spec.executor(settings, arg)
     except Exception as exc:
         logger.exception("Tool %s failed", tool_name)
-        return f"工具 {tool_name} 执行失败: {type(exc).__name__}"
+        return ActionResult(f"工具 {tool_name} 执行失败: {type(exc).__name__}", ok=False)
 
 
 async def run_tools(settings: Settings, tool_names: tuple[str, ...], arg: str = "",
@@ -411,21 +423,22 @@ async def _invoke_tool(
     await port.reply(msg, result)
 
 
-async def execute_confirmed(
+async def execute_confirmed_result(
     msg: InboundMessage,
     port: OutboundPort,
     settings: Settings,
     token: str,
-) -> bool:
-    """Run a previously confirmed dangerous tool. Returns True if handled."""
+) -> ConfirmationOutcome:
+    """Run a previously confirmed dangerous tool and report whether it executed."""
     action = get_pending(token)
     if action is None:
-        await port.reply(msg, "确认已过期或无效，请重新发起。")
-        return True
+        text = "确认已过期或无效，请重新发起。"
+        await port.reply(msg, text)
+        return ConfirmationOutcome("expired", executed=False, result=text)
     if not matches_context(action, msg.operator_id, msg.chat_id, msg.channel):
         _audit_rejected(settings, action, msg)
         await port.reply(msg, "Unauthorized.")
-        return True
+        return ConfirmationOutcome("unauthorized", executed=False, result="Unauthorized.")
     # Re-check at confirmation time, including browser tools that bypass
     # run_tool() below. Permissions may have changed since preview/approval.
     from conveyor.agents import named_agents
@@ -439,28 +452,35 @@ async def execute_confirmed(
         except Exception:
             pass
         await port.reply(msg, "agent tool denied")
-        return True
+        return ConfirmationOutcome("accepted", executed=False, result="agent tool denied")
     if action.tool_name.startswith("browser."):
         from conveyor.browser.browser_g3_kill import refusal
         reason = refusal(settings, action.tool_name)
         if reason:
             await port.reply(msg, reason)
-            return True
+            return ConfirmationOutcome("kill_switch_on", executed=False, result=reason)
     from conveyor.channels import outbound_draft_cards as cards
     if cards.is_draft_token(settings, token):
         outcome = await cards.approve_original(settings, token)
         pop_pending(token)
         await port.reply(msg, outcome['result'])
-        return True
+        return ConfirmationOutcome(
+            "accepted",
+            executed=(outcome.get("status") == "sent"),
+            result=outcome["result"],
+        )
     if cards.enabled(settings) and cards.is_outbound(settings, action.tool_name):
-        await port.reply(msg, 'Outbound draft unavailable; send blocked')
-        return True
-    if not await _relay_gate(settings, action, msg, port, approve=True):
-        return True
+        text = 'Outbound draft unavailable; send blocked'
+        await port.reply(msg, text)
+        return ConfirmationOutcome("unavailable", executed=False, result=text)
+    gate_status, gate_text = await _relay_gate_verdict(settings, action, msg, port, approve=True)
+    if gate_status != "ok":
+        return ConfirmationOutcome(gate_status, executed=False, result=gate_text)
     action = pop_pending(token)
     if action is None:
-        await port.reply(msg, "确认已过期或无效，请重新发起。")
-        return True
+        text = "确认已过期或无效，请重新发起。"
+        await port.reply(msg, text)
+        return ConfirmationOutcome("expired", executed=False, result=text)
     audit_tool_event(
         settings,
         operator_id=action.operator_id,
@@ -525,8 +545,11 @@ async def execute_confirmed(
             approval_relay.mark_local(settings, token, "failed", result_preview=str(exc))
         except Exception:
             pass
-        await port.reply(msg, f"工具 {action.tool_name} 执行失败: {type(exc).__name__}")
-        return True
+        text = f"工具 {action.tool_name} 执行失败: {type(exc).__name__}"
+        await port.reply(msg, text)
+        return ConfirmationOutcome("accepted", executed=False, result=text)
+    executed = action_ok(result)
+    result_text = str(result)
     audit_tool_event(
         settings,
         operator_id=action.operator_id,
@@ -536,39 +559,51 @@ async def execute_confirmed(
         arg=action.arg,
         danger=_danger_label(action.tool_name, settings),
         action="executed",
-        result_preview=result,
+        result_preview=result_text,
     )
     try:
         from conveyor.channels import approval_relay
-        approval_relay.mark_local(settings, token, "done", result_preview=result)
+        approval_relay.mark_local(settings, token, "done" if executed else "failed", result_preview=result_text)
     except Exception:
         pass
     if msg.channel == "telegram" and action.tool_name == "main.route_delegate":
         from agent_coordination import agent_telegram_presentation as tg_pres
-        ack_text, buttons = tg_pres.format_queue_ack(settings, msg, action, result)
+        ack_text, buttons = tg_pres.format_queue_ack(settings, msg, action, result_text)
         if buttons and getattr(port, "supports_inline_buttons", False):
             await port.reply_with_buttons(msg, ack_text, buttons)
         else:
             await port.reply(msg, ack_text)
     else:
-        await port.reply(msg, result)
-    return True
+        await port.reply(msg, result_text)
+    return ConfirmationOutcome("accepted", executed=executed, result=result_text)
 
 
-async def cancel_pending(
+async def execute_confirmed(
     msg: InboundMessage,
     port: OutboundPort,
     settings: Settings,
     token: str,
 ) -> bool:
+    """Run a previously confirmed dangerous tool. Returns True if handled."""
+    await execute_confirmed_result(msg, port, settings, token)
+    return True
+
+
+async def cancel_pending_result(
+    msg: InboundMessage,
+    port: OutboundPort,
+    settings: Settings,
+    token: str,
+) -> ConfirmationOutcome:
     action = get_pending(token)
     if action is None:
-        await port.reply(msg, "没有待确认的操作。")
-        return True
+        text = "没有待确认的操作。"
+        await port.reply(msg, text)
+        return ConfirmationOutcome("expired", executed=False, result=text)
     if not matches_context(action, msg.operator_id, msg.chat_id, msg.channel):
         _audit_rejected(settings, action, msg)
         await port.reply(msg, "Unauthorized.")
-        return True
+        return ConfirmationOutcome("unauthorized", executed=False, result="Unauthorized.")
     from conveyor.channels import outbound_draft_cards as cards
     if cards.is_draft_token(settings, token):
         cards.deny(settings, token)
@@ -578,14 +613,17 @@ async def cancel_pending(
             approval_relay.mark_local(settings, token, 'cancelled')
         except Exception:
             pass
-        await port.reply(msg, 'Outbound draft denied')
-        return True
-    if not await _relay_gate(settings, action, msg, port, approve=False):
-        return True
+        text = 'Outbound draft denied'
+        await port.reply(msg, text)
+        return ConfirmationOutcome("rejected", executed=True, result=text)
+    gate_status, gate_text = await _relay_gate_verdict(settings, action, msg, port, approve=False)
+    if gate_status != "ok":
+        return ConfirmationOutcome(gate_status, executed=False, result=gate_text)
     action = pop_pending(token)
     if action is None:
-        await port.reply(msg, "没有待确认的操作。")
-        return True
+        text = "没有待确认的操作。"
+        await port.reply(msg, text)
+        return ConfirmationOutcome("expired", executed=False, result=text)
     audit_tool_event(
         settings,
         operator_id=action.operator_id,
@@ -602,7 +640,18 @@ async def cancel_pending(
     except Exception:
         pass
     label = action.arg.strip() or action.tool_name
-    await port.reply(msg, f"已取消: {action.tool_name} ({label})")
+    text = f"已取消: {action.tool_name} ({label})"
+    await port.reply(msg, text)
+    return ConfirmationOutcome("rejected", executed=True, result=text)
+
+
+async def cancel_pending(
+    msg: InboundMessage,
+    port: OutboundPort,
+    settings: Settings,
+    token: str,
+) -> bool:
+    await cancel_pending_result(msg, port, settings, token)
     return True
 
 

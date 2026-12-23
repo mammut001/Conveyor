@@ -951,13 +951,14 @@ async def execute_personal_tool(
     channel: str = "",
     chat_id: str = "",
 ) -> str:
+    from conveyor.core.action_result import ActionResult
     register_personal_tools()
     spec = get_personal_tool(tool_name)
     if spec is None:
-        return f"未知个人工具: {tool_name}"
+        return ActionResult(f"未知个人工具: {tool_name}", ok=False)
     executor = _PERSONAL_EXECUTORS.get(tool_name)
     if executor is None:
-        return f"未知个人工具: {tool_name}"
+        return ActionResult(f"未知个人工具: {tool_name}", ok=False)
     try:
         if tool_name in _BLOCKING_TOOLS:
             task = asyncio.create_task(
@@ -991,8 +992,8 @@ async def execute_personal_tool(
                 chat_id=chat_id,
             )
     except Exception as exc:
-        return f"个人工具 {tool_name} 执行失败: {type(exc).__name__}"
-    return result.text
+        return ActionResult(f"个人工具 {tool_name} 执行失败: {type(exc).__name__}", ok=False)
+    return ActionResult(result.text, ok=result.ok)
 
 
 def personal_tool_danger(name: str) -> str:

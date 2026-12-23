@@ -37,14 +37,34 @@ function decideOutcome(
   toolName: string | undefined,
   status: string,
   result: string,
+  executed?: boolean,
 ): { outcome: string } | { error: string } {
-  if (status === 'already_decided') return { outcome: '已在别处处理' }
+  // Handle blocked, expired, and already-resolved statuses before 'rejected'/'accepted'
+  // so a blocked reject is never shown as 已拒绝.
+  if (status === 'unavailable') return { error: result || '审批状态暂时不可验证，请稍后重试。' }
+  if (status === 'kill_switch_on') return { error: result || '紧急开关已开启，未执行' }
+  if (status === 'unauthorized') return { error: result || '无权处理这条审批' }
+  if (status === 'unknown') return { error: result || '审批状态未知，未执行' }
+  if (status === 'already_decided') return { outcome: result || '已在别处处理' }
   if (status === 'expired') return { outcome: '已过期' }
-  if (status === 'kill_switch_on') return { error: '紧急开关已开启，未执行' }
-  if (status === 'unknown') return { error: '审批状态未知，未执行' }
-  if (status === 'rejected') return { outcome: '已拒绝' }
+  if (status === 'rejected') {
+    if (executed === false) return { error: result || '拒绝未执行' }
+    if (executed === undefined) {
+      if (result.startsWith('审批状态暂时不可验证')) return { error: result }
+      if (result.startsWith('该审批已在其他端处理')) return { outcome: result }
+      if (result.startsWith('确认已过期或无效') || result.startsWith('没有待确认的操作')) return { outcome: '已过期' }
+    }
+    return { outcome: '已拒绝' }
+  }
   if (status !== 'accepted') return { outcome: '结果不确定' }
-  // Relay-gated tool approvals can race after get_pending and still return HTTP 200 accepted.
+  if (executed === true) return { outcome: '已批准' }
+  if (executed === false) {
+    if (toolName === 'browser.g3_dispatch' && /needs_reconciliation|browser submit uncertain/i.test(result)) {
+      return { outcome: `结果不确定，请勿重试：${result}` }
+    }
+    return { outcome: result ? `已批准，但没有执行：${result}` : '已批准，但没有执行' }
+  }
+  // Older servers omit `executed`; keep the existing text-based fallback.
   if (result.startsWith('审批状态暂时不可验证')) return { error: result }
   if (result.startsWith('该审批已在其他端处理')) return { outcome: '已在别处处理' }
   if (result.startsWith('确认已过期或无效')) return { outcome: '已过期' }
@@ -251,13 +271,31 @@ export function PendingPanel({
         }
         const status = typeof posted.data.status === 'string' ? posted.data.status : ''
         const result = typeof posted.data.result === 'string' ? posted.data.result : ''
-        const decided = decideOutcome(raw?.tool_name, status, result)
-        if ('error' in decided) throw new Error(decided.error)
+        const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
+        const decided = decideOutcome(raw?.tool_name, status, result, executed)
+        if ('error' in decided) {
+          setRowError({ key: row.key, text: decided.error })
+          await load()
+          return
+        }
         finish(row, decided.outcome)
       } else if ((kind === 'approve' || kind === 'reject') && row.approvalId) {
         const posted = await postInboxApproval(token, row.approvalId, kind === 'approve')
         if (!posted.ok && posted.status !== 404) throw postError(posted, kind === 'approve' ? '批准没有成功' : '拒绝没有成功')
-        finish(row, !posted.ok ? '已过期' : kind === 'approve' ? '已批准' : '已拒绝')
+        if (!posted.ok) {
+          finish(row, '已过期')
+        } else {
+          const status = typeof posted.data.status === 'string' ? posted.data.status : (kind === 'approve' ? 'accepted' : 'rejected')
+          const result = typeof posted.data.result === 'string' ? posted.data.result : ''
+          const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
+          const decided = decideOutcome(undefined, status, result, executed)
+          if ('error' in decided) {
+            setRowError({ key: row.key, text: decided.error })
+            await load()
+            return
+          }
+          finish(row, decided.outcome)
+        }
       } else if (kind === 'open') {
         finish(row, '已查看')
       }

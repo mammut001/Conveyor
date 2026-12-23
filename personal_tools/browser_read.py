@@ -103,6 +103,7 @@ async def read_webpage_adapter(settings, arg: str, *, operator_id: str, **_kwarg
 
 async def approve_and_read(settings, url: str, *, operator_id: str) -> str:
     """ONLY call from execute_confirmed after a bound pending action was approved."""
+    from conveyor.core.action_result import ActionResult
     try:
         _check_enabled()
         _requested_url(url)
@@ -115,8 +116,8 @@ async def approve_and_read(settings, url: str, *, operator_id: str) -> str:
                 (key, url, now + GRANT_SECONDS, now),
             )
             conn.commit()
-        return await _read_granted(settings, url, operator_id)
+        return ActionResult(await _read_granted(settings, url, operator_id), ok=True)
     except ExternalPolicyDenied as exc:
-        return f"browser denied: {exc}"
+        return ActionResult(f"browser denied: {exc}", ok=False)
     except (OSError, sqlite3.Error, TimeoutError):
-        return "browser denied: read_unavailable"
+        return ActionResult("browser denied: read_unavailable", ok=False)

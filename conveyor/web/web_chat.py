@@ -241,7 +241,7 @@ async def decide_tool_approval(
     approve: bool,
     settings: Any,
 ) -> dict[str, Any]:
-    from handlers.tools.runner import cancel_pending, execute_confirmed
+    from handlers.tools.runner import cancel_pending_result, execute_confirmed_result
 
     port = CollectingPort()
     msg = InboundMessage(
@@ -257,15 +257,15 @@ async def decide_tool_approval(
     # Re-check on the event loop: execute_confirmed pops the token without an
     # intervening await, so a concurrent second decision sees it as gone.
     if get_pending(token) is None:
-        return {"id": token, "kind": "tool", "status": "expired", "result": ""}
+        return {"id": token, "kind": "tool", "status": "expired", "result": "", "executed": False}
     if approve:
-        await execute_confirmed(msg, port, settings, token)
-        status = "accepted"
+        outcome = await execute_confirmed_result(msg, port, settings, token)
     else:
-        await cancel_pending(msg, port, settings, token)
-        status = "rejected"
+        outcome = await cancel_pending_result(msg, port, settings, token)
 
-    raw_result = port.result_text
+    status = outcome.status
+    executed = outcome.executed
+    raw_result = port.result_text or outcome.result
     safe_result = truncate(redact_text(raw_result), 4_000)
 
     # Append the result to the session transcript as an assistant message
@@ -289,18 +289,20 @@ async def decide_tool_approval(
     except Exception:
         logger.exception("Failed to append tool approval result to transcript store")
 
-    try:
-        from conveyor.automation.routines import record_approval_decision
-        decision_label = "approved" if approve else "denied"
-        record_approval_decision(settings, token, decision_label, safe_result)
-    except Exception:
-        logger.debug("Failed to record routine approval decision", exc_info=True)
+    if status in ("accepted", "rejected"):
+        try:
+            from conveyor.automation.routines import record_approval_decision
+            decision_label = "approved" if approve else "denied"
+            record_approval_decision(settings, token, decision_label, safe_result)
+        except Exception:
+            logger.debug("Failed to record routine approval decision", exc_info=True)
 
     return {
         "id": token,
         "kind": "tool",
         "status": status,
         "result": safe_result,
+        "executed": executed,
     }
 
 

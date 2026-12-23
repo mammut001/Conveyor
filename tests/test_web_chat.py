@@ -1199,6 +1199,120 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(job_apprs[0]["job_id"], "job-123")
         self.assertEqual(job_apprs[0]["action"], "apply")
 
+    def test_decide_tool_approval_reports_real_executed_and_status(self):
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+
+        # Reject blocked by another surface already approving.
+        a1 = create_pending("notes.add", "one", "web-console", "c1", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="approved"):
+            res = asyncio.run(decide_tool_approval(a1, False, self.settings))
+        self.assertEqual(res["status"], "already_decided")
+        self.assertIs(res["executed"], False)
+        self.assertIn("已批准", res["result"])
+        self.assertIsNone(get_pending(a1.token))
+
+        # Reject blocked because relay store is unavailable; action stays pending.
+        a2 = create_pending("notes.add", "two", "web-console", "c2", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="unavailable"):
+            res = asyncio.run(decide_tool_approval(a2, False, self.settings))
+        self.assertEqual(res["status"], "unavailable")
+        self.assertIs(res["executed"], False)
+        self.assertIn("暂时不可验证", res["result"])
+        self.assertIsNotNone(get_pending(a2.token))
+
+        # Normal reject executes the rejection.
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            res = asyncio.run(decide_tool_approval(a2, False, self.settings))
+        self.assertEqual(res["status"], "rejected")
+        self.assertIs(res["executed"], True)
+        self.assertIsNone(get_pending(a2.token))
+
+        # Approve where tool raises reports accepted + executed=False.
+        a3 = create_pending("service_restart", "nginx", "web-console", "c3", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
+             patch("handlers.tools.runner.run_tool", AsyncMock(side_effect=RuntimeError("boom"))):
+            res = asyncio.run(decide_tool_approval(a3, True, self.settings))
+        self.assertEqual(res["status"], "accepted")
+        self.assertIs(res["executed"], False)
+        self.assertIn("执行失败", res["result"])
+
+        # Approve where tool succeeds reports accepted + executed=True.
+        a4 = create_pending("notes.add", "four", "web-console", "c4", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
+             patch("handlers.tools.runner.run_tool", AsyncMock(return_value="saved")):
+            res = asyncio.run(decide_tool_approval(a4, True, self.settings))
+        self.assertEqual(res["status"], "accepted")
+        self.assertIs(res["executed"], True)
+
+        # Approve denied by agent allowlist reports executed=False.
+        a5 = create_pending("notes.add", "five", "web-console", "c5", "web")
+        with patch("conveyor.agents.named_agents.tool_allowed", return_value=False):
+            res = asyncio.run(decide_tool_approval(a5, True, self.settings))
+        self.assertEqual(res["status"], "accepted")
+        self.assertIs(res["executed"], False)
+        self.assertEqual(res["result"], "agent tool denied")
+
+        # Approve blocked because outbound draft is missing keeps pending alive.
+        a6 = create_pending("email.send", "a@b.com | s | b", "web-console", "c6", "web")
+        with patch("conveyor.channels.outbound_draft_cards.is_draft_token", return_value=False), \
+             patch("conveyor.channels.outbound_draft_cards.enabled", return_value=True), \
+             patch("conveyor.channels.outbound_draft_cards.is_outbound", return_value=True):
+            res = asyncio.run(decide_tool_approval(a6, True, self.settings))
+        self.assertEqual(res["status"], "unavailable")
+        self.assertIs(res["executed"], False)
+        self.assertIn("Outbound draft unavailable", res["result"])
+        self.assertIsNotNone(get_pending(a6.token))
+
+    def test_decide_job_approval_propagates_executed_flag(self):
+        from conveyor.core.action_result import ActionResult
+        from runner.operators.jobs import apply_job
+
+        conn = self.control._connect()
+        try:
+            with conn:
+                conn.executemany(
+                    """INSERT INTO web_approvals (id, job_id, action, status, created_at, expires_at)
+                       VALUES (?, 'job-exec', 'apply', 'pending', '2026-01-01T00:00:00Z', ?)""",
+                    [
+                        ("job-dirty-1", time.time() + 300),
+                        ("job-ok-1", time.time() + 300),
+                        ("job-rej-1", time.time() + 300),
+                    ],
+                )
+        finally:
+            conn.close()
+
+        fake_runner = SimpleNamespace(
+            apply_job=AsyncMock(return_value=ActionResult(
+                "Main workspace has uncommitted changes. I will not apply over a dirty repo.",
+                ok=False,
+            )),
+        )
+        old_runner = self.control.runner
+        self.control.runner = fake_runner
+        try:
+            with patch.object(self.control, "get_job", return_value=SimpleNamespace(id="job-exec")), \
+                 patch.object(self.control, "_worktree", return_value=Path("/tmp/nonexistent-wt")):
+                dirty = asyncio.run(self.control.decide_approval("job-dirty-1", True))
+                self.assertEqual(dirty["status"], "accepted")
+                self.assertIs(dirty["executed"], False)
+                self.assertIn("uncommitted changes", dirty["result"])
+
+                fake_runner.apply_job = AsyncMock(return_value=ActionResult("Applied job-exec.", ok=True))
+                applied = asyncio.run(self.control.decide_approval("job-ok-1", True))
+                self.assertEqual(applied["status"], "accepted")
+                self.assertIs(applied["executed"], True)
+
+                rejected = asyncio.run(self.control.decide_approval("job-rej-1", False))
+                self.assertEqual(rejected["status"], "rejected")
+                self.assertIs(rejected["executed"], True)
+        finally:
+            self.control.runner = old_runner
+
+        missing = asyncio.run(apply_job(SimpleNamespace(settings=self.settings), "j-missing", None))
+        self.assertIs(missing.ok, False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -170,17 +170,22 @@ def _decide_inbox_relay(handler: Any, settings: Any, approval_id: str, is_approv
             )
             if outcome == "won":
                 status_val = "accepted" if is_approve else "rejected"
+                executed = True
             elif outcome == "already_decided":
                 status_val = "already_decided"
+                executed = False
             elif outcome == "expired":
                 status_val = "expired"
+                executed = False
             else:
                 status_val = outcome
+                executed = False
             handler._json(HTTPStatus.OK, {
                 "id": approval_id,
                 "kind": "relay",
                 "status": status_val,
                 "result": "",
+                "executed": executed,
             })
             return True
     return False
