@@ -86,10 +86,7 @@ def _post_chat(handler: Any, body: Any) -> None:
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "web chat only supports web sessions"})
         return
 
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
 
     from handlers.chat import chat_enabled
     if is_sup_session or source_chat_id.startswith("supwt-"):
@@ -157,10 +154,7 @@ def _post_tasks(handler: Any, body: Any) -> None:
         channel=channel, operator_id=operator_id, chat_id=source_chat_id,
         message_id=uuid.uuid4().hex, text=prompt, chat_type="p2p",
     )
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     outbound = WebOutbound(
         settings, durable_session_id,
         is_codex=(mode == JobMode.FIX), prompt=prompt,
@@ -190,10 +184,7 @@ def _post_tasks(handler: Any, body: Any) -> None:
 def _post_chat_actions(handler: Any, body: Any) -> None:
     # Only trust action_id from client; payload and execution live server-side.
     action_id = str(body.get("action_id") or "") if isinstance(body, dict) else ""
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     from conveyor.agents.chat_intents import execute_action
     status, payload = execute_action(handler.server, settings, action_id)
     handler._json(status, payload)

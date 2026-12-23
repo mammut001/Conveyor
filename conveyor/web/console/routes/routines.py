@@ -9,10 +9,7 @@ logger = logging.getLogger("conveyor.web")
 
 
 def _get_routines(handler: Any) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "routines_enabled", False):
         handler._feature_off("routines_disabled")
         return
@@ -24,10 +21,7 @@ def _get_routines(handler: Any) -> None:
 
 
 def _get_inbox(handler: Any, query: dict[str, list[str]]) -> None:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "routines_enabled", False):
         handler._feature_off("routines_disabled")
         return
@@ -38,10 +32,7 @@ def _get_inbox(handler: Any, query: dict[str, list[str]]) -> None:
 
 
 def _post_routines_or_inbox(handler: Any, path: str, parts: list[str], body: dict[str, Any]) -> bool:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "routines_enabled", False):
         handler._feature_off("routines_disabled")
         return True
@@ -144,10 +135,7 @@ def _post_routines_or_inbox(handler: Any, path: str, parts: list[str], body: dic
 
 
 def _delete_routines(handler: Any, parts: list[str]) -> bool:
-    settings = getattr(handler.server.control, "settings", None)
-    if settings is None:
-        from conveyor.core.config import load_runtime_settings
-        settings = load_runtime_settings()
+    settings = handler._runtime_settings()
     if not getattr(settings, "routines_enabled", False):
         handler._feature_off("routines_disabled")
         return True

@@ -10,6 +10,7 @@ Application implementation lives under `conveyor/`. The root keeps standard proj
 | `conveyor/channels/` | Telegram helpers, voice and approvals |
 | `conveyor/desktop/` | Computer actions, observations, live screen and takeover |
 | `conveyor/web/` | Web API helpers, chat and control services |
+| `conveyor/web/console/` | Web Console HTTP handler, auth, routes and static files |
 | `conveyor/core/` | Providers, process environment, transcripts and runtime state |
 | `agent_coordination/` | Delegation queues, channel routing and result delivery |
 | `channel/`, `handlers/`, `runner/`, `personal_tools/` | Existing channel adapters, request handlers, execution backends and tools |

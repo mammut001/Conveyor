@@ -4,15 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import logging
-import os
-import re
-import sqlite3
 import sys
 import threading
 import time
-import uuid
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
@@ -24,15 +19,9 @@ from handlers.job_queue import get_job_queue
 from handlers.jobs import submit_codex_job
 from conveyor.core.logging_setup import configure_logging
 from conveyor.core.redaction import redact_text
-from runner import CodexRunner, JobMode, create_runtime_runner
-from conveyor.agents.agents import AgentError
-from conveyor.desktop.live_screen import LiveScreen, LiveScreenError
+from runner import JobMode, create_runtime_runner
 from conveyor.web.web_control import WebControl
-from conveyor.core.transcript_store import session_identity
-from conveyor.web.console.auth import (
-    AuthFailureLimiter,
-    _int_env_or,
-)
+from conveyor.web.console.auth import AuthFailureLimiter
 from conveyor.web.console.http_base import (
     FEATURE_OFF_ERRORS,
     MAX_BODY_BYTES,
@@ -45,19 +34,13 @@ from conveyor.web.console.server import (
     WebConsoleServer,
 )
 from conveyor.web.console.startup import (
-    _is_private_bind,
-    _serve_extra_address,
     _validate_extra_host,
     start_extra_listeners,
     validate_codex_bin,
     validate_web_config,
 )
 from conveyor.web.console.static_files import (
-    _COMPRESSIBLE_CONTENT_TYPES,
     _STATIC_GZIP_CACHE,
-    _STATIC_GZIP_CACHE_MAX,
-    _STATIC_GZIP_LOCK,
-    _is_compressible_content_type,
     serve_manifest,
     serve_static,
 )
@@ -80,9 +63,6 @@ from conveyor.web.console.routes import (
     webhook as webhook_routes,
     workers as workers_routes,
     workflows as workflows_routes,
-)
-from conveyor.web.console.routes.control import (
-    SESSION_DETAIL_MESSAGE_LIMIT,
 )
 
 logger = logging.getLogger("conveyor.web")

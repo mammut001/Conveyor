@@ -287,12 +287,17 @@ class ConsoleHttpHandler(BaseHTTPRequestHandler):
         self._feature_off("agents_disabled")
         return False
 
-    def _memory_settings(self) -> Any:
-        """Settings when long-term memory is on; otherwise answer 409 and return None."""
+    def _runtime_settings(self) -> Any:
+        """Settings attached to the control, or a runtime load when it has none."""
         settings = getattr(self.server.control, "settings", None)
         if settings is None:
             from conveyor.core.config import load_runtime_settings
             settings = load_runtime_settings()
+        return settings
+
+    def _memory_settings(self) -> Any:
+        """Settings when long-term memory is on; otherwise answer 409 and return None."""
+        settings = self._runtime_settings()
         if not (getattr(settings, "long_term_memory_enabled", False) or getattr(settings, "memory_v2_enabled", False)):
             self._feature_off("memory_disabled")
             return None
@@ -300,10 +305,7 @@ class ConsoleHttpHandler(BaseHTTPRequestHandler):
 
     def _skills_settings(self) -> Any:
         """Settings when skills library is on; otherwise answer 409 and return None."""
-        settings = getattr(self.server.control, "settings", None)
-        if settings is None:
-            from conveyor.core.config import load_runtime_settings
-            settings = load_runtime_settings()
+        settings = self._runtime_settings()
         if not getattr(settings, "skills_enabled", False):
             self._feature_off("skills_disabled")
             return None
@@ -311,10 +313,7 @@ class ConsoleHttpHandler(BaseHTTPRequestHandler):
 
     def _mcp_settings(self) -> Any:
         """Settings when MCP connectors are on; otherwise answer 409 and return None."""
-        settings = getattr(self.server.control, "settings", None)
-        if settings is None:
-            from conveyor.core.config import load_runtime_settings
-            settings = load_runtime_settings()
+        settings = self._runtime_settings()
         if not getattr(settings, "mcp_enabled", False):
             self._feature_off("mcp_disabled")
             return None
