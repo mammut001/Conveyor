@@ -41,16 +41,22 @@ export function OutboundDraftCard({ item, token, onDone }: {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ expected_hash: item.draft_hash, draft, decision }),
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new ChatRequestError(result.error || '', response.status);
-      const outcome: DraftOutcome = result.status === 'needs_reconciliation' ? 'needs_reconciliation'
-        : result.status === 'denied' ? 'denied' : 'sent';
-      if (outcome === 'needs_reconciliation') {
-        // The write may have gone out: say so and keep the card, so nothing is sent twice.
-        setWarning('无法确认是否已经发出。请不要重试，先到对方那里核对一下。');
-        setUncertain(true);
+      const raw = await response.json().catch(() => null);
+      const result = raw && typeof raw === 'object' ? raw as { error?: unknown; status?: unknown } : {};
+      if (!response.ok) throw new ChatRequestError(typeof result.error === 'string' ? result.error : '', response.status);
+      const status = result.status;
+      if (status !== 'sent' && status !== 'denied') {
+        if (decision === 'send' || status === 'needs_reconciliation') {
+          // The write may have gone out: say so and keep the card, so nothing is sent twice.
+          setWarning('无法确认是否已经发出。请不要重试，先到对方那里核对一下。');
+          setUncertain(true);
+          onDone('needs_reconciliation');
+          return;
+        }
+        setError('返回结果无法确认，请刷新查看状态。');
+        return;
       }
-      onDone(outcome);
+      onDone(status);
     } catch (e) {
       setError(describeChatError(e, { fallback: '草稿没有处理成功，请再试一次', network: '网络中断，草稿没有处理成功，请再试一次' }).message);
     } finally {

@@ -33,6 +33,31 @@ const SOURCE_LABEL: Record<SourceName, string> = {
 
 type Problem = { text: string; detail?: string }
 
+function decideOutcome(
+  toolName: string | undefined,
+  status: string,
+  result: string,
+): { outcome: string } | { error: string } {
+  if (status === 'already_decided') return { outcome: '已在别处处理' }
+  if (status === 'expired') return { outcome: '已过期' }
+  if (status === 'kill_switch_on') return { error: '紧急开关已开启，未执行' }
+  if (status === 'unknown') return { error: '审批状态未知，未执行' }
+  if (status === 'rejected') return { outcome: '已拒绝' }
+  if (status !== 'accepted') return { outcome: '结果不确定' }
+  // Relay-gated tool approvals can race after get_pending and still return HTTP 200 accepted.
+  if (result.startsWith('审批状态暂时不可验证')) return { error: result }
+  if (result.startsWith('该审批已在其他端处理')) return { outcome: '已在别处处理' }
+  if (result.startsWith('确认已过期或无效')) return { outcome: '已过期' }
+  if (toolName === 'browser.g3_dispatch' && result) {
+    if (/needs_reconciliation|browser submit uncertain/i.test(result)) {
+      return { outcome: `结果不确定，请勿重试：${result}` }
+    }
+    if (/^G3 submit completed/i.test(result)) return { outcome: '已批准' }
+    return { outcome: `未提交：${result}` }
+  }
+  return { outcome: '已批准' }
+}
+
 function authHeaders(token: string) {
   return { Authorization: `Bearer ${token}` }
 }
@@ -212,18 +237,23 @@ export function PendingPanel({
         onOpenBrowser?.()
         return
       } else if ((kind === 'approve' || kind === 'reject') && row.source === 'approval' && row.approvalId) {
+        const raw = approvalRaw[row.approvalId]
+        let posted
         if (kind === 'approve') {
-          const raw = approvalRaw[row.approvalId]
           if (!raw) throw new Error('这条审批已经不在了')
           const built = approvalAsIsBody(raw)
           if ('error' in built) throw new Error(built.error)
-          const posted = await postApprovalInbox(token, row.approvalId, 'approve', built.body)
+          posted = await postApprovalInbox(token, row.approvalId, 'approve', built.body)
           if (!posted.ok) throw postError(posted, '批准没有成功')
         } else {
-          const posted = await postApprovalInbox(token, row.approvalId, 'reject', {})
+          posted = await postApprovalInbox(token, row.approvalId, 'reject', {})
           if (!posted.ok) throw postError(posted, '拒绝没有成功')
         }
-        finish(row, kind === 'approve' ? '已批准' : '已拒绝')
+        const status = typeof posted.data.status === 'string' ? posted.data.status : ''
+        const result = typeof posted.data.result === 'string' ? posted.data.result : ''
+        const decided = decideOutcome(raw?.tool_name, status, result)
+        if ('error' in decided) throw new Error(decided.error)
+        finish(row, decided.outcome)
       } else if ((kind === 'approve' || kind === 'reject') && row.approvalId) {
         const posted = await postInboxApproval(token, row.approvalId, kind === 'approve')
         if (!posted.ok && posted.status !== 404) throw postError(posted, kind === 'approve' ? '批准没有成功' : '拒绝没有成功')
