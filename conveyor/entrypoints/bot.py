@@ -5,7 +5,6 @@ import dataclasses
 import logging
 import re
 import warnings
-from datetime import datetime
 
 from telegram import Update
 from telegram.warnings import PTBUserWarning
@@ -18,6 +17,7 @@ import telegram.error
 from channel import InboundMessage
 from channel.auth import is_allowed
 from channel.telegram import (
+    _bot_identity,
     inbound_from_update,
     make_outbound,
     send_text,
@@ -51,9 +51,6 @@ runner = create_runtime_runner(settings)
 from handlers.job_queue import get_job_queue
 get_job_queue().configure(settings, runner)
 
-# YYYY-MM-DD, used to slice a specific day's archived journal.
-DATE_ARG_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
 
 # ---- Channel adapter shim (P2.1: adapter moved to channel/telegram.py) ----
 # Inbound conversion and OutboundPort live in channel.telegram. bot.py
@@ -76,23 +73,60 @@ async def _dispatch_text(update: Update, text: str) -> None:
     await dispatch(inbound, make_outbound(update), settings, runner)
 
 
-async def _dispatch_command(update: Update, *, arg_text: str | None = None) -> None:
-    """Route a Telegram /<cmd> through the shared dispatcher.
+_PLAIN_COMMANDS = (
+    "status", "diff", "cancel", "last", "discard",
+    "apply", "doctor", "smoke", "editcheck",
+)
+_ARG_COMMANDS = (
+    "jobs", "clean", "maintain", "diag", "security", "ratelimit",
+    "audit", "log", "meta", "metrics", "health", "memory", "journal",
+)
 
-    If arg_text is None, we use the command's natural arg (the rest of
-    the message after /<cmd>); otherwise the caller supplies the slice.
+
+def _own_command_text(text: str, username: str) -> str | None:
+    """Drop a trailing @BotName from the first token.
+
+    Returns None when the command addresses a different bot; when this
+    bot's username is unknown, strip the suffix so commands still run.
     """
+    leading = text[:len(text) - len(text.lstrip())]
+    body = text[len(leading):]
+    token = body.split(None, 1)[0] if body else ""
+    if "@" not in token:
+        return text
+    cmd, _, target = token.partition("@")
+    if username and target and target.lower() != username.lower():
+        return None
+    return leading + cmd + body[len(token):]
+
+
+async def _dispatch_command(update: Update) -> None:
+    """Route a Telegram /<cmd> through the shared dispatcher."""
     message = update.effective_message
     if message is None or not message.text:
         return
-    inbound = _inbound(update, text=message.text)
-    if arg_text is not None:
-        # Substitute the (already-mutated) text the dispatcher will see.
-        # We re-parse via parse_command by rebuilding the full /<cmd> arg.
-        cmd_name, _sep, _rest = message.text.partition(" ")
-        rebuilt = f"{cmd_name} {arg_text}".strip()
-        inbound = _inbound(update, text=rebuilt)
+    username, _ = _bot_identity(update)
+    text = _own_command_text(message.text, username)
+    if text is None:
+        return
+    inbound = _inbound(update, text=text)
     await dispatch(inbound, make_outbound(update), settings, runner)
+
+
+async def plain_command_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if message is None or not message.text:
+        return
+    username, _ = _bot_identity(update)
+    text = _own_command_text(message.text, username)
+    if text is None:
+        return
+    if not await _guard(update):
+        return
+    name = text.strip().split(None, 1)[0].lstrip("/").lower()
+    if not name:
+        return
+    await _dispatch_text(update, f"/{name}")
 
 
 async def _reply(
@@ -203,137 +237,6 @@ def _resume_telegram_goals(application: Application) -> None:
             logger.info("resumed %d /goal run(s)", count)
     except Exception:
         logger.exception("could not resume /goal runs")
-
-
-async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/status")
-
-
-async def diff_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/diff")
-
-
-async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/cancel")
-
-
-async def jobs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def last_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/last")
-
-
-async def clean_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def maintain_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def discard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/discard")
-
-
-async def apply_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/apply")
-
-
-async def doctor_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/doctor")
-
-
-async def diag_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def security_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def ratelimit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def audit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def log_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def meta_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def metrics_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def health_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    arg = _prompt(context)
-    await _dispatch_command(update, arg_text=arg)
-
-
-async def smoke_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/smoke")
-
-
-async def editcheck_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    await _dispatch_text(update, "/editcheck")
 
 
 # --- Onboarding (P2.3): Telegram-specific handlers --------------------
@@ -819,78 +722,6 @@ async def memo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _dispatch_text(update, f"记 {prompt}")
 
 
-async def memory_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    # Optional positional args: [date] [category] (any order).
-    # /memory            -> today MEMORY.md
-    # /memory preference -> only the ## preference section of today
-    # /memory 2026-06-03 -> archived journal for that day
-    # /memory 2026-06-03 fact -> archived journal, fact section only
-    date_str: str | None = None
-    category: str | None = None
-    for raw in context.args or []:
-        arg = raw.strip()
-        if not arg:
-            continue
-        if date_str is None and DATE_ARG_PATTERN.match(arg):
-            date_str = arg
-            continue
-        lowered = arg.lower()
-        if category is None and lowered in runner.MEMO_CATEGORIES:
-            category = lowered
-            continue
-    if date_str is not None:
-        text = runner.read_journal(date_str, category)
-        if not text:
-            if category:
-                await _reply(
-                    update,
-                    f"没找到或为空：Journal {date_str} 的 ## {category} 段不存在。",
-                )
-            else:
-                await _reply(update, f"没找到或为空：Journal {date_str} 还没有。")
-            return
-        header = f"Journal {date_str}"
-        if category:
-            header += f" · {category}"
-        await _reply(update, f"{header}\n{text}")
-        return
-    text = runner.read_memory(category)
-    if not text:
-        if category:
-            await _reply(
-                update,
-                f"今天的 MEMORY.md 里没有 ## {category} 段。",
-            )
-        else:
-            await _reply(update, "今天的 MEMORY.md 还是空的。直接发「记 xxx」就能写。")
-        return
-    header = f"MEMORY.md @ {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-    if category:
-        header += f" · {category}"
-    await _reply(update, f"{header}\n{text}")
-
-
-async def journal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not await _guard(update):
-        return
-    raw_limit = context.args[0] if context.args else "10"
-    try:
-        limit = max(1, min(50, int(raw_limit)))
-    except ValueError:
-        limit = 10
-    files = runner.list_journal(limit)
-    if not files:
-        await _reply(update, "JOURNAL/ 还没有条目。首次 12 点刷新后会出现。")
-        return
-    lines = [f"Journal (most recent {len(files)}):"]
-    for path in files:
-        size = path.stat().st_size
-        lines.append(f"  {path.name}  ({size} bytes)")
-    await _reply(update, "\n".join(lines))
-
-
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
@@ -923,6 +754,12 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def generic_command_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Fallback for slash commands registered in COMMAND_TABLE but not
     wired to explicit CommandHandler entries (e.g. /load /tools /disk)."""
+    message = update.effective_message
+    if message is None or not message.text:
+        return
+    username, _ = _bot_identity(update)
+    if _own_command_text(message.text, username) is None:
+        return
     if not await _guard(update):
         return
     await _dispatch_command(update)
@@ -1071,29 +908,11 @@ def main() -> None:
     application.add_handler(CommandHandler("switch", sessions_cmd))
     application.add_handler(CommandHandler("run", run_cmd))
     application.add_handler(CommandHandler("fix", fix_cmd))
-    application.add_handler(CommandHandler("status", status_cmd))
-    application.add_handler(CommandHandler("diff", diff_cmd))
-    application.add_handler(CommandHandler("cancel", cancel_cmd))
-    application.add_handler(CommandHandler("jobs", jobs_cmd))
-    application.add_handler(CommandHandler("last", last_cmd))
-    application.add_handler(CommandHandler("clean", clean_cmd))
-    application.add_handler(CommandHandler("maintain", maintain_cmd))
-    application.add_handler(CommandHandler("discard", discard_cmd))
-    application.add_handler(CommandHandler("apply", apply_cmd))
-    application.add_handler(CommandHandler("diag", diag_cmd))
-    application.add_handler(CommandHandler("health", health_cmd))
-    application.add_handler(CommandHandler("doctor", doctor_cmd))
-    application.add_handler(CommandHandler("audit", audit_cmd))
-    application.add_handler(CommandHandler("log", log_cmd))
-    application.add_handler(CommandHandler("meta", meta_cmd))
-    application.add_handler(CommandHandler("metrics", metrics_cmd))
-    application.add_handler(CommandHandler("security", security_cmd))
-    application.add_handler(CommandHandler("ratelimit", ratelimit_cmd))
-    application.add_handler(CommandHandler("smoke", smoke_cmd))
-    application.add_handler(CommandHandler("editcheck", editcheck_cmd))
+    for name in _PLAIN_COMMANDS:
+        application.add_handler(CommandHandler(name, plain_command_cmd))
+    for name in _ARG_COMMANDS:
+        application.add_handler(CommandHandler(name, generic_command_cmd))
     application.add_handler(CommandHandler("memo", memo_cmd))
-    application.add_handler(CommandHandler("memory", memory_cmd))
-    application.add_handler(CommandHandler("journal", journal_cmd))
     # Onboarding (P2.3): ConversationHandler for /onboard.  Profile
     # helpers live in handlers/onboarding.py; Telegram-specific steps
     # stay in bot.py because they need Update / CallbackQuery types.
