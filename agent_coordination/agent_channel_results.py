@@ -69,6 +69,12 @@ def _claim(settings, channel):
     """One process atomically claims; a restart never repeats an uncertain send."""
     if not routing.enabled(settings):
         return None
+    from conveyor.agents import agent_mailbox_db
+    if not agent_mailbox_db.has_rows(
+            settings, "agent_channel_result_outbox",
+            "SELECT 1 FROM agent_channel_result_outbox "
+            "WHERE channel=? AND state='pending' LIMIT 1", (channel,)):
+        return None
     with _db(settings) as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
