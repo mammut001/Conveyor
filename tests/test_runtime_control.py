@@ -5,11 +5,14 @@ import concurrent.futures
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+from conveyor.core import runtime_control
 from conveyor.core.runtime_control import COMMAND_CANCEL, RuntimeControl, watch_runtime_commands
 
 
@@ -159,6 +162,300 @@ class RuntimeControlTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(self.control.prune(86_400), 4)
+
+
+class _CountingControl(RuntimeControl):
+    def __init__(self, db_path: Path) -> None:
+        super().__init__(db_path)
+        self.binds = 0
+
+    def bind_job_owner(self, job_id: str, owner_id: str) -> bool:
+        self.binds += 1
+        return super().bind_job_owner(job_id, owner_id)
+
+
+_REAL_WATCHER = runtime_control.watch_runtime_commands
+
+
+def _fast_watcher(settings, runner, *, job_id, owner_id):
+    """The real watcher, polling quickly so a test does not wait 0.5 s per turn."""
+    return _REAL_WATCHER(
+        settings, runner, job_id=job_id, owner_id=owner_id, poll_seconds=0.02,
+    )
+
+
+class LiveBindingTests(unittest.TestCase):
+    """The execution owner is written once per run, not once per output line."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db_path = self.root / "state" / "job_queue.sqlite3"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._execute("CREATE TABLE queued_jobs (id TEXT PRIMARY KEY, metadata_json TEXT, updated_at TEXT)")
+        self._execute("INSERT INTO queued_jobs (id, metadata_json, updated_at) VALUES ('q1', '{}', '')")
+        self.control = _CountingControl(self.db_path)
+        key = str(self.db_path.resolve())
+        runtime_control._controls[key] = self.control
+        self.addCleanup(runtime_control._controls.pop, key, None)
+        self.settings = SimpleNamespace(codex_memory_root=self.root)
+        self.runner = FakeRunner("q1")
+        runtime_control.register_runtime_runner(self.runner)
+        self.addCleanup(self._reset_globals)
+
+    def _reset_globals(self) -> None:
+        runtime_control._live_command_tasks.clear()
+        getattr(runtime_control, "_bound_jobs", set()).clear()
+        getattr(runtime_control, "_last_touch_at", {}).clear()
+        runtime_control._touch_clock = time.monotonic
+        runtime_control._live_runner = None
+        runtime_control._live_owner_id = None
+
+    def _execute(self, sql: str, params: tuple = ()) -> None:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(sql, params)
+        finally:
+            conn.close()
+
+    def _updated_at(self, job_id: str = "q1") -> str:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return str(conn.execute(
+                "SELECT updated_at FROM queued_jobs WHERE id = ?", (job_id,)
+            ).fetchone()[0])
+        finally:
+            conn.close()
+
+    def test_twenty_calls_for_one_job_bind_once_and_start_one_watcher(self) -> None:
+        async def scenario():
+            for _ in range(20):
+                self.assertEqual(
+                    runtime_control.bind_live_job(self.settings, "q1"),
+                    runtime_control._live_owner_id,
+                )
+            return list(runtime_control._live_command_tasks.values())
+
+        tasks = asyncio.run(scenario())
+        self.assertEqual(self.control.binds, 1)
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(self.control.owner_for_job("q1"), runtime_control.runtime_owner_id())
+
+    def test_a_new_job_object_rebinds_after_the_first_watcher_ended(self) -> None:
+        async def scenario():
+            runtime_control.bind_live_job(self.settings, "q1")
+            first = runtime_control._live_command_tasks["q1"]
+            self.runner.current_job = None          # the first job finished
+            await asyncio.wait_for(first, timeout=2)
+            self.runner.current_job = SimpleNamespace(external_id="q1")   # a retry
+            runtime_control.bind_live_job(self.settings, "q1")
+            runtime_control.bind_live_job(self.settings, "q1")            # already bound
+            return first, runtime_control._live_command_tasks.get("q1")
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher):
+            first, second = asyncio.run(scenario())
+        self.assertTrue(first.done())
+        self.assertIsNotNone(second)
+        self.assertIsNot(second, first)
+        self.assertEqual(self.control.binds, 2)
+
+    def test_a_missing_queue_row_is_retried_on_the_next_call(self) -> None:
+        self.runner.current_job = SimpleNamespace(external_id="missing")
+
+        async def scenario():
+            runtime_control.bind_live_job(self.settings, "missing")
+            self.assertIsNone(self.control.owner_for_job("missing"))
+            self._execute("INSERT INTO queued_jobs (id, metadata_json, updated_at) VALUES ('missing', '{}', '')")
+            runtime_control.bind_live_job(self.settings, "missing")
+            runtime_control.bind_live_job(self.settings, "missing")   # now skipped
+            return len(runtime_control._live_command_tasks)
+
+        self.assertEqual(asyncio.run(scenario()), 1)
+        self.assertEqual(self.control.binds, 2)
+        self.assertEqual(self.control.owner_for_job("missing"), runtime_control.runtime_owner_id())
+
+    def test_without_a_running_loop_it_binds_but_remembers_nothing(self) -> None:
+        owner = runtime_control.bind_live_job(self.settings, "q1")
+        self.assertEqual(owner, runtime_control._live_owner_id)
+        self.assertEqual(runtime_control._live_command_tasks, {})
+        self.assertEqual(self.control.owner_for_job("q1"), owner)
+        # No watcher can ever prune it, so a later call writes again.
+        runtime_control.bind_live_job(self.settings, "q1")
+        self.assertEqual(self.control.binds, 2)
+
+    def test_updated_at_refreshes_at_most_once_per_interval(self) -> None:
+        from conveyor.agents.agent_events import emit_codex_event
+
+        now = [1_000.0]
+        line = {"type": "item.updated", "item": {"type": "reasoning"}}
+        with mock.patch.object(runtime_control, "_touch_clock", lambda: now[0], create=True):
+            async def scenario():
+                runtime_control.bind_live_job(self.settings, "q1")
+                self._execute("UPDATE queued_jobs SET updated_at = 'stale' WHERE id = 'q1'")
+                for _ in range(10):
+                    emit_codex_event(self.settings, "q1", line)
+                    runtime_control.bind_live_job(self.settings, "q1")
+                throttled = self._updated_at()
+                now[0] += 31.0
+                emit_codex_event(self.settings, "q1", line)
+                return throttled, self._updated_at()
+
+            throttled, refreshed = asyncio.run(scenario())
+        self.assertEqual(throttled, "stale")
+        self.assertNotEqual(refreshed, "stale")
+        self.assertEqual(self.control.binds, 1)
+
+
+class _FakeRuntimeJob:
+    """A runtime job of a backend that never emits Codex events."""
+
+    def __init__(self) -> None:
+        self.id = "runtime-job-1"
+        self.state = "running"
+        self.summary = ""
+        self.error = ""
+        self.external_id = None
+        self.worktree_path = None
+
+
+class _NonCodexRunner:
+    """Stands in for PiBackend/Claude Code: start() and cancel(), no JSONL."""
+
+    def __init__(self, settings) -> None:
+        self.settings = settings
+        self.current_job = None
+        self.cancels = 0
+
+    async def start(self, mode, prompt, on_progress, **kwargs):
+        job = _FakeRuntimeJob()
+        self.current_job = job
+
+        async def finish():
+            await asyncio.sleep(0.02)
+            job.summary = "done"
+            job.state = "completed"
+
+        asyncio.get_running_loop().create_task(finish())
+        return job
+
+    async def cancel(self) -> str:
+        self.cancels += 1
+        return "cancelled"
+
+
+class _Port:
+    async def reply(self, msg, text):
+        return "placeholder"
+
+    async def send_new(self, msg, text):
+        return None
+
+    async def edit_progress(self, msg, placeholder_id, text):
+        return True
+
+
+class JobStartBindingTests(unittest.TestCase):
+    """A bot-process Pi/Claude Code job can be stopped from the web console."""
+
+    def setUp(self) -> None:
+        from handlers.job_queue import reset_job_queue
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.settings = SimpleNamespace(
+            codex_memory_root=self.root,
+            conveyor_progress_mode="compact",
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=60,
+            conveyor_max_pending_jobs=20,
+        )
+        self.runner = _NonCodexRunner(self.settings)
+        runtime_control._live_runner = None
+        runtime_control._live_owner_id = None
+        runtime_control.register_runtime_runner(self.runner)
+        runtime_control._live_command_tasks.clear()
+        self.addCleanup(runtime_control._live_command_tasks.clear)
+        for registry in (getattr(runtime_control, "_bound_jobs", set()),
+                         getattr(runtime_control, "_last_touch_at", {})):
+            registry.clear()
+            self.addCleanup(registry.clear)
+
+        from handlers.job_queue import get_job_queue
+
+        reset_job_queue()
+        get_job_queue().configure(self.settings, self.runner, recover=False)
+        self.addCleanup(reset_job_queue)
+
+    def _only_queue_job(self) -> str:
+        conn = sqlite3.connect(self.root / "state" / "job_queue.sqlite3")
+        try:
+            return str(conn.execute("SELECT id FROM queued_jobs").fetchone()[0])
+        finally:
+            conn.close()
+
+    def _metadata(self, job_id: str) -> dict:
+        conn = sqlite3.connect(self.root / "state" / "job_queue.sqlite3")
+        try:
+            raw = conn.execute(
+                "SELECT metadata_json FROM queued_jobs WHERE id = ?", (job_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        return json.loads(raw or "{}")
+
+    def _state(self, job_id: str) -> str:
+        conn = sqlite3.connect(self.root / "state" / "job_queue.sqlite3")
+        try:
+            return str(conn.execute(
+                "SELECT state FROM queued_jobs WHERE id = ?", (job_id,)
+            ).fetchone()[0])
+        finally:
+            conn.close()
+
+    def test_start_binds_the_owner_and_a_cancel_command_reaches_the_runner(self) -> None:
+        from channel.types import InboundMessage
+        from handlers import jobs as jobs_module
+        from handlers.jobs import handle_codex_job
+        from runner.types import JobMode
+
+        msg = InboundMessage(channel="telegram", operator_id="o", chat_id="c",
+                             message_id="m", text="run it")
+        owner = runtime_control.runtime_owner_id()
+
+        async def scenario():
+            await handle_codex_job(msg, _Port(), self.runner, mode=JobMode.RUN,
+                                   prompt="run it", wait=False)
+            job_id = self._only_queue_job()
+            control = runtime_control.get_runtime_control(self.settings)
+            for _ in range(100):
+                if control.owner_for_job(job_id) and job_id in runtime_control._live_command_tasks:
+                    break
+                await asyncio.sleep(0.01)
+            bound_owner = control.owner_for_job(job_id)
+            metadata = self._metadata(job_id)
+            command = control.submit(job_id, bound_owner, COMMAND_CANCEL)
+            task = runtime_control._live_command_tasks[job_id]
+            await asyncio.wait_for(asyncio.shield(task), timeout=2)
+            # Let the job's own delivery finish before the loop goes away.
+            for _ in range(100):
+                if self._state(job_id) == "completed":
+                    break
+                await asyncio.sleep(0.01)
+            return bound_owner, metadata, control.get(command.id).status
+
+        with mock.patch.object(runtime_control, "watch_runtime_commands", _fast_watcher), \
+                mock.patch.object(jobs_module, "_sleep", lambda s: asyncio.sleep(0.01)):
+            bound_owner, metadata, command_status = asyncio.run(scenario())
+
+        self.assertEqual(bound_owner, owner)
+        # The whole-metadata rewrite in bind_runtime_job must not undo the bind.
+        self.assertTrue(metadata.get("runtime_job_id"))
+        self.assertEqual(metadata.get("execution_owner_id"), owner)
+        self.assertEqual(self.runner.cancels, 1)
+        self.assertEqual(command_status, "completed")
 
 
 if __name__ == "__main__":

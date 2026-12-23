@@ -411,6 +411,13 @@ async def _execute_codex_job(
         job.external_id = queue_job_id
         from handlers.job_queue import get_job_queue
         get_job_queue().bind_runtime_job(queue_job_id, job)
+        # After bind_runtime_job: it rewrites the whole metadata_json, which
+        # would drop the owner written before it.
+        try:
+            from conveyor.core.runtime_control import bind_live_job
+            bind_live_job(runner.settings, queue_job_id)
+        except Exception:
+            logger.debug("Could not bind execution owner for %s", queue_job_id, exc_info=True)
 
     # On Feishu, send a structured "job started" card right after
     # the runner accepts the job. The placeholder ("⏳ 收到，处理中…")
@@ -470,6 +477,12 @@ async def _execute_codex_job(
                                 job.external_id = queue_job_id
                                 from handlers.job_queue import get_job_queue
                                 get_job_queue().bind_runtime_job(queue_job_id, job)
+                                try:
+                                    from conveyor.core.runtime_control import bind_live_job
+                                    bind_live_job(runner.settings, queue_job_id)
+                                except Exception:
+                                    logger.debug(
+                                        "Could not bind execution owner for %s", queue_job_id, exc_info=True)
                             continue
                         except Exception as retry_start_exc:
                             logger.warning("Retry start failed: %s", retry_start_exc)

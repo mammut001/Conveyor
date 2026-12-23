@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from conveyor.core.redaction import redact_text, truncate
+
+logger = logging.getLogger(__name__)
 
 COMMAND_CANCEL = "cancel"
 _COMMAND_KINDS = {COMMAND_CANCEL}
@@ -126,6 +129,18 @@ class RuntimeControl:
         except Exception:
             conn.rollback()
             raise
+        finally:
+            conn.close()
+
+    def touch_job(self, job_id: str) -> None:
+        """Refresh only updated_at, the web console's last_activity for a session."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE queued_jobs SET updated_at = ? WHERE id = ?",
+                    (_utc_now(), job_id),
+                )
         finally:
             conn.close()
 
@@ -287,6 +302,13 @@ _live_runner: Any | None = None
 _live_owner_id: str | None = None
 # One watcher per live job: with lanes, several jobs can be live at once.
 _live_command_tasks: dict[str, asyncio.Task[None]] = {}
+# Jobs this process has already written an execution owner for, while their
+# watcher lives. Binding is a whole-metadata rewrite, so it happens once.
+_bound_jobs: set[str] = set()
+# updated_at refreshes are throttled per job; the clock is injectable for tests.
+_touch_interval_seconds = 30.0
+_last_touch_at: dict[str, float] = {}
+_touch_clock: Any = time.monotonic
 
 
 def get_runtime_control(settings: Any) -> RuntimeControl:
@@ -307,6 +329,11 @@ def register_runtime_runner(runner: Any, *, role: str | None = None) -> str:
     return _live_owner_id
 
 
+def _watcher_finished(task: asyncio.Task[None]) -> bool:
+    """A watcher on a closed loop can never run again; treat it as ended."""
+    return task.done() or task.get_loop().is_closed()
+
+
 def bind_live_job(settings: Any, job_id: str) -> str | None:
     base = _live_runner
     owner_id = _live_owner_id
@@ -317,22 +344,51 @@ def bind_live_job(settings: Any, job_id: str) -> str | None:
     runner = runner_of_job(base, job_id)
     if runner is None:
         return None
-    control = get_runtime_control(settings)
-    control.bind_job_owner(job_id, owner_id)
+    for finished in [key for key, task in _live_command_tasks.items() if _watcher_finished(task)]:
+        _live_command_tasks.pop(finished, None)
+        _bound_jobs.discard(finished)
+        _last_touch_at.pop(finished, None)
+    existing = _live_command_tasks.get(job_id)
+    live = existing is not None and not _watcher_finished(existing)
+    if live and job_id in _bound_jobs:
+        touch_bound_job(settings, job_id)
+        return owner_id
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        # Without a loop no watcher starts, so nothing is remembered as bound.
+        get_runtime_control(settings).bind_job_owner(job_id, owner_id)
         return owner_id
-    for finished in [key for key, task in _live_command_tasks.items() if task.done()]:
-        _live_command_tasks.pop(finished, None)
-    existing = _live_command_tasks.get(job_id)
-    if existing is not None and not existing.done():
+    if get_runtime_control(settings).bind_job_owner(job_id, owner_id):
+        _bound_jobs.add(job_id)
+        _last_touch_at[job_id] = float(_touch_clock())
+    else:
+        # No queue row yet: leave it unbound so the next call tries again.
+        _bound_jobs.discard(job_id)
+    if live:
         return owner_id
     _live_command_tasks[job_id] = loop.create_task(
         watch_runtime_commands(settings, runner, job_id=job_id, owner_id=owner_id),
         name=f"conveyor-runtime-{job_id}",
     )
     return owner_id
+
+
+def touch_bound_job(settings: Any, job_id: str) -> None:
+    """Refresh a bound job's updated_at, at most once per interval.
+
+    A long Codex run would otherwise keep the session at its start time in the
+    web console's ordering; rewriting it on every output line is too expensive.
+    """
+    now = float(_touch_clock())
+    last = _last_touch_at.get(job_id)
+    if last is not None and now - last < _touch_interval_seconds:
+        return
+    _last_touch_at[job_id] = now
+    try:
+        get_runtime_control(settings).touch_job(job_id)
+    except Exception:
+        logger.debug("Could not refresh updated_at for %s", job_id, exc_info=True)
 
 
 async def watch_runtime_commands(
