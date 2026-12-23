@@ -219,6 +219,8 @@ def _changed_files(settings: Any, scope: dict[str, Any], target_branch: str) -> 
             settings,
             worktree_path=str(scope["worktree_path"]),
             base_sha=base,
+            include_text=False,
+            risks_already_checked=True,
         )
     except svc.SupervisorServiceError as exc:
         log.info("merge preview: no file list for worktree %s (%s)", scope["worktree_id"], exc.code)

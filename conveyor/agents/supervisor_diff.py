@@ -93,7 +93,7 @@ MAX_FILES = 1000
 MAX_UNTRACKED = 1000
 _BINARY_SNIFF_BYTES = 8192
 
-# git name-status letters -> the API's stable status vocabulary.
+# git raw status letters -> the API's stable status vocabulary.
 _STATUS_MAP = {
     "A": "A",
     "M": "M",
@@ -166,16 +166,21 @@ def _resolve_base(settings: Any, worktree: str, base_sha: Any, fallback_base_sha
 # changed files (statuses + counts)
 # --------------------------------------------------------------------------
 
-def _parse_name_status(raw: str) -> list[tuple[str, list[str]]]:
-    """Parse `git diff --name-status -z` into `(status, [paths])` records."""
+def _parse_raw_records(raw: str) -> list[tuple[str, list[str]]]:
+    """Parse `git diff --raw -z` into `(status, [paths])` records."""
     parts = raw.split("\0")
     records: list[tuple[str, list[str]]] = []
     i = 0
     while i < len(parts):
-        status = parts[i]
+        meta = parts[i]
         i += 1
-        if not status:
+        if not meta.startswith(":"):
             continue
+        fields = meta.split()
+        if not fields:
+            continue
+        # `:100644 100644 <sha> <sha> <status>` — the status letter(s) come last.
+        status = fields[-1]
         wanted = 2 if status[:1].upper() in ("R", "C") else 1
         paths: list[str] = []
         for _ in range(wanted):
@@ -202,6 +207,21 @@ def _split_rename_display(text: str) -> list[str]:
         old, new = left[open_idx + 1:], right[:close_idx]
         return [f"{prefix}{old}{suffix}", f"{prefix}{new}{suffix}", old, new]
     return [left, right]
+
+
+def _split_raw_and_numstat(raw: str) -> tuple[str, str]:
+    """Split combined `git diff --raw --numstat -z` output into its two parts.
+
+    With `-z` every raw record comes first, and a raw record's paths are their
+    own NUL fields (two for a rename/copy), so a path may itself start with ":".
+    """
+    parts = raw.split("\0")
+    i = 0
+    while i < len(parts) and parts[i].startswith(":"):
+        fields = parts[i].split()
+        status = fields[-1] if fields else ""
+        i += 1 + (2 if status[:1].upper() in ("R", "C") else 1)
+    return "\0".join(parts[:i]), "\0".join(parts[i:])
 
 
 def _parse_numstat(raw: str) -> dict[str, tuple[int, int]]:
@@ -246,9 +266,14 @@ def _parse_numstat(raw: str) -> dict[str, tuple[int, int]]:
 def _collect_tracked_files(settings: Any, worktree: str, base: str) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
     index: dict[str, dict[str, Any]] = {}
-    rc, out, _ = _git(settings, worktree, ["diff", "--name-status", "-z", "--no-ext-diff", base])
+    rc, out, _ = _git(
+        settings,
+        worktree,
+        ["diff", "--raw", "--numstat", "-z", "--no-ext-diff", "--no-textconv", base],
+    )
     if rc == 0:
-        for status, paths in _parse_name_status(out):
+        raw_part, numstat_part = _split_raw_and_numstat(out)
+        for status, paths in _parse_raw_records(raw_part):
             letter = _STATUS_MAP.get(status[:1].upper(), "M")
             path = paths[-1]
             if not path or path in index:
@@ -257,9 +282,7 @@ def _collect_tracked_files(settings: Any, worktree: str, base: str) -> list[dict
             files.append(entry)
             index[path] = entry
 
-    rc, out, _ = _git(settings, worktree, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", base])
-    if rc == 0:
-        for key, counts in _parse_numstat(out).items():
+        for key, counts in _parse_numstat(numstat_part).items():
             entry = index.get(key)
             if entry is None:
                 for candidate in _split_rename_display(key):
@@ -373,12 +396,18 @@ def build_worktree_diff(
     worktree_path: Any,
     base_sha: Any = "",
     fallback_base_sha: Any = "",
+    include_text: bool = True,
+    risks_already_checked: bool = False,
 ) -> dict[str, Any]:
-    """Structured diff of `base_sha` -> current worktree content for one managed worktree."""
+    """Structured diff of `base_sha` -> current worktree content for one managed worktree.
+
+    `risks_already_checked` and `include_text=False` exist only for the merge
+    preview, which scans the same worktree first and only needs the file list.
+    """
     worktree = _resolve_worktree(settings, worktree_path)
     # Before ANY git call that reads worktree content: `git diff` would hand
     # files to a repository-defined filter program.
-    risks = repo_exec_risks(settings, worktree)
+    risks = repo_exec_risks(settings, worktree) if not risks_already_checked else []
     if risks:
         raise svc.SupervisorServiceError(
             HTTPStatus.CONFLICT,
@@ -390,26 +419,29 @@ def build_worktree_diff(
 
     files = _collect_tracked_files(settings, worktree, base)
 
-    rc, out, _ = _git(settings, worktree,
-                      ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base])
-    diff_text = out if rc == 0 else ""
+    diff_text = ""
     truncated = False
-    if len(diff_text) > MAX_DIFF_CHARS:
-        keep = diff_text[:MAX_DIFF_CHARS]
-        cut = keep.rfind("\n")
-        if cut > 0:
-            keep = keep[: cut + 1]
-        diff_text = keep
-        truncated = True
+    if include_text:
+        rc, out, _ = _git(settings, worktree,
+                          ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base])
+        diff_text = out if rc == 0 else ""
+        if len(diff_text) > MAX_DIFF_CHARS:
+            keep = diff_text[:MAX_DIFF_CHARS]
+            cut = keep.rfind("\n")
+            if cut > 0:
+                keep = keep[: cut + 1]
+            diff_text = keep
+            truncated = True
 
     untracked = _list_untracked(settings, worktree)
     sections, inline_counts, untracked_truncated = _untracked_sections(
         worktree, untracked, budget=MAX_DIFF_CHARS - len(diff_text),
     )
-    if sections:
-        diff_text = diff_text + ("\n" if diff_text and not diff_text.endswith("\n") else "") \
-            + "\n".join(sections)
-    truncated = truncated or untracked_truncated
+    if include_text:
+        if sections:
+            diff_text = diff_text + ("\n" if diff_text and not diff_text.endswith("\n") else "") \
+                + "\n".join(sections)
+        truncated = truncated or untracked_truncated
 
     known = {entry["path"] for entry in files}
     for relative in untracked:
