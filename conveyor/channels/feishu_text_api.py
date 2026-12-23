@@ -1,9 +1,10 @@
-"""Send plain Feishu text messages over the HTTP API, without the lark-oapi SDK.
+"""Send Feishu text messages and cards over the HTTP API, without the lark-oapi SDK.
 
-The web console only ever needs this one call, and importing lark_oapi costs a
-second of event-loop time and >100 MB of memory that is never given back.
-Behaviour mirrors the SDK: receive_id_type from the id prefix, text split at
-3500 characters, and three attempts for the errors the SDK retries.
+The web console and routines only ever need these calls, and importing
+lark_oapi costs a second of event-loop time and >100 MB of memory that is never
+given back. Behaviour mirrors the SDK: receive_id_type from the id prefix, text
+split at 3500 characters, and three attempts for the errors the SDK retries.
+``tenant_access_token`` is the one token helper every HTTP sender uses.
 """
 from __future__ import annotations
 
@@ -30,9 +31,18 @@ _RETRYABLE_CODES = frozenset({
 })
 
 
+def tenant_access_token(app_id: str, app_secret: str) -> str:
+    """Tenant access token, or "" when Feishu refuses to issue one."""
+    answer = _post_json(TOKEN_URL, {"app_id": app_id, "app_secret": app_secret})
+    token = answer.get("tenant_access_token")
+    if answer.get("code") != 0 or not token:
+        return ""
+    return token
+
+
 def send_text(app_id: str, app_secret: str, receive_id: str, text: str) -> bool:
     """Send ``text`` to ``receive_id``. True only if every chunk was accepted."""
-    token = _tenant_access_token(app_id, app_secret)
+    token = tenant_access_token(app_id, app_secret)
     if not token:
         logger.warning("Feishu tenant access token was not issued")
         return False
@@ -43,12 +53,31 @@ def send_text(app_id: str, app_secret: str, receive_id: str, text: str) -> bool:
     return True
 
 
-def _tenant_access_token(app_id: str, app_secret: str) -> str:
-    answer = _post_json(TOKEN_URL, {"app_id": app_id, "app_secret": app_secret})
-    token = answer.get("tenant_access_token")
-    if answer.get("code") != 0 or not token:
-        return ""
-    return token
+def send_card(app_id: str, app_secret: str, receive_id: str, card: dict) -> str | None:
+    """Send one interactive card. Returns its message_id, or None on failure."""
+    token = tenant_access_token(app_id, app_secret)
+    if not token:
+        logger.warning("Feishu tenant access token was not issued")
+        return None
+    url = f"{MESSAGE_URL}?receive_id_type={_receive_id_type(receive_id)}"
+    body = {
+        "receive_id": receive_id,
+        "msg_type": "interactive",
+        "content": json.dumps(card, ensure_ascii=False),
+        "uuid": str(uuid.uuid4()),
+    }
+    for attempt in range(MAX_ATTEMPTS):
+        answer = _post_json(url, body, token)
+        code = answer.get("code")
+        if code == 0:
+            data = answer.get("data") or {}
+            message_id = data.get("message_id") if isinstance(data, dict) else None
+            return str(message_id) if message_id else None
+        if not _retryable(code) or attempt == MAX_ATTEMPTS - 1:
+            logger.warning("Feishu card rejected: code=%s", code)
+            return None
+        time.sleep(RETRY_DELAYS[attempt])
+    return None
 
 
 def _send_chunk(token: str, receive_id_type: str, receive_id: str, chunk: str) -> bool:

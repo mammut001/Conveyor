@@ -621,6 +621,24 @@ class RecoveredOutboundPort:
     async def reply(self, msg: InboundMessage, text: str) -> str | None:
         return await self.send_new(msg, text)
 
+    async def _send_feishu_http(self, text: str | None = None, card: dict | None = None) -> str | None:
+        """Send without the live channel: the Feishu bot runs in another process."""
+        app_id = getattr(self.settings, "lark_app_id", "")
+        app_secret = getattr(self.settings, "lark_app_secret", "")
+        from conveyor.channels import feishu_text_api
+        loop = asyncio.get_running_loop()
+        if card is not None:
+            return await loop.run_in_executor(
+                None, feishu_text_api.send_card, app_id, app_secret, self.chat_id, card,
+            )
+        sent = await loop.run_in_executor(
+            None, feishu_text_api.send_text, app_id, app_secret, self.chat_id, text or "",
+        )
+        return "recovered-msg-id" if sent else None
+
+    def _feishu_http_configured(self) -> bool:
+        return bool(getattr(self.settings, "lark_app_id", "") and getattr(self.settings, "lark_app_secret", ""))
+
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:
         if self.channel == "telegram":
             from scripts.telegram_api import send_message
@@ -640,8 +658,9 @@ class RecoveredOutboundPort:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_new(msg, text)
-                else:
-                    logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
+                if self._feishu_http_configured():
+                    return await self._send_feishu_http(text=text)
+                logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
             except Exception:
                 logger.exception("Failed to send recovered feishu message")
         return None
@@ -658,6 +677,10 @@ class RecoveredOutboundPort:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_card(msg, card, reply_to=reply_to)
+                if self._feishu_http_configured():
+                    message_id = await self._send_feishu_http(card=card)
+                    if message_id:
+                        return message_id
             except Exception:
                 logger.exception("Failed to send recovered feishu card")
         from channel.feishu_cards import flatten_card_to_text

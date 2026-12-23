@@ -9,18 +9,21 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from channel import feishu_live  # noqa: E402
 from channel.types import InboundMessage  # noqa: E402
+from conveyor.channels import feishu_text_api  # noqa: E402
 from handlers.jobs import RecoveredOutboundPort  # noqa: E402
 
 _MSG = InboundMessage(
@@ -36,6 +39,35 @@ class _SendResult:
     ok = True
     message_id = "om_sent"
     error = ""
+
+
+class _HttpAnswer:
+    def __init__(self, payload: dict) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeFeishuHttp:
+    """Answers the token call, then the given answer per msg_type."""
+
+    def __init__(self, answers: dict[str, dict] | None = None) -> None:
+        self.answers = answers or {}
+        self.posts: list[tuple[str, dict]] = []
+
+    def __call__(self, request, timeout=None):
+        if request.full_url == feishu_text_api.TOKEN_URL:
+            return _HttpAnswer({"code": 0, "tenant_access_token": "t-token"})
+        body = json.loads(request.data.decode("utf-8"))
+        self.posts.append((request.full_url, body))
+        return _HttpAnswer(self.answers.get(body["msg_type"], {"code": 0, "data": {"message_id": "om_http"}}))
 
 
 class FakeChannel:
@@ -70,7 +102,55 @@ class RecoveredFeishuPortTests(unittest.TestCase):
     def test_send_new_without_channel_returns_none(self) -> None:
         feishu_live.set_channel(None)
         port = RecoveredOutboundPort("feishu", "oc_chat", SimpleNamespace())
-        self.assertIsNone(asyncio.run(port.send_new(_MSG, "任务已完成")))
+        with patch.object(feishu_text_api, "send_text") as send_text:
+            self.assertIsNone(asyncio.run(port.send_new(_MSG, "任务已完成")))
+        send_text.assert_not_called()
+
+    def test_send_new_without_channel_goes_through_the_http_api(self) -> None:
+        feishu_live.set_channel(None)
+        settings = SimpleNamespace(lark_app_id="cli_test", lark_app_secret="sec_test")
+        port = RecoveredOutboundPort("feishu", "oc_chat", settings)
+        http = FakeFeishuHttp()
+        with patch.object(feishu_text_api.urllib.request, "urlopen", http):
+            message_id = asyncio.run(port.send_new(_MSG, "任务已完成"))
+        self.assertEqual(message_id, "recovered-msg-id")
+        self.assertEqual(len(http.posts), 1)
+        url, body = http.posts[0]
+        self.assertIn("receive_id_type=chat_id", url)
+        self.assertEqual(body["receive_id"], "oc_chat")
+        self.assertEqual(body["msg_type"], "text")
+        self.assertEqual(json.loads(body["content"]), {"text": "任务已完成"})
+
+    def test_send_card_without_channel_is_posted_as_an_interactive_message(self) -> None:
+        feishu_live.set_channel(None)
+        settings = SimpleNamespace(lark_app_id="cli_test", lark_app_secret="sec_test")
+        port = RecoveredOutboundPort("feishu", "oc_chat", settings)
+        card = {"header": {"title": {"content": "完成"}},
+                "elements": [{"tag": "markdown", "content": "任务已完成"}]}
+        http = FakeFeishuHttp()
+        with patch.object(feishu_text_api.urllib.request, "urlopen", http):
+            self.assertEqual(asyncio.run(port.send_card(_MSG, card)), "om_http")
+        self.assertEqual(len(http.posts), 1)
+        url, body = http.posts[0]
+        self.assertIn("receive_id_type=chat_id", url)
+        self.assertEqual(body["receive_id"], "oc_chat")
+        self.assertEqual(body["msg_type"], "interactive")
+        self.assertEqual(json.loads(body["content"]), card)
+
+    def test_a_rejected_http_card_falls_back_to_text(self) -> None:
+        feishu_live.set_channel(None)
+        settings = SimpleNamespace(lark_app_id="cli_test", lark_app_secret="sec_test")
+        port = RecoveredOutboundPort("feishu", "oc_chat", settings)
+        card = {"header": {"title": {"content": "完成"}},
+                "elements": [{"tag": "markdown", "content": "任务已完成"}]}
+        http = FakeFeishuHttp({"interactive": {"code": 230001, "msg": "card rejected"}})
+        with patch.object(feishu_text_api.urllib.request, "urlopen", http):
+            self.assertEqual(asyncio.run(port.send_card(_MSG, card)), "recovered-msg-id")
+        kinds = [body["msg_type"] for _url, body in http.posts]
+        self.assertEqual(kinds, ["interactive", "text"])
+        sent_text = json.loads(http.posts[1][1]["content"])["text"]
+        self.assertIn("完成", sent_text)
+        self.assertIn("任务已完成", sent_text)
 
 
 _SUBPROCESS_CHECK = """
