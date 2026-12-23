@@ -288,8 +288,11 @@ export function SupervisorWorkspace({
     setExpandedRepos(prev => ({ ...prev, [repoId]: true }))
     saveContext(repoId, worktreeId)
     setMobileRepoDrawerOpen(false)
+    // Badges come from the list, so a task that started or finished on the worktree we just left
+    // is only visible after re-reading it. List only: the task load for the new context stays one.
+    void refreshRepositories()
     if (bootstrapFailedRef.current) void loadBootstrapRef.current()
-  }, [])
+  }, [refreshRepositories])
 
   const handledNavNonceRef = useRef(0)
   useEffect(() => {
