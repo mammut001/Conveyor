@@ -43,6 +43,7 @@ class TailnetHandoffTests(unittest.TestCase):
         (fake_bin / "x11vnc").write_text(
             '#!/usr/bin/env bash\n'
             'if [[ "$1" == "-storepasswd" ]]; then touch "$3"; exit 0; fi\n'
+            'if [[ "${TEST_X11VNC_EXITS:-}" == 1 ]]; then exit 1; fi\n'
             'exec sleep 120\n', encoding="utf-8",
         )
         (fake_bin / "websockify").write_text(
@@ -73,6 +74,7 @@ class TailnetHandoffTests(unittest.TestCase):
         self.env = os.environ | {
             "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
             "CONVEYOR_HANDOFF_TAILSCALE_SERVE": "1",
+            "CONVEYOR_HANDOFF_STARTUP_DELAY": "0.1",
             "CONVEYOR_HANDOFF_STATE_DIR": str(self.state_dir),
             "CONVEYOR_NOVNC_WEB_ROOT": str(web),
             "CONVEYOR_HANDOFF_XAUTHORITY": str(xauth),
@@ -136,6 +138,16 @@ class TailnetHandoffTests(unittest.TestCase):
             self.assertTrue(_transport_running())
         self.env.pop("TEST_FAIL_OFF")
         self.assertEqual(self.run_script("stop").returncode, 0)
+
+    def test_x11vnc_exiting_at_startup_fails_and_removes_credentials(self) -> None:
+        self.env["TEST_X11VNC_EXITS"] = "1"
+        failed = self.run_script("start")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("x11vnc failed to start", failed.stderr)
+        self.assertFalse((self.state_dir / "x11vnc.pid").exists())
+        self.assertFalse((self.state_dir / "password.txt").exists())
+        self.assertFalse((self.state_dir / "vnc.pass").exists())
+        self.assertFalse(json.loads(self.state.read_text())["route"])
 
     def test_serve_start_failure_closes_local_transport(self) -> None:
         self.env["TEST_FAIL_SERVE_START"] = "1"

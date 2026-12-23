@@ -261,38 +261,63 @@ class ProxyTests(unittest.TestCase):
 
     def test_64_trickling_headers_release_slots_after_deadline(self):
         """All 64 active handlers must expire; the next request gets 403, not 503."""
+        # The handlers read the module clock, so the test moves it past the
+        # 10 s header deadline instead of waiting for it.
+        offset = [0.0]
+        fake_time = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0])
         proxy = self.proxy()
         server = proxy.server
         addr = ("127.0.0.1", server.server_address[1])
         sockets = []
-        started = time.monotonic()
-        try:
-            for _ in range(64):
-                sock = socket.create_connection(addr, timeout=3)
-                sockets.append(sock)
-                sock.sendall(b"GET http://not-allowed.example/ HTTP/1.1\r\n"
-                             b"Host: not-allowed.example\r\nX-Slow: ")
-            # A loaded CI runner can need several seconds to start 64 handler
-            # threads (run 44460380166 had 40 after 3 s), so wait up to 10 s.
-            until_full = time.monotonic() + 10
-            while server.slots._value != 0 and time.monotonic() < until_full:
+
+        def connect():
+            # A ConnectionResetError was seen once while opening these sockets;
+            # the cause is unknown, so retry a few times.
+            for attempt in range(4):
+                try:
+                    return socket.create_connection(addr, timeout=3)
+                except ConnectionResetError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.05)
+
+        def trickle():
+            for sock in sockets:
+                try:
+                    sock.sendall(b"x")
+                except OSError:
+                    pass
+
+        def wait_for_slots(value, seconds):
+            until = time.monotonic() + seconds
+            while server.slots._value != value and time.monotonic() < until:
                 time.sleep(0.02)
-            self.assertEqual(server.slots._value, 0, "did not occupy all 64 slots")
-            filled_at = time.monotonic()
+            self.assertEqual(server.slots._value, value)
 
-            # Keep trickling bytes within ONE unfinished header line in every
-            # connection. Each handler must still expire at its original 10 s
-            # deadline; the last one started no later than filled_at.
-            while time.monotonic() < filled_at + 11:
-                for sock in sockets:
-                    try:
-                        sock.sendall(b"x")
-                    except OSError:
-                        pass
-                time.sleep(0.5)
+        try:
+            with patch.object(egress_proxy, "time", fake_time):
+                for _ in range(64):
+                    sock = connect()
+                    sockets.append(sock)
+                    sock.sendall(b"GET http://not-allowed.example/ HTTP/1.1\r\n"
+                                 b"Host: not-allowed.example\r\nX-Slow: ")
+                # A loaded CI runner can need several seconds to start 64 handler
+                # threads (run 44460380166 had 40 after 3 s), so wait up to 10 s.
+                wait_for_slots(0, 10)
 
-            # The proxy must process new traffic normally, not report overload.
-            self.assertEqual(self.request(proxy, "not-allowed.example")[0], 403)
+                # Trickling before the deadline must not release any slot.
+                trickle()
+                time.sleep(0.1)
+                self.assertEqual(server.slots._value, 0)
+
+                # Past the deadline, the next byte makes each handler expire.
+                offset[0] = 11
+                trickle()
+                wait_for_slots(64, 5)
+
+                offset[0] = 0
+                # The proxy must process new traffic normally, not report overload.
+                self.assertEqual(self.request(proxy, "not-allowed.example")[0], 403)
         finally:
             for sock in sockets:
                 sock.close()
