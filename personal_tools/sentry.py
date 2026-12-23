@@ -529,6 +529,11 @@ def teammate_daily_pulse(
     return "\n".join(lines)
 
 
+def _shown_source(name: str) -> str:
+    """Resolved source keys for a reply, or the typed name when none match."""
+    return "、".join(resolve_source_names(name)) or name.strip().lower()
+
+
 def run_teammate_command(settings: Settings, arg: str) -> str:
     """Handle /teammate and /sentry subcommands."""
     parts = arg.strip().split()
@@ -580,7 +585,7 @@ def run_teammate_command(settings: Settings, arg: str) -> str:
         changed = state.mute(source)
         if changed is None:
             return unknown_source_text(source)
-        shown = "、".join(resolve_source_names(source))
+        shown = _shown_source(source)
         if changed:
             state.save(settings)
             return f"🔇 已静音告警源 `{shown}`。后续将不再主动推送该项预警。"
@@ -593,7 +598,7 @@ def run_teammate_command(settings: Settings, arg: str) -> str:
         changed = state.unmute(source)
         if changed is None:
             return unknown_source_text(source)
-        shown = "、".join(resolve_source_names(source))
+        shown = _shown_source(source)
         if changed:
             state.save(settings)
             return f"🔔 已取消静音告警源 `{shown}`。"

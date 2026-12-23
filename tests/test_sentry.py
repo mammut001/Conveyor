@@ -864,6 +864,29 @@ class TestSentryEngine(unittest.TestCase):
         self.assertIn("host.disk", bad["error"])
         self.assertNotIn("nope", SentryState.load(self.settings).muted_sources)
 
+    def test_unmute_removes_stored_name_that_is_not_a_source(self):
+        def store_muted():
+            state = SentryState.load(self.settings)
+            state.muted_sources = ["services", "host.disk"]
+            state.save(self.settings)
+
+        store_muted()
+        reply = run_teammate_command(self.settings, "unmute services")
+        self.assertIn("已取消静音", reply)
+        self.assertIn("services", reply)
+        self.assertEqual(SentryState.load(self.settings).muted_sources, ["host.disk"])
+
+        store_muted()
+        control = SimpleNamespace(settings=self.settings)
+        result = WebControl.teammate_action(control, "unmute", "services")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["muted_sources"], ["host.disk"])
+
+        # A name that is neither known nor stored is still rejected.
+        reply = run_teammate_command(self.settings, "unmute nope")
+        self.assertIn("未知告警源", reply)
+        self.assertEqual(SentryState.load(self.settings).muted_sources, ["host.disk"])
+
     def test_feishu_failure_releases_alert_for_retry(self):
         secret = "app-secret-do-not-log"
         token = "tenant-token-do-not-log"
