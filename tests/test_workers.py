@@ -705,6 +705,35 @@ class WorkerUnitTests(unittest.TestCase):
         self.assertIsNone(workers.classify_failure("SyntaxError: invalid syntax on line 12"))
         self.assertIsNone(workers.classify_failure("Process exited with code 1"))
 
+    def test_real_cli_quota_messages_are_quota(self) -> None:
+        # The wordings the worker CLIs really print once a provider is out of
+        # quota. Missing any of them leaves the worker uncooled, so the pool
+        # picks it again and fails the same way.
+        table = [
+            # agy
+            "You've reached your quota limit. Resets 3:00 PM.",
+            "You've reached your %s quota limit.",
+            "You have exhausted your quota on this model.",
+            "Quota limit reached",
+            # Claude Code
+            "API Error: Request rejected (429)",
+            # Pi
+            "模型服务额度已用完（stepfun）: 402 You exceeded your current quota",
+            # OpenAI-style providers
+            "429 You exceeded your current quota, please check your plan and billing details.",
+            "insufficient_quota",
+            "429 status code (no body)",
+            "status code 429",
+            "last status: 429",
+            "HTTP/1.1 429",
+            "error 429",
+            "429 high demand",
+        ]
+        for text in table:
+            result = workers.classify_failure(text)
+            self.assertIsNotNone(result, text)
+            self.assertEqual(result[0], "quota", text)
+
     def test_bare_number_and_word_are_not_quota(self) -> None:
         # A 429 inside other text and "quota" inside a file name are ordinary failures.
         table = [

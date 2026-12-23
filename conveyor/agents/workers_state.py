@@ -29,15 +29,22 @@ DEFAULT_COOLING_SECONDS = 45 * 60
 # Only clear evidence of a quota failure counts. A bare "429" sits inside line
 # numbers and test names, and a bare "quota" inside file names such as
 # tests/test_quota.py, so either one alone would cool a healthy worker.
+# The wordings are the ones the worker CLIs really print: agy ("You've reached
+# your quota limit. Resets ...", "You have exhausted your quota on this model."),
+# Claude Code ("Request rejected (429)"), OpenAI-style providers
+# ("429 You exceeded your current quota", "insufficient_quota").
 QUOTA_PATTERN = re.compile(
     r"RESOURCE_EXHAUSTED"
-    r"|HTTP\s*429"
-    r"|status\s*429"
-    r"|429\s+Too\s+Many\s+Requests"
-    r"|rate\s+limit"
-    r"|quota\s+(?:exceeded|exhausted|reached)"
+    r"|(?:exceeded|exhausted|reached|out of)\b[^.\n]{0,40}\bquota\b(?!\.py)"
+    r"|quota\s+(?:limit|exceeded|exhausted|reached)"
+    r"|insufficient[_\s-]quota"
+    r"|rate[\s_-]*limit"
     r"|usage\s+limit"
-    r"|credit\s+balance",
+    r"|credit\s+balance"
+    r"|额度已用完"
+    r"|(?:HTTP(?:/[\d.]+)?|status(?:\s+code)?|error(?:\s+code)?|code)\s*[:=]?\s*429\b"
+    r"|\(429\)"
+    r"|\b429\s+(?:status\s+code|Too\s+Many\s+Requests|You\s+exceeded|high\s+demand)",
     re.IGNORECASE,
 )
 RESET_IN_PATTERN = re.compile(
