@@ -79,6 +79,9 @@ def _worker(index: int, todo: "mp.Queue[str | None]", results: "mp.Queue[dict]",
     os.dup2(log.fileno(), 2)
     sys.stdout = sys.stderr = log
 
+    import worker_cli_guard
+    worker_cli_guard.install()
+
     summary = {"worker": index, "run": 0, "failures": 0, "errors": 0, "skipped": 0, "failed": []}
     loader = unittest.TestLoader()
     while True:
