@@ -125,6 +125,60 @@ class TelegramTopicsTests(unittest.IsolatedAsyncioTestCase):
             await bot.tool_callback(update, SimpleNamespace())
         self.assertEqual(seen, {"chat_id": "-100998877:topic:42", "token": "tok123"})
 
+    def _bot(self):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USER_ID": "1001"}):
+            from conveyor.entrypoints import bot
+        return bot
+
+    async def test_deep_button_in_bound_topic_uses_the_topic_session(self) -> None:
+        bot = self._bot()
+        telegram_topics.bind_topic(self.settings, chat_id=-100998877, thread_id=42,
+                                   operator="1001", agent_id=self.finance["id"])
+        update = self._fake_update("", thread_id=42)
+        update.callback_query = SimpleNamespace(data="deep", answer=AsyncMock(), message=update.effective_message)
+        dispatch = AsyncMock()
+        with patch("conveyor.entrypoints.bot.settings", self.settings), patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot.dispatch", dispatch), patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+            await bot.deep_callback(update, SimpleNamespace())
+        inbound = dispatch.await_args.args[0]
+        self.assertEqual((inbound.chat_id, inbound.text), ("-100998877:topic:42", "/deep"))
+
+    async def test_fix_and_memo_keep_newlines_and_indentation(self) -> None:
+        bot = self._bot()
+        body = "change foo\n    indented:\n      x = 1"
+        for handler, command, expected in (
+            (bot.fix_cmd, "/fix@ConveyorBot", "/fix " + body),
+            (bot.run_cmd, "/run", "/run " + body),
+            (bot.memo_cmd, "/memo", "记 " + body),
+        ):
+            update = self._fake_update(f"{command} {body}", thread_id=None, is_topic_message=False)
+            dispatch = AsyncMock()
+            with self.subTest(command=command), patch("conveyor.entrypoints.bot.settings", self.settings), \
+                    patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                    patch("conveyor.entrypoints.bot.dispatch", dispatch), patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+                # context.args is what the old code joined; it holds no newlines.
+                await handler(update, SimpleNamespace(args=body.split()))
+                self.assertEqual(dispatch.await_args.args[0].text, expected)
+
+    async def test_skip_saves_the_default_profile_so_messages_dispatch(self) -> None:
+        bot = self._bot()
+        replies = []
+
+        async def fake_reply(_update, text, **_k):
+            replies.append(text)
+
+        update = self._fake_update("/skip", chat_type="private", is_forum=False, is_topic_message=False, thread_id=None)
+        dispatch = AsyncMock()
+        with patch("conveyor.entrypoints.bot.settings", self.settings), patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot._reply", fake_reply), patch("conveyor.entrypoints.bot.dispatch", dispatch), \
+                patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+            await bot.onboard_cancel(update, SimpleNamespace(user_data={}))
+            update.effective_message.text = "你好"
+            await bot.text_cmd(update, SimpleNamespace())
+        self.assertEqual(replies, ["Onboarding 取消。继续用 .env 默认值。"])
+        dispatch.assert_awaited_once()
+        self.assertEqual(dispatch.await_args.args[0].text, "你好")
+
     async def test_topics_bind_ignores_a_reply_thread_outside_a_forum_topic(self) -> None:
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USER_ID": "1001"}):
             from conveyor.entrypoints import bot

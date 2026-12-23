@@ -52,6 +52,8 @@ def history(
 ) -> list[dict]:
     from handlers import chat_memory
 
+    if limit <= 0:  # history off; [-0:] would return everything
+        return []
     now = time.time() if now is None else now
     thread = _threads.get(key)
     if thread is not None and now - thread.last <= HISTORY_TTL_SECONDS:

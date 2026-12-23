@@ -164,10 +164,18 @@ class WebChatPort(OutboundPort):
             clean = text[:-2]
             self.emit("delta", {"text": clean})
             return True
-        if text.startswith(("🔎 搜索", "↪️", "🧩", "🔧", "💭", "⏳", "⚡")):
+        # Progress lines are single-line and written here; ask_chat delivers
+        # answers through deliver_final, whatever their first character is.
+        if "\n" not in text and text.startswith(
+            ("🔎 搜索", "↪️", "🧩", "🔧", "💭", "⏳", "⚡")
+        ):
             self.emit("status", {"text": text})
             return True
         # Final answer delivered via edit_progress
+        self._deliver(msg, text)
+        return True
+
+    async def deliver_final(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
         self._deliver(msg, text)
         return True
 

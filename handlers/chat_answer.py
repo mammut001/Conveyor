@@ -14,6 +14,7 @@ _CONFIDENCE_RE = re.compile(r"\[\[\s*CONFIDENCE\s*:\s*(high|medium|low)\s*\]\]",
 _CONTROL_RE = re.compile(
     r"\[\[\s*(?:CONFIDENCE\s*:[^\]]*|ESCALATE|SEARCH\s*:[^\]]*)\s*\]\]", re.IGNORECASE,
 )
+_ESCALATE_RE = re.compile(r"\[\[\s*ESCALATE\s*\]\]", re.IGNORECASE)
 _SEARCH_RE = re.compile(r"^\[\[\s*SEARCH\s*:\s*([^\]\n]+?)\s*\]\]", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s<>\"'）)\]】]+")
 _URL_TRAIL = ".,;:!?。，；：！？"
@@ -47,8 +48,9 @@ class Checked:
 def check_answer(raw: str, allowed_urls: set[str]) -> Checked:
     """Parse control tokens and drop links the model could not have seen."""
     text = (raw or "").strip()
-    if text.startswith(ESCALATE_TOKEN):
-        reason = text[len(ESCALATE_TOKEN):].strip().splitlines()[0:1]
+    escalation = _ESCALATE_RE.match(text)
+    if escalation:
+        reason = text[escalation.end():].strip().splitlines()[0:1]
         return Checked("", "unknown", 0, True, (reason[0] if reason else "")[:200])
     found = _CONFIDENCE_RE.findall(text)
     confidence = found[-1].lower() if found else "unknown"
@@ -80,8 +82,9 @@ def parse_search(raw: str) -> str | None:
 def _held_back(head: str) -> bool:
     """While streaming: could ``head`` still turn into a control-only reply
     (escalation or search request)? Then show nothing yet."""
+    head = "".join(head.split())  # the parser tolerates spaces inside the token
     for token in (ESCALATE_TOKEN, SEARCH_TOKEN):
-        if token.startswith(head) or head.upper().startswith(token.upper()):
+        if token.upper().startswith(head.upper()) or head.upper().startswith(token.upper()):
             return True
     return False
 

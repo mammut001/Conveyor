@@ -110,7 +110,7 @@ async def _run_supervisor_chat(
     )
 
     key = chat_key(msg, settings)
-    turns_limit = int(getattr(settings, "chat_history_turns", 10) or 10)
+    turns_limit = int(getattr(settings, "chat_history_turns", 10))
     past = history(key, turns_limit, settings=settings)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
