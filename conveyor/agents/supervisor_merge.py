@@ -588,6 +588,41 @@ def _merge_file_count(settings: Any, main_path: str, merge_commit: str) -> int:
     return len([p for p in out.split("\0") if p])
 
 
+_ISSUE_MERGE_HEAD = "未结束的合并（MERGE_HEAD）"
+
+
+def _merge_state_issues(
+    settings: Any,
+    main_path: str,
+    *,
+    main_head_before: str,
+) -> list[str]:
+    """Check MERGE_HEAD, HEAD and tracked files against the pre-merge state."""
+    issues: list[str] = []
+    merge_state = _merge_head_state(settings, main_path)
+    if merge_state is None:
+        issues.append("无法确认 MERGE_HEAD 状态")
+    elif merge_state:
+        issues.append(_ISSUE_MERGE_HEAD)
+
+    try:
+        head_after = _head_sha(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认 HEAD 状态")
+    else:
+        if not head_after or head_after != main_head_before:
+            issues.append("HEAD 位置已变化")
+
+    try:
+        clean = _is_clean(settings, main_path)
+    except SupervisorMergeError:
+        issues.append("无法确认已跟踪文件状态")
+    else:
+        if not clean:
+            issues.append("已跟踪文件的未提交改动")
+    return issues
+
+
 def _merge_leftover_issues(
     settings: Any,
     main_path: str,
@@ -609,27 +644,7 @@ def _merge_leftover_issues(
         elif os.path.lexists(lock_path):
             issues.append(".git/index.lock")
 
-    merge_state = _merge_head_state(settings, main_path)
-    if merge_state is None:
-        issues.append("无法确认 MERGE_HEAD 状态")
-    elif merge_state:
-        issues.append("未结束的合并（MERGE_HEAD）")
-
-    try:
-        head_after = _head_sha(settings, main_path)
-    except SupervisorMergeError:
-        issues.append("无法确认 HEAD 状态")
-    else:
-        if not head_after or head_after != main_head_before:
-            issues.append("HEAD 位置已变化")
-
-    try:
-        clean = _is_clean(settings, main_path)
-    except SupervisorMergeError:
-        issues.append("无法确认已跟踪文件状态")
-    else:
-        if not clean:
-            issues.append("已跟踪文件的未提交改动")
+    issues.extend(_merge_state_issues(settings, main_path, main_head_before=main_head_before))
 
     leftovers = {
         p for p in added_paths
@@ -705,6 +720,56 @@ def _cleanup_after_merge_timeout(
         raise _error(
             HTTPStatus.INTERNAL_SERVER_ERROR,
             f"合并超时，没能把主工作目录恢复原状，请手动检查并修复（{'；'.join(issues)}）",
+            code=CODE_MERGE_ABORT_FAILED,
+        )
+
+
+def _run_merge_cleanup(settings: Any, main_path: str, flag: str, label: str) -> str | None:
+    try:
+        rc, _out, err = _git(settings, main_path, ["merge", flag])
+    except SupervisorMergeError as exc:
+        detail = redact_text(str(exc))[:MAX_MESSAGE_CHARS]
+        return f"{label}：{detail}" if detail else label
+    if rc != 0:
+        first_line = next((line.strip() for line in (err or "").splitlines() if line.strip()), "")
+        detail = redact_text(first_line)[:MAX_MESSAGE_CHARS]
+        return f"{label}：{detail}" if detail else label
+    return None
+
+
+def _undo_failed_merge(
+    settings: Any,
+    scope: dict[str, Any],
+    *,
+    source_branch: str,
+    target_branch: str,
+    main_head_before: str,
+) -> None:
+    main_path = str(scope["main_path"])
+    cmd_errors: list[str] = []
+    if _merge_head_state(settings, main_path) is True:
+        abort_err = _run_merge_cleanup(settings, main_path, "--abort", "撤销合并失败")
+        if abort_err:
+            cmd_errors.append(abort_err)
+
+    issues = _merge_state_issues(settings, main_path, main_head_before=main_head_before)
+    if issues == [_ISSUE_MERGE_HEAD]:
+        # Older git can write MERGE_HEAD before failing on index.lock; when HEAD
+        # and tracked files are untouched, --quit clears merge state without the index.
+        quit_err = _run_merge_cleanup(settings, main_path, "--quit", "清理合并状态失败")
+        if quit_err:
+            cmd_errors.append(quit_err)
+        issues = _merge_state_issues(settings, main_path, main_head_before=main_head_before)
+
+    if issues:
+        details = [*cmd_errors, *issues]
+        log.error(
+            "merge of %s into %s failed and could not restore main checkout (worktree %s): %s",
+            source_branch, target_branch, scope["worktree_id"], "; ".join(details),
+        )
+        raise _error(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            f"合并失败，没能把主工作目录恢复原状，请手动检查并修复（{'；'.join(details)}）",
             code=CODE_MERGE_ABORT_FAILED,
         )
 
@@ -803,17 +868,13 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
                 "主工作目录里有一个还没结束的合并，请先手动处理完再合并",
                 code=CODE_TARGET_DIRTY,
             )
-        _git(settings, main_path, ["merge", "--abort"])
-        restored = (
-            _head_sha(settings, main_path) == main_head_before
-            and _is_clean(settings, main_path)
+        _undo_failed_merge(
+            settings,
+            scope,
+            source_branch=source_branch,
+            target_branch=target_branch,
+            main_head_before=main_head_before,
         )
-        if not restored:
-            raise _error(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                "合并失败后没能把主工作目录恢复原状，请手动检查主工作目录的状态",
-                code=CODE_MERGE_ABORT_FAILED,
-            )
         if not conflicts and overwritten:
             # Not a conflict: the obstacle is an untracked file in the main
             # checkout, which no merge inside the worktree can resolve.
