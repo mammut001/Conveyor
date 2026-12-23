@@ -11,6 +11,8 @@ const RUN_STATUS: Record<string, { label: string; tone: Tone }> = {
   denied: { label: '已拒绝', tone: 'muted' },
   expired: { label: '批准已过期', tone: 'muted' },
   cancelled: { label: '已取消', tone: 'muted' },
+  interrupted: { label: '已中断', tone: 'warning' },
+  missed: { label: '已错过', tone: 'warning' },
 };
 
 const APPROVAL_STATUS: Record<string, { label: string; tone: Tone }> = {
