@@ -114,7 +114,7 @@ export async function exercisePendingList(page: Page): Promise<void> {
   await expect(badge).toHaveAttribute('aria-label', '收件箱 1，审批 2，有 1 个目标在等你回复，网站授权 1')
   const history = page.locator('details.pending-history')
   await expect(history).not.toHaveJSProperty('open', true)
-  await expect(history.locator('summary')).toHaveText('历史（2）')
+  await expect(history.locator('> summary')).toHaveText('历史（2）')
 
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
@@ -132,7 +132,7 @@ export async function exercisePendingList(page: Page): Promise<void> {
   await expect(openList.locator('li')).toHaveCount(4)
   const phoneBadge = page.getByRole('navigation', { name: '底部导航' }).getByRole('button', { name: /^待处理/ }).locator('.mobile-badge-pill')
   await expect(phoneBadge).toHaveText('4')
-  await history.locator('summary').click()
+  await history.locator('> summary').click()
   await expect(page.locator('#pwa-review-ap1')).toContainText('已批准')
   await expect(page.locator('#pwa-review-ap1')).toHaveAttribute('data-open', 'false')
 

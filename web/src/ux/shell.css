@@ -1306,6 +1306,50 @@
   color: #067647;
   font-size: 13px;
 }
+.pending-blocked {
+  margin: 6px 0 0;
+  color: #b42318;
+  font-size: 13px;
+}
+/* What 批准 will submit, at full row width so the values are readable before the button. */
+.pending-preview {
+  flex: 1 1 100%;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #e7b8a8;
+  border-radius: 8px;
+  background: #fffdfa;
+  font-size: 13px;
+  color: #344054;
+}
+.pending-preview p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.pending-preview p:last-child { margin-bottom: 0; }
+.pending-fields { margin: 0 0 6px; display: grid; gap: 2px; }
+.pending-fields > div { display: flex; gap: 10px; min-width: 0; }
+.pending-fields dt { flex: 0 0 30%; color: #646b78; overflow-wrap: anywhere; }
+.pending-fields dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-hash { font-size: 12px; color: #646b78; }
+.pending-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border: 1px solid #eceef0;
+  border-radius: 6px;
+}
+.pending-detail { margin-top: 6px; }
+.pending-detail summary {
+  min-height: 40px;
+  color: #646b78;
+  font-size: 13px;
+  line-height: 40px;
+  cursor: pointer;
+}
+.pending-detail dl { margin: 0; display: grid; gap: 2px; font-size: 12px; }
+.pending-detail dl > div { display: flex; gap: 10px; min-width: 0; }
+.pending-detail dt { flex: 0 0 30%; color: #646b78; }
+.pending-detail dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-draft { flex: 1 1 100%; min-width: 0; }
 .pending-row-error {
   margin: 6px 0 0;
   color: #b42318;

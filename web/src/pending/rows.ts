@@ -5,6 +5,28 @@ export type PendingActionKind = 'approve' | 'reject' | 'open' | 'reply'
 
 export type PendingAction = { kind: PendingActionKind; label: '批准' | '拒绝' | '去看' | '回复' }
 
+/** The browser form the server will submit, as the server sent it. */
+export type PendingG3Preview = {
+  url: string
+  method: string
+  target: string
+  fields: [string, string][]
+  screenshot: string
+  hash: string
+}
+
+/** An outbound draft: decided through the draft endpoint, never /approve. */
+export type PendingDraftCard = {
+  toolName: string
+  draft: Record<string, string>
+  hash: string
+  expiresAt?: number
+  saveOnly: boolean
+  repoEditable: boolean
+}
+
+export type PendingDetail = { label: string; value: string }
+
 export type PendingRow = {
   key: string
   source: PendingSource
@@ -24,6 +46,14 @@ export type PendingRow = {
   goalId?: string
   repoId?: string
   browserId?: string
+  /** browser.g3_dispatch only: the exact form the server holds. */
+  preview?: PendingG3Preview
+  /** Why 批准 cannot be pressed, when the preview is missing or unreadable. */
+  approveBlocked?: string
+  /** draft_card rows: send / deny through /api/approval-inbox/<id>/draft. */
+  draftCard?: PendingDraftCard
+  /** Anything else the API said, reachable from the row. */
+  extra?: PendingDetail[]
 }
 
 const CJK = /[\u3400-\u9fff]/
@@ -118,6 +148,80 @@ const APPROVAL_WHO: Record<string, string> = {
   chat: '对话', routine: '定时任务', webhook: '外部通知', job: '任务', telegram: 'Telegram', feishu: '飞书',
 }
 
+const DETAIL_LABELS: Record<string, string> = {
+  kind: '类型', action: '操作', job_id: '任务编号', tool_name: '工具', danger: '风险',
+  arg: '参数', draft: '草稿', routine_id: '定时任务编号', session_id: '会话',
+  origin_channel: '来源', redacted: '已遮盖', editable: '可编辑', expires_at: '过期时间',
+}
+
+const DETAIL_VALUES: Record<string, Record<string, string>> = {
+  action: { apply: '应用改动', discard: '放弃改动' },
+  danger: { write: '会写入', write_safe: '安全写入' },
+}
+
+/** Preview the server will submit. Values are shown exactly as sent, masked ones stay masked. */
+function g3Preview(item: Record<string, unknown>): PendingG3Preview | null {
+  const raw = asRecord(item.g3_preview)
+  const hash = typeof item.g3_hash === 'string' ? item.g3_hash : ''
+  const screenshot = typeof item.g3_screenshot === 'string' ? item.g3_screenshot : ''
+  if (!raw || !hash || !screenshot) return null
+  const fields = Array.isArray(raw.fields)
+    ? raw.fields.filter(Array.isArray).map(pair => [String(pair[0] ?? ''), String(pair[1] ?? '')] as [string, string])
+    : []
+  return {
+    url: String(raw.url || ''),
+    method: String(raw.method || ''),
+    target: String(raw.target || ''),
+    fields,
+    screenshot,
+    hash,
+  }
+}
+
+function draftCardOf(item: Record<string, unknown>): PendingDraftCard | null {
+  const draft = asRecord(item.draft)
+  const hash = typeof item.draft_hash === 'string' ? item.draft_hash : ''
+  if (!draft || !hash) return null
+  const values: Record<string, string> = {}
+  for (const [name, value] of Object.entries(draft)) values[name] = String(value ?? '')
+  return {
+    toolName: String(item.tool_name || ''),
+    draft: values,
+    hash,
+    expiresAt: timeMs(item.expires_at) || undefined,
+    saveOnly: item.save_only === true,
+    repoEditable: item.repo_editable === true,
+  }
+}
+
+function formatDetailTime(value: unknown): string {
+  const ms = timeMs(value)
+  if (!ms) return ''
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** Everything the API said that the row does not already show. */
+function otherDetails(item: Record<string, unknown>): PendingDetail[] {
+  const skip = new Set([
+    'id', 'summary', 'created_at', 'g3_preview', 'g3_hash', 'g3_screenshot',
+    'draft_hash', 'draft_card', 'save_only', 'repo_editable',
+  ])
+  const details: PendingDetail[] = []
+  for (const [name, value] of Object.entries(item)) {
+    if (skip.has(name) || value == null || value === '') continue
+    if (typeof value === 'object') continue
+    const text = typeof value === 'boolean'
+      ? (value ? '是' : '否')
+      : name.endsWith('_at')
+        ? (formatDetailTime(value) || String(value))
+        : String(value)
+    if (!text.trim() || text.length > 500) continue
+    details.push({ label: DETAIL_LABELS[name] || name, value: DETAIL_VALUES[name]?.[text] || text })
+  }
+  return details
+}
+
 export function rowsFromApprovals(items: unknown): PendingRow[] {
   const rows: PendingRow[] = []
   for (const item of asList(items)) {
@@ -126,6 +230,12 @@ export function rowsFromApprovals(items: unknown): PendingRow[] {
     const source = String(item.source || '')
     const who = String(item.routine_name || APPROVAL_WHO[source] || '一项操作')
     const said = spoken(String(item.summary || item.tool_name || ''), '有一项操作等你确认。')
+    const card = draftCardOf(item)
+    const preview = g3Preview(item)
+    // The server checks the hash and the screenshot before it submits, so 批准 needs both.
+    const blocked = item.tool_name === 'browser.g3_dispatch' && !preview
+      ? '预览数据缺失，不能批准；请拒绝后重新准备。'
+      : undefined
     rows.push({
       key: `approval:${id}`,
       source: 'approval',
@@ -135,10 +245,15 @@ export function rowsFromApprovals(items: unknown): PendingRow[] {
       technical: said.technical,
       at: timeMs(item.created_at),
       open: true,
-      primary: { kind: 'approve', label: '批准' },
-      secondary: { kind: 'reject', label: '拒绝' },
+      // A draft card carries its own 发送 / 拒绝发送 buttons and its own endpoint.
+      primary: card ? undefined : { kind: 'approve', label: '批准' },
+      secondary: card ? undefined : { kind: 'reject', label: '拒绝' },
       domId: `pwa-review-${id}`,
       approvalId: id,
+      preview: preview || undefined,
+      approveBlocked: blocked,
+      draftCard: card || undefined,
+      extra: otherDetails(item),
     })
   }
   return rows
