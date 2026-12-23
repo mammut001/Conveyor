@@ -8,7 +8,9 @@ import http.client
 import json
 import re
 import threading
+import types
 import unittest
+from unittest.mock import patch
 
 from conveyor.entrypoints import web_console
 
@@ -29,6 +31,7 @@ def _etag_for(body: bytes) -> str:
 
 class _Control:
     def __init__(self) -> None:
+        self.settings = types.SimpleNamespace(agent_supervisor_enabled=True)
         self.jobs = [
             {"id": f"job-{i}", "state": "completed", "prompt": "x" * 200}
             for i in range(20)
@@ -270,6 +273,66 @@ class PollNotModifiedTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIsNone(headers.get("ETag"))
                 self.assertTrue(body)
+
+    def test_supervisor_lists_are_conditional_and_errors_have_no_etag(self) -> None:
+        from conveyor.agents import supervisor_goals, supervisor_service
+
+        repos = [{"id": "repo-1", "name": "Conveyor"}]
+        tasks = [{"id": "task-1", "state": "running", "goal": "Fix poll"}]
+        goals = [{"id": "goal-1", "state": "running", "title": "Ship"}]
+        conn = self._connect()
+        self.addCleanup(conn.close)
+
+        with (
+            patch.object(supervisor_service, "list_repositories", side_effect=lambda *a, **kw: [dict(r) for r in repos]),
+            patch.object(supervisor_service, "list_scoped_tasks", side_effect=lambda *a, **kw: [dict(t) for t in tasks]),
+            patch.object(supervisor_goals, "list_goals", side_effect=lambda *a, **kw: [dict(g) for g in goals]),
+        ):
+            cases = (
+                ("/api/supervisor/repositories", repos, "name", "Conveyor 2"),
+                ("/api/supervisor/tasks", tasks, "state", "completed"),
+                ("/api/supervisor/goals", goals, "state", "achieved"),
+            )
+            for path, items, field, new_value in cases:
+                with self.subTest(path=path):
+                    status, headers, body = self._get(conn, path)
+                    self.assertEqual(status, 200)
+                    etag = headers.get("ETag")
+                    self.assertRegex(etag or "", ETAG_RE)
+                    self.assertEqual(etag, _etag_for(body))
+
+                    status, headers, body = self._get(conn, path, etag=etag)
+                    self.assertEqual(status, 304)
+                    self.assertEqual(body, b"")
+                    self.assertEqual(headers.get("Content-Length"), "0")
+                    self.assertEqual(headers.get("ETag"), etag)
+                    self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+                    items[0][field] = new_value
+                    status, headers, body = self._get(conn, path, etag=etag)
+                    self.assertEqual(status, 200)
+                    new_etag = headers.get("ETag")
+                    self.assertRegex(new_etag or "", ETAG_RE)
+                    self.assertEqual(new_etag, _etag_for(body))
+                    self.assertNotEqual(new_etag, etag)
+
+                    status, headers, body = self._get(conn, path, etag=new_etag)
+                    self.assertEqual(status, 304)
+                    self.assertEqual(body, b"")
+                    self.assertEqual(headers.get("ETag"), new_etag)
+
+            status, headers, body = self._get(conn, "/api/supervisor/no-such-route")
+            self.assertEqual(status, 404)
+            self.assertIsNone(headers.get("ETag"))
+            self.assertTrue(body)
+
+            self.control.settings.agent_supervisor_enabled = False
+            for path, _, _, _ in cases:
+                with self.subTest(disabled=path):
+                    status, headers, body = self._get(conn, path)
+                    self.assertEqual(status, 409)
+                    self.assertIsNone(headers.get("ETag"))
+                    self.assertEqual(json.loads(body).get("code"), "agent_supervisor_disabled")
 
 
 class HandlerWithoutHeadersTests(unittest.TestCase):

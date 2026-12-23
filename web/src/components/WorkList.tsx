@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import './workList.css'
+import { createConditionalReader, HttpStatusError } from '../conditionalGet'
 import {
   defaultWorkKey, groupWorkRows, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
   type WorkRow,
@@ -7,20 +8,7 @@ import {
 
 type Problem = { text: string; detail?: string }
 
-function authHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` }
-}
-
-/** 404 and 409 mean this source is off. Anything else that is not OK is a failure. */
-async function readList(token: string, path: string, keys: string[]): Promise<unknown[]> {
-  const res = await fetch(path, { headers: authHeaders(token), cache: 'no-store' })
-  if (res.status === 404 || res.status === 409) return []
-  if (!res.ok) {
-    const body = await res.json().catch(() => null) as { error?: unknown } | null
-    const raw = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`
-    throw new Error(raw)
-  }
-  const data = await res.json().catch(() => null)
+function pickList(data: unknown, keys: string[]): unknown[] {
   if (!data || typeof data !== 'object') return []
   for (const key of keys) {
     const list = (data as Record<string, unknown>)[key]
@@ -69,21 +57,25 @@ export function WorkList({
   const [jobs, setJobs] = useState<unknown[]>([])
   const [sessions, setSessions] = useState<unknown[]>([])
   const [flows, setFlows] = useState<unknown[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
 
   useEffect(() => {
+    const reader = createConditionalReader()
     let cancelled = false
     let inFlight = false
     const refresh = async () => {
       if (inFlight) return
       inFlight = true
       const failed: { label: string; raw: string }[] = []
-      const load = async (label: string, path: string, keys: string[]) => {
+      const load = async (label: string, path: string, keys: string[]): Promise<unknown[] | null> => {
         try {
-          return await readList(token, path, keys)
+          return await reader.read(token, path, data => pickList(data, keys))
         } catch (err) {
+          // 404 and 409 mean this source is off. Anything else that is not OK is a failure.
+          if (err instanceof HttpStatusError && (err.status === 404 || err.status === 409)) return []
           failed.push({ label, raw: err instanceof Error ? err.message : '请求失败' })
-          return []
+          return null
         }
       }
       try {
@@ -96,13 +88,14 @@ export function WorkList({
           workflows ? load('工作流', '/api/workflows', ['items', 'workflows']) : Promise.resolve([]),
         ])
         if (cancelled) return
-        setGoals(nextGoals)
-        setTasks(nextTasks)
-        setRepos(nextRepos)
-        setJobs(nextJobs)
-        setSessions(nextSessions)
-        setFlows(nextFlows)
+        if (nextGoals !== null) setGoals(nextGoals)
+        if (nextTasks !== null) setTasks(nextTasks)
+        if (nextRepos !== null) setRepos(nextRepos)
+        if (nextJobs !== null) setJobs(nextJobs)
+        if (nextSessions !== null) setSessions(nextSessions)
+        if (nextFlows !== null) setFlows(nextFlows)
         setProblem(problemFrom(failed))
+        if (!failed.length) setLoaded(true)
       } finally {
         inFlight = false
       }
@@ -171,7 +164,7 @@ export function WorkList({
           )}
         </p>
       )}
-      {!rows.length && <p className="work-empty">现在没有在跑的工作</p>}
+      {!rows.length && loaded && <p className="work-empty">现在没有在跑的工作</p>}
       {groups.map(group => (
         <div key={group.name} className="work-group" role="group" aria-label={group.name}>
           <p className="work-group-label">{group.name}</p>

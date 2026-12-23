@@ -49,7 +49,7 @@ def handle_get(
             raw_inc = (query.get("include_archived") or [""])[0].strip().lower()
             include_archived = raw_inc in {"1", "true", "yes"}
             repos = svc.list_repositories(settings, include_archived=include_archived)
-            handler._json(HTTPStatus.OK, {"repositories": repos})
+            handler._json_poll(HTTPStatus.OK, {"repositories": repos})
             return True
 
         if path == "/api/supervisor/tasks":
@@ -62,7 +62,7 @@ def handle_get(
                 worktree_id=worktree_id,
                 state=state,
             )
-            handler._json(HTTPStatus.OK, {"tasks": tasks, "count": len(tasks)})
+            handler._json_poll(HTTPStatus.OK, {"tasks": tasks, "count": len(tasks)})
             return True
 
         if len(parts) == 5 and parts[:3] == ["api", "supervisor", "repositories"] and parts[4] == "validation":
@@ -87,7 +87,7 @@ def handle_get(
 
         if path == "/api/supervisor/goals":
             goals = goals_mod.list_goals(settings)
-            handler._json(HTTPStatus.OK, {"goals": goals, "count": len(goals)})
+            handler._json_poll(HTTPStatus.OK, {"goals": goals, "count": len(goals)})
             return True
 
         if len(parts) == 4 and parts[:3] == ["api", "supervisor", "goals"]:
