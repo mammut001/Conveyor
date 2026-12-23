@@ -260,6 +260,81 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             self.assertEqual(stored, redact_text(full))
             self.assertNotIn("abcdefghijklmnop", stored)
 
+    def test_prose_flushes_before_tool_and_retry_progress_and_batches_deltas(self) -> None:
+        script_events = [
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Let me look at"}}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": " the config"}}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": " file."}}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "我先看一下配置文件，然后再修改登录逻辑。"}}},
+            {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 3},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "继续"}}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit", "input": {}}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-order"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"for event in {script_events!r}:\n"
+                "    print(json.dumps(event, ensure_ascii=False), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            settings = _settings(root)
+            backend = ClaudeCodeBackend(settings)
+            backend.claude_bin = str(fake)
+            job = Job("job-order", JobMode.FIX, "check", "unused", external_id="queue-order")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            from conveyor.agents.agent_events import emit_event
+
+            async def run() -> None:
+                async def on_progress(value: str) -> None:
+                    # Mirror handlers/jobs.py: non-StreamedProse progress is stored.
+                    if not isinstance(value, StreamedProse):
+                        emit_event(settings, "assistant.delta", str(job.external_id), {"text": value})
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            conn = sqlite3.connect(settings.codex_memory_root / "state" / "job_queue.sqlite3")
+            try:
+                rows = conn.execute(
+                    "SELECT kind, payload_json FROM agent_events WHERE job_id = ? ORDER BY sequence",
+                    ("queue-order",),
+                ).fetchall()
+            finally:
+                conn.close()
+        deltas = [json.loads(p)["text"] for k, p in rows if k == "assistant.delta"]
+        joined = "".join(deltas)
+        self.assertEqual(
+            joined,
+            "Let me look at the config file.🔧 Read..."
+            "我先看一下配置文件，然后再修改登录逻辑。Claude retrying (1/3)…"
+            "继续🔧 Edit...",
+        )
+        # First delta flushes immediately (last_delta_emit starts at 0.0, as in
+        # Pi); the next two batch together ahead of the tool label.
+        self.assertEqual(
+            deltas,
+            [
+                "Let me look ",
+                "at the config file.",
+                "🔧 Read...",
+                "我先看一下配置文件，然后再修改登录逻辑。",
+                "Claude retrying (1/3)…",
+                "继续",
+                "🔧 Edit...",
+            ],
+        )
+
     def test_full_fix_lifecycle_isolated_until_apply_and_discard(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "repo"

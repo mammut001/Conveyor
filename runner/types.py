@@ -20,7 +20,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
-from conveyor.core.redaction import redact_text, safe_json, truncate
+from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 from enum import Enum
@@ -33,36 +33,41 @@ class StreamedProse(str):
     """Progress text whose assistant.delta event the runner stores itself."""
 
 
+# Characters that can appear inside fixed-alphabet secret tokens. CJK text and
+# punctuation stop a token run, so they can be released as soon as they arrive.
+_TOKEN_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=:-"
+)
+_TOKEN_TAIL_RE = re.compile(r"[A-Za-z0-9._~+/=:-]+\Z")
+
 # What redact_text recognises a secret by is partly what stands before it
-# (security/secrets.py): "Bearer ", "Authorization:" and "password:" / "token=" /
-# "api_key =" and the like, with whitespace around the separator. Redaction can
-# also swallow the separator, so such a key at the end of the text is held back.
+# (security/secrets.py): "Bearer ", "Authorization:", "password:" / "token=" /
+# "api_key =", or a query parameter. Redaction can also swallow the separator,
+# so such a key at the end of the text is held back.
 _SECRET_CONTEXT_TAIL = re.compile(
     r"(?:authorization:\s*)?bearer\s*\Z"
     r"|authorization:\s*\Z"
-    r"|(?:token|secret|password|api[_-]?key)\s*(?:[:=]\s*)?\Z",
+    r"|\b(?:token|secret|password|api[_-]?key)\s*(?:[:=]\s*['\"]?)?\Z"
+    r"|[?&](?:access_key|ticket)=\Z",
     re.IGNORECASE,
 )
 
 
 class RedactedProseBuffer:
-    """Redacts streamed prose as it arrives, keeping the last word back.
+    """Redacts streamed prose as it arrives, holding back only open tokens.
 
-    A secret split across two pieces is only recognisable once its whole word
-    has arrived, so the text after the last whitespace waits for the next
-    piece, a flush, or the cap. The cap matters for text without spaces
-    (Chinese, long URLs): past it everything but the last 200 characters is
-    released so the stream keeps moving.
+    A secret split across two pieces is only recognisable once its whole token
+    has arrived, so a trailing run of token characters (and any key context
+    immediately before it, such as "password:" or "Authorization: Bearer ")
+    waits for the next piece or a flush. CJK characters and punctuation break
+    token runs and are released right away, unless they sit inside a secret
+    pattern that is still open at the end of the line.
 
-    Some secrets are recognised by the words before them ("password: x"), so
-    the raw text of the current line (at most CONTEXT_CHARS) is kept and the
-    whole line is redacted each time. Only the part not yet released is
-    returned. A key at the end ("password:", "Bearer") is held back as well,
-    because the redaction can swallow its separator.
+    The raw text of the current line (at most CONTEXT_CHARS behind the cut) is
+    kept so patterns see the words before a token; trimming never drops part
+    of an open token or its key context.
     """
 
-    MAX_HELD_CHARS = 400
-    KEEP_CHARS = 200
     CONTEXT_CHARS = 2000
 
     def __init__(self) -> None:
@@ -70,24 +75,34 @@ class RedactedProseBuffer:
         self._cut = 0
         self._released = ""
 
+    def _safe_cut(self, end: int) -> int:
+        cut = end
+        if cut > self._cut and self._line[cut - 1] in _TOKEN_CHARS:
+            token = _TOKEN_TAIL_RE.search(self._line, self._cut, cut)
+            if token:
+                cut = token.start()
+        key = _SECRET_CONTEXT_TAIL.search(self._line, self._cut, cut)
+        if key:
+            cut = key.start()
+        # Keep any match still open at end (for example a password value with
+        # non-token punctuation or CJK characters) whole until its delimiter.
+        if cut > self._cut and not self._line[end - 1].isspace():
+            for pattern in SECRET_VALUE_PATTERNS:
+                for match in pattern.finditer(self._line):
+                    if match.end() == end and match.start() < cut:
+                        cut = match.start()
+        return max(cut, self._cut)
+
     def feed(self, text: str) -> str:
         """Add a piece and return the redacted text that is safe to store now."""
         self._line += text
         end = len(self._line)
-        cut = end
-        while cut and not self._line[cut - 1].isspace():
-            cut -= 1
-        if end - cut > self.MAX_HELD_CHARS:
-            cut = end - self.KEEP_CHARS
-        cut = max(cut, self._cut)
-        key = _SECRET_CONTEXT_TAIL.search(self._line, max(self._cut, cut - self.KEEP_CHARS), cut)
-        if key:
-            cut = key.start()
+        cut = self._safe_cut(end)
         if cut == self._cut:
             return ""
         redacted = redact_text(self._line[:cut])
         ready = self._after_released(redacted)
-        start = max(self._line.rfind("\n", 0, cut) + 1, end - self.CONTEXT_CHARS)
+        start = max(self._line.rfind("\n", 0, cut) + 1, cut - self.CONTEXT_CHARS)
         if start > 0:
             self._line = self._line[start:]
             cut -= start

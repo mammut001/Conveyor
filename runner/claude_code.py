@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -137,13 +138,23 @@ class ClaudeCodeBackend(CodexRunner):
             nonlocal final_text
             logged_bytes = 0
             # The reader stores the delta's assistant.delta event itself, so
-            # progress() must not store it again. The buffer holds the last
-            # unfinished word back: a secret split across two text_delta
-            # pieces is only recognisable once the whole word has arrived.
+            # progress() must not store it again. The buffer holds back any
+            # open token so a secret split across pieces is redacted whole,
+            # and ready text is batched at the same 0.12 s interval as Pi.
             prose = RedactedProseBuffer()
+            ready_texts: list[str] = []
+            last_delta_emit = 0.0
 
-            def emit_delta(text: str) -> None:
-                if not text or not job.external_id:
+            def flush_delta_texts(final: bool = True) -> None:
+                if final:
+                    tail = prose.flush()
+                    if tail:
+                        ready_texts.append(tail)
+                if not ready_texts:
+                    return
+                text = "".join(ready_texts)
+                ready_texts.clear()
+                if not job.external_id:
                     return
                 try:
                     emit_event(
@@ -187,12 +198,20 @@ class ClaudeCodeBackend(CodexRunner):
                                 if job.last_event:
                                     await on_progress(StreamedProse(job.last_event))
                             else:
+                                # progress() stores this label, so held-back prose goes first.
+                                flush_delta_texts()
                                 await on_progress(job.last_event)
                         if parsed.kind == "assistant.delta":
-                            emit_delta(prose.feed(parsed.delta))
+                            ready = prose.feed(parsed.delta)
+                            if ready:
+                                ready_texts.append(ready)
+                            now_mono = time.monotonic()
+                            if now_mono - last_delta_emit >= 0.12:
+                                last_delta_emit = now_mono
+                                flush_delta_texts(final=False)
                         elif parsed.kind:
                             # Keep the prose held back ahead of this event.
-                            emit_delta(prose.flush())
+                            flush_delta_texts()
                             if job.external_id:
                                 try:
                                     emit_event(
@@ -219,7 +238,7 @@ class ClaudeCodeBackend(CodexRunner):
                                 logged_bytes = MAX_CLAUDE_LOG_BYTES
                 finally:
                     # The tail of the text must survive EOF or cancellation.
-                    emit_delta(prose.flush())
+                    flush_delta_texts()
 
         async def read_stderr() -> None:
             nonlocal stderr_bytes
