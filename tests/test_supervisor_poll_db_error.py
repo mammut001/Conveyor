@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import sqlite3
 import subprocess
@@ -286,6 +287,64 @@ class SupervisorPollDbErrorTests(unittest.TestCase):
         execs = list_executions(self.settings, task_id=task["id"])
         self.assertEqual(len(execs), 1)
         self.assertEqual(execs[0]["status"], "timeout")
+        self.assertEqual(ags._LIVE, {})
+        self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
+
+    def test_release_gate_runtime_error_closes_row_and_releases_lock(self) -> None:
+        task = self._new_dispatched_task("release-gate-runtime-err")
+        with patch.object(
+            spawn_mod,
+            "_release_launcher_gate",
+            side_effect=RuntimeError("gate boom"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "gate boom"):
+                self._run_spawn(task["id"], "print('ok')")
+
+        execs = list_executions(self.settings, task_id=task["id"])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["status"], "failed")
+        self.assertIn("unexpected spawn error: RuntimeError: gate boom", execs[0]["error"])
+        meta = json.loads(execs[0]["metadata_json"] or "{}")
+        self.assertEqual(meta.get("error_kind"), "runtime_error")
+        self.assertEqual(ags._LIVE, {})
+        self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
+
+    def test_create_subprocess_runtime_error_closes_row_and_releases_lock(self) -> None:
+        task = self._new_dispatched_task("create-proc-runtime-err")
+        with patch.object(
+            spawn_mod.asyncio,
+            "create_subprocess_exec",
+            side_effect=RuntimeError("exec boom"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "exec boom"):
+                self._run_spawn(task["id"], "print('ok')")
+
+        execs = list_executions(self.settings, task_id=task["id"])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["status"], "failed")
+        self.assertIn("unexpected spawn error: RuntimeError: exec boom", execs[0]["error"])
+        meta = json.loads(execs[0]["metadata_json"] or "{}")
+        self.assertEqual(meta.get("error_kind"), "runtime_error")
+        self.assertEqual(ags._LIVE, {})
+        self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
+
+    def test_startup_timeout_records_timeout_error_kind(self) -> None:
+        task = self._new_dispatched_task("startup-timeout-row")
+        with patch.object(
+            spawn_mod.asyncio,
+            "create_subprocess_exec",
+            side_effect=asyncio.TimeoutError(),
+        ):
+            res = self._run_spawn(task["id"], "print('ok')")
+
+        self.assertFalse(res.success)
+        self.assertFalse(res.cancelled)
+        self.assertEqual(res.evidence.get("meta", {}).get("error_kind"), "executor_timeout")
+        execs = list_executions(self.settings, task_id=task["id"])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["status"], "timeout")
+        meta = json.loads(execs[0]["metadata_json"] or "{}")
+        self.assertEqual(meta.get("error_kind"), "executor_timeout")
         self.assertEqual(ags._LIVE, {})
         self.assertTrue(release_worktree_lock(self.settings, str(self.wt), task["id"]))
 
