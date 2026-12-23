@@ -146,8 +146,14 @@ class ClaimTaskIdlePrecheckTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
 
     def test_claim_task_claims_queued_task_after_precheck(self) -> None:
-        task = ags.create_task(self.settings, goal="run me", repo_path=str(self.repo), base_sha=self.head)
-        ags.queue_task(self.settings, task["id"], worktree_path=str(self.wt))
+        class _AvailableExecutor:
+            def available(self) -> tuple[bool, str]:
+                return True, "ok"
+
+        from tests.supervisor_patch_helpers import patch_get_executor
+        with patch_get_executor(lambda _settings, _name: _AvailableExecutor()):
+            task = ags.create_task(self.settings, goal="run me", repo_path=str(self.repo), base_sha=self.head)
+            ags.queue_task(self.settings, task["id"], worktree_path=str(self.wt))
 
         claimed = ags.claim_task(self.settings)
         self.assertIsNotNone(claimed)
