@@ -236,5 +236,25 @@ class TestFirstPartyImports(unittest.TestCase):
         self.assertIn("_sample_pkg_r50.needs_env", skipped[0])
 
 
+class StoreImportLayerTests(unittest.TestCase):
+    def test_observe_request_store_import_does_not_load_runner(self) -> None:
+        code = (
+            "import sys\n"
+            "import conveyor.desktop.desktop_observe_requests\n"
+            "print(sorted(m for m in sys.modules if m == 'runner' or m.startswith('runner.')))"
+        )
+        env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), CONVEYOR_ENV_FILE=os.devnull)
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertEqual(proc.stdout.strip(), "[]", "store import pulled in runner")
+
+
 if __name__ == "__main__":
     unittest.main()
