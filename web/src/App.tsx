@@ -2,18 +2,23 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { leavePwa } from './pwa'
 import type { Agent } from './components/AgentList'
 import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from './runtime'
-import { dropApproval, isStale, shouldRefreshForEvent } from './approvalFreshness'
-import { mergeJobEvents, streamedText, type JobEvent as EventItem } from './jobEvents'
-import { rowsFromBrowser } from './pending/rows'
-import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, findVisibleComposer, isTypingTarget, shellErrorText, urlForView, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
+import { dropApproval, isStale } from './approvalFreshness'
+import { streamedText, type JobEvent as EventItem } from './jobEvents'
+import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, shellErrorText, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
 import { changesDiffFrom, changesOutcome, emptyChangesDiff, groupToolCalls, type ChangesDiff, type ChangesOutcome, type DiffResponse } from './taskText'
 import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
-import { describeFailure, OpeningScreen, UnlockScreen } from './ux/lateConsole'
+import { describeFailure } from './ux/failureText'
+import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
-
-function isEscapeKey(e: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): boolean {
-  return e.key === 'Escape' || e.key === 'Esc' || e.code === 'Escape' || e.keyCode === 27
-}
+import { recentProjectName as deriveRecentProjectName, type SupervisorGoalHint, type SupervisorRepoHint } from './ux/supervisorHints'
+import { autoExpandKey, isStaleTerminalRun, newestFirstRuns, newestRun, outcomeFromEvents, runReplyText as deriveRunReplyText, runTurnFallback as deriveRunTurnFallback } from './ux/sessionView'
+import { useOnboarding } from './ux/useOnboarding'
+import { useBadgePolls } from './ux/useBadgePolls'
+import { useDeciderHealth } from './ux/useDeciderHealth'
+import { useJobEvents } from './ux/useJobEvents'
+import { useMobileOverlays } from './ux/useMobileOverlays'
+import { useShellHistory } from './ux/useShellHistory'
+import { useShellKeyboard } from './ux/useShellKeyboard'
 
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('conveyor-token') || storedToken())
@@ -100,21 +105,8 @@ export default function App() {
   const [browserPending, setBrowserPending] = useState(0)
   // 项目 badge and title prefix: goals (目标) waiting for the owner's reply.
   const [goalsWaiting, setGoalsWaiting] = useState(0)
-  const [supervisorGoals, setSupervisorGoals] = useState<Array<{
-    id?: string
-    repo_id?: string
-    repo_name?: string
-    state?: string
-    updated_at?: string
-    created_at?: string
-  }>>([])
-  const [supervisorRepos, setSupervisorRepos] = useState<Array<{
-    id?: string
-    name?: string
-    archived_at?: string | null
-    updated_at?: string
-    created_at?: string
-  }>>([])
+  const [supervisorGoals, setSupervisorGoals] = useState<SupervisorGoalHint[]>([])
+  const [supervisorRepos, setSupervisorRepos] = useState<SupervisorRepoHint[]>([])
   const [supervisorRefreshNonce, setSupervisorRefreshNonce] = useState(0)
   const [chatDraft, setChatDraft] = useState('')
   // 对话: which conversation the panel shows, and the one a sidebar row asked it to open.
@@ -253,135 +245,14 @@ export default function App() {
     if (target) setView(target)
   }
 
-  // Close drawers / the More sheet on Escape and on any tap or click outside the
-  // open drawer. The listeners are registered once (whenever the mobile UI is on),
-  // on `window` in the CAPTURE phase, so they run before any element handler,
-  // regardless of focus (a focused textarea cannot swallow Esc) and regardless of
-  // which input path produced the tap: pointerdown (mouse, pen, touch and DevTools
-  // touch emulation), touchend (touch without pointer events) and click (keyboard /
-  // synthetic). After closing on pointerdown, the click that follows it is swallowed
-  // so the tap does not also activate whatever was underneath the drawer.
-  useEffect(() => {
-    if (!mobileUiOn) return
-    let swallowClicksUntil = 0
-    const anyOpen = () => { const s = overlayStateRef.current; return s.more || s.sessions || s.context }
-    const openDrawer = () => {
-      const s = overlayStateRef.current
-      return s.sessions ? sessionsDrawerRef.current : s.context ? contextDrawerRef.current : null
-    }
-    const closeAll = () => {
-      setMoreSheetOpen(false)
-      setSessionsDrawerOpen(false)
-      setContextDrawerOpen(false)
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!anyOpen() || !isEscapeKey(e)) return
-      e.preventDefault()
-      e.stopPropagation()
-      closeAll()
-    }
-    const onTap = (e: Event) => {
-      if (e.type === 'click' && Date.now() < swallowClicksUntil) {
-        swallowClicksUntil = 0
-        e.preventDefault()
-        e.stopPropagation()
-        return
-      }
-      const drawer = openDrawer()
-      if (!drawer) return // the More sheet handles its own overlay click
-      const target = e.target as Node | null
-      if (!target || drawer.contains(target)) return
-      if (e.cancelable) e.preventDefault()
-      e.stopPropagation()
-      if (e.type !== 'click') swallowClicksUntil = Date.now() + 800
-      closeAll()
-    }
-    const tapEvents = ['pointerdown', 'touchend', 'click'] as const
-    window.addEventListener('keydown', onKeyDown, true)
-    tapEvents.forEach(type => window.addEventListener(type, onTap, { capture: true, passive: false }))
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true)
-      tapEvents.forEach(type => window.removeEventListener(type, onTap, { capture: true }))
-    }
-  }, [mobileUiOn])
+  useMobileOverlays({
+    mobileUiOn, anyMobileOverlayOpen, overlayStateRef,
+    sessionsDrawerRef, contextDrawerRef, moreSheetRef, drawerOpenerRef, moreButtonRef,
+    moreSheetOpen, sessionsDrawerOpen, contextDrawerOpen,
+    setMoreSheetOpen, setSessionsDrawerOpen, setContextDrawerOpen,
+  })
 
-  // While a drawer or the sheet is open, pin the page zoom to 1: fixed overlays are
-  // laid out against the layout viewport, so a pinch-zoomed / panned visual viewport
-  // (e.g. DevTools device mode after a Shift-drag or trackpad pinch) can hide the
-  // backdrop strip and part of the drawer off-screen. Clamping maximum-scale resets the
-  // zoom; the original viewport (user zoom allowed) is restored on close.
-  useEffect(() => {
-    if (!mobileUiOn || !anyMobileOverlayOpen) return
-    const meta = document.querySelector('meta[name="viewport"]')
-    if (!meta) return
-    const previous = meta.getAttribute('content') || 'width=device-width, initial-scale=1.0'
-    meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0')
-    return () => meta.setAttribute('content', previous)
-  }, [mobileUiOn, anyMobileOverlayOpen])
-
-  // Move focus into an opened drawer so keyboard users (and Esc) target the page;
-  // when it closes, hand focus back to the button that opened it (or the More button)
-  // instead of the hidden drawer (which may already have dropped focus to <body>).
-  const drawerWasOpenRef = useRef(false)
-  useEffect(() => {
-    const drawer = sessionsDrawerOpen ? sessionsDrawerRef.current : contextDrawerOpen ? contextDrawerRef.current : null
-    if (drawer) {
-      drawerWasOpenRef.current = true
-      drawer.focus({ preventScroll: true })
-      return
-    }
-    if (!drawerWasOpenRef.current) return
-    drawerWasOpenRef.current = false
-    const active = document.activeElement
-    if (!active || active === document.body || sessionsDrawerRef.current?.contains(active) || contextDrawerRef.current?.contains(active)) {
-      const opener = drawerOpenerRef.current
-      ;(opener?.isConnected ? opener : moreButtonRef.current)?.focus({ preventScroll: true })
-    }
-  }, [sessionsDrawerOpen, contextDrawerOpen])
-
-  // The More sheet takes focus when it opens and gives it back to the More button.
-  const moreSheetWasOpenRef = useRef(false)
-  useEffect(() => {
-    if (moreSheetOpen) {
-      moreSheetWasOpenRef.current = true
-      moreSheetRef.current?.focus({ preventScroll: true })
-      return
-    }
-    if (!moreSheetWasOpenRef.current) return
-    moreSheetWasOpenRef.current = false
-    if (!document.activeElement || document.activeElement === document.body) moreButtonRef.current?.focus({ preventScroll: true })
-  }, [moreSheetOpen])
-
-  // URL ⇄ view: a view change writes #view (a new history entry; redirects replace it),
-  // back/forward and edited hashes switch the view. The query string (?agent=, ?approval=) is kept.
-  useEffect(() => {
-    if (!authenticated) return
-    const target = urlForView(view)
-    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== target) {
-      if (historyModeRef.current === 'push') window.history.pushState(window.history.state, '', target)
-      else window.history.replaceState(window.history.state, '', target)
-    }
-    historyModeRef.current = 'push'
-  }, [authenticated, view])
-  // Tab title: the page name, prefixed with 「(N) 」 while N goals wait for the owner's reply.
-  useEffect(() => {
-    if (!authenticated) { document.title = 'Conveyor 控制台'; return }
-    document.title = `${goalsWaiting > 0 ? `(${goalsWaiting}) ` : ''}${VIEW_LABELS[view]} · Conveyor 控制台`
-  }, [authenticated, view, goalsWaiting])
-  useEffect(() => {
-    const followLocation = () => {
-      const next = viewFromLocation()
-      if (!next || next === viewRef.current) return
-      historyModeRef.current = 'replace'
-      setView(next)
-    }
-    window.addEventListener('popstate', followLocation)
-    window.addEventListener('hashchange', followLocation)
-    return () => {
-      window.removeEventListener('popstate', followLocation)
-      window.removeEventListener('hashchange', followLocation)
-    }
-  }, [])
+  useShellHistory({ authenticated, view, setView, viewRef, historyModeRef, goalsWaiting })
   // A new view starts with menus, sheets and drawers closed.
   useEffect(() => {
     setNavMenuOpen(false)
@@ -398,55 +269,11 @@ export default function App() {
     setContextDrawerOpen(false)
   }, [narrowViewport])
 
-  // Keyboard: Alt+1…9 switch views, "/" focuses the message box of the view on screen.
-  useEffect(() => {
-    if (!authenticated) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      const modalOpen = Boolean(document.querySelector('[aria-modal="true"]'))
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
-        const target = shortcutViewsRef.current[Number(event.code.slice(5)) - 1]
-        if (!target || modalOpen) return
-        event.preventDefault()
-        setView(target)
-        return
-      }
-      if (event.key === '/' && !event.altKey && !event.ctrlKey && !event.metaKey) {
-        if (modalOpen || isTypingTarget(event.target)) return
-        const box = findVisibleComposer()
-        if (!box) return
-        event.preventDefault()
-        box.focus()
-        box.setSelectionRange(box.value.length, box.value.length)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [authenticated])
+  useShellKeyboard({
+    authenticated, shortcutViewsRef, setView, navMenuOpen, setNavMenuOpen, navMoreRef,
+  })
 
-  // The desktop "更多" menu closes on Esc and on any click outside it.
-  useEffect(() => {
-    if (!navMenuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (!navMoreRef.current?.contains(event.target as Node)) setNavMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isEscapeKey(event)) return
-      event.preventDefault()
-      setNavMenuOpen(false)
-      navMoreRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [navMenuOpen])
-
-  // 理解指令 health for the top status: a rejected key is shown once there (amber, with a fix
-  // button) instead of as a line under every chat reply.
-  const [deciderIssue, setDeciderIssue] = useState('')
+  const deciderIssue = useDeciderHealth({ authenticated, token, settingsOpen })
   // Pages that link to 模型设置 (e.g. the built-in Pi card) ask for it with this event,
   // because the top-bar 设置 button now opens a menu rather than the dialog.
   const openSettingsRef = useRef(openSettings)
@@ -456,127 +283,12 @@ export default function App() {
     window.addEventListener('conveyor:open-model-settings', onOpen)
     return () => window.removeEventListener('conveyor:open-model-settings', onOpen)
   }, [])
-  useEffect(() => {
-    if (!authenticated || settingsOpen) return
-    let active = true
-    const load = () => {
-      void fetch('/api/config/intent-decider', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
-        .then(res => res.ok ? res.json().catch(() => null) : null)
-        .then((data: { provider?: string; health?: { unhealthy?: boolean; last_error_kind?: string | null; consecutive_failures?: number } } | null) => {
-          if (!active) return
-          const health = data?.health
-          const off = !data || data.provider === 'off'
-          const broken = !off && Boolean(health && (health.unhealthy || health.last_error_kind === 'auth' || Number(health.consecutive_failures || 0) >= 3))
-          setDeciderIssue(broken ? '理解指令用不了' : '')
-        })
-        .catch(() => { /* the status stays as it was */ })
-    }
-    load()
-    const timer = window.setInterval(load, 120_000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [authenticated, token, settingsOpen])
 
-  // The 待处理 badge stays current without opening the page (the open page reports its own count).
-  const pendingPage = view === 'pending'
-  useEffect(() => {
-    if (!authenticated || !system?.features?.routines || pendingPage) return
-    let stopped = false
-    const load = () => {
-      if (document.visibilityState !== 'visible' || !token || isLockedRef.current) return
-      void fetch('/api/inbox?limit=1', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => { if (!stopped && data && Number.isFinite(Number(data.unread))) setInboxUnread(Number(data.unread)) })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 30_000)
-    inboxTimerRef.current = timer
-    return () => { stopped = true; window.clearInterval(timer); inboxTimerRef.current = null }
-  }, [authenticated, system?.features?.routines, pendingPage, token])
-
-  // Website-approval requests (status pending) add to the same badge. Granted sites do not.
-  useEffect(() => {
-    if (!authenticated || !token || pendingPage) {
-      if (!authenticated) setBrowserPending(0)
-      return
-    }
-    let stopped = false
-    const load = () => {
-      if (document.visibilityState !== 'visible' || isLockedRef.current) return
-      void fetch('/api/browser/approvals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => {
-          if (stopped || !data || !Array.isArray(data.approvals)) return
-          setBrowserPending(rowsFromBrowser(data.approvals).filter(row => row.open).length)
-        })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 30_000)
-    return () => { stopped = true; window.clearInterval(timer) }
-  }, [authenticated, pendingPage, token])
-
-  // The 项目 badge: goals waiting for the owner's reply, read every 15 s while the console is
-  // unlocked and the 项目 page exists (features.agent_supervisor). A hidden tab stops the poll;
-  // showing it again reads at once and restarts it. Leaving 项目 also reads at once.
-  const supervisorOn = Boolean(system?.features?.agent_supervisor)
-  const codeOpen = view === 'code'
-  useEffect(() => {
-    if (!authenticated || !supervisorOn || !token) {
-      setGoalsWaiting(0)
-      setSupervisorGoals([])
-      return
-    }
-    let stopped = false
-    let generation = 0
-    let timer: number | null = null
-    const load = () => {
-      if (stopped || document.visibilityState !== 'visible' || isLockedRef.current) return
-      const gen = ++generation
-      void fetch('/api/supervisor/goals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-        .then(response => response.ok ? response.json() : null)
-        .then(data => {
-          if (stopped || gen !== generation || !data || !Array.isArray(data.goals)) return
-          setSupervisorGoals(data.goals)
-          setGoalsWaiting(data.goals.filter((goal: { state?: string }) => goal?.state === 'waiting_user').length)
-        })
-        .catch(() => {})
-    }
-    const stop = () => {
-      if (timer !== null) window.clearInterval(timer)
-      timer = null
-      goalsTimerRef.current = null
-    }
-    const start = () => {
-      stop()
-      if (document.visibilityState !== 'visible') return
-      load()
-      timer = window.setInterval(load, 15_000)
-      goalsTimerRef.current = timer
-    }
-    const onVisibility = () => { if (document.visibilityState === 'visible') start(); else stop() }
-    start()
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', onVisibility) }
-  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce])
-
-  // Load supervisor repositories once (no polling) so 对话 suggestion chips know the recent project name.
-  useEffect(() => {
-    if (!authenticated || !supervisorOn || !token) {
-      setSupervisorRepos([])
-      return
-    }
-    if (codeOpen || isLockedRef.current) return
-    let cancelled = false
-    void fetch('/api/supervisor/repositories', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => {
-        if (cancelled || !data || !Array.isArray(data.repositories)) return
-        setSupervisorRepos(data.repositories)
-      })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [authenticated, supervisorOn, token, codeOpen, supervisorRefreshNonce])
+  useBadgePolls({
+    authenticated, system, view, token, isLockedRef, pollAbortRef,
+    inboxTimerRef, goalsTimerRef, setInboxUnread, setBrowserPending,
+    setGoalsWaiting, setSupervisorGoals, setSupervisorRepos, supervisorRefreshNonce,
+  })
 
   const activeSupervisorRepos = useMemo(
     () => supervisorRepos.filter(r => r && !r.archived_at && typeof r.name === 'string' && r.name.trim()),
@@ -586,43 +298,10 @@ export default function App() {
     () => supervisorGoals.some(goal => goal?.state === 'running'),
     [supervisorGoals],
   )
-  const recentProjectName = useMemo(() => {
-    const resolveName = (repoId?: string, fallbackName?: string): string => {
-      if (repoId) {
-        const matched = activeSupervisorRepos.find(r => r.id === repoId)
-        if (matched?.name?.trim()) return matched.name.trim()
-      }
-      return (fallbackName || '').trim()
-    }
-    const running = supervisorGoals.find(goal => goal?.state === 'running')
-    if (running) {
-      const name = resolveName(running.repo_id, running.repo_name)
-      if (name) return name
-    }
-    try {
-      const raw = localStorage.getItem('conveyor-supervisor-context-v1')
-      if (raw) {
-        const parsed = JSON.parse(raw) as { repoId?: string }
-        const name = resolveName(parsed?.repoId)
-        if (name) return name
-      }
-    } catch {
-      // ignore storage unavailability
-    }
-    for (const goal of supervisorGoals) {
-      const name = resolveName(goal?.repo_id, goal?.repo_name)
-      if (name) return name
-    }
-    if (activeSupervisorRepos.length > 0) {
-      const sorted = [...activeSupervisorRepos].sort((a, b) => {
-        const at = a.updated_at || a.created_at || ''
-        const bt = b.updated_at || b.created_at || ''
-        return bt.localeCompare(at)
-      })
-      return (sorted[0]?.name || '').trim()
-    }
-    return ''
-  }, [activeSupervisorRepos, supervisorGoals])
+  const recentProjectName = useMemo(
+    () => deriveRecentProjectName(activeSupervisorRepos, supervisorGoals),
+    [activeSupervisorRepos, supervisorGoals],
+  )
 
   // Honest connection state: every successful status poll proves the server is reachable;
   // no poll for 12s means the console is reconnecting.
@@ -945,65 +624,10 @@ export default function App() {
     return () => { window.clearInterval(timer); approvalTimerRef.current = null }
   }, [fetchApprovalInboxCount, system?.features?.approval_inbox, authenticated, view])
 
-  useEffect(() => {
-    if (!authenticated || !selectedJobId) return
-    let stopped = false; let controller: AbortController | null = null; let retry: number | undefined
-    let refreshTimer: number | undefined
-    // Historical deltas can arrive in hundreds of frames during page load.
-    // Coalesce their invalidations instead of issuing seven requests per delta.
-    const scheduleRefresh = () => {
-      if (refreshTimer !== undefined) return
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = undefined
-        if (!stopped) { void refresh(); void refreshTranscript() }
-      }, 250)
-    }
-    lastSequence.current = 0; setEvents([]); setRealtimeState('connecting')
-    void api<{ events: EventItem[] }>(`/api/jobs/${selectedJobId}/events`).then(({ events: initial }) => {
-      if (stopped) return
-      setEvents(previous => mergeJobEvents(previous, initial))
-      for (const event of initial) lastSequence.current = Math.max(lastSequence.current, event.sequence)
-    }).catch(reason => { if (!stopped) setError(reason instanceof Error ? reason.message : String(reason)) })
-
-    const connect = async () => {
-      const connection = new AbortController()
-      controller = connection
-      try {
-        const response = await fetch(`/api/events/stream?job_id=${encodeURIComponent(selectedJobId)}&after=${lastSequence.current}`, {
-          headers: { Authorization: `Bearer ${token}` }, signal: connection.signal,
-        })
-        if (!response.ok || !response.body) throw new Error('Realtime unavailable')
-        if (stopped) return
-        setRealtimeState('live')
-        const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''
-        while (!stopped) {
-          const { value, done } = await reader.read(); if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const frames = buffer.split('\n\n'); buffer = frames.pop() || ''
-          for (const frame of frames) {
-            const line = frame.split('\n').find(part => part.startsWith('data: ')); if (!line) continue
-            const event = JSON.parse(line.slice(6)) as EventItem
-            lastSequence.current = Math.max(lastSequence.current, event.sequence)
-            setEvents(previous => mergeJobEvents(previous, [event]))
-            if (shouldRefreshForEvent(event.kind)) {
-              scheduleRefresh()
-            }
-          }
-        }
-      } catch { /* reconnect below unless the selection changed */ }
-      finally { connection.abort() }
-      if (!stopped) {
-        setRealtimeState('reconnecting')
-        retry = window.setTimeout(() => void connect(), 1500)
-      }
-    }
-    void connect()
-    return () => {
-      stopped = true; controller?.abort()
-      if (retry) window.clearTimeout(retry)
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-    }
-  }, [api, authenticated, refresh, refreshTranscript, selectedJobId, token])
+  useJobEvents({
+    api, authenticated, refresh, refreshTranscript, selectedJobId, token,
+    lastSequence, setEvents, setRealtimeState, setError,
+  })
 
   // Old runs may be older than the global /api/jobs page. Their session
   // history remains available independently of global queue pagination.
@@ -1045,34 +669,18 @@ export default function App() {
   // events. Viewing turn 1 must not make an already-applied chain look active.
   const activeRefinement = sessionDetail?.active_refinement || selectedSession?.active_refinement || null
   const refinementTurn = activeRefinement?.turn_count || 0
-  const runsNewestFirst = useMemo(() => {
-    const runs = sessionDetail?.runs || []
-    const at = (value?: string) => Date.parse(value || '') || 0
-    return [...runs].sort((a, b) => at(b.created_at) - at(a.created_at))
-  }, [sessionDetail?.runs])
+  const runsNewestFirst = useMemo(
+    () => newestFirstRuns(sessionDetail?.runs || []),
+    [sessionDetail?.runs],
+  )
 
-  const runsAutoExpandKey = useMemo(() => {
-    if (sessionDetailError) return `err:${selectedSessionId}`
-    if (activeRefinement) return `refinement:${selectedSessionId}:${activeRefinement.chain_id}:${activeRefinement.turn_count}`
-    const runs = sessionDetail?.runs || []
-    const at = (value?: string) => Date.parse(value || '') || 0
-    const latest = runs.reduce<(typeof runs)[number] | null>(
-      (best, r) => (!best || at(r.created_at) > at(best.created_at) ? r : best),
-      null,
-    )
-    // Only auto-expand when the newest run itself needs attention (ignore older failures in the list).
-    if (latest && ['failed', 'interrupted', 'waiting_for_human', 'waiting_user'].includes(latest.state)) {
-      return `action:${selectedSessionId}:${latest.id}:${latest.state}`
-    }
-    if (selectedJob && ['failed', 'interrupted', 'waiting_for_human', 'waiting_user'].includes(selectedJob.state)) {
-      return `action:${selectedSessionId}:${selectedJob.id}:${selectedJob.state}`
-    }
-    if (pendingForJob.length > 0 || pendingToolApprovals.length > 0) {
-      const ids = [...pendingForJob, ...pendingToolApprovals].map(a => a.id).join(',')
-      return `approval:${selectedSessionId}:${ids}`
-    }
-    return null
-  }, [activeRefinement, pendingForJob, pendingToolApprovals, selectedJob, selectedSessionId, sessionDetail?.runs, sessionDetailError])
+  const runsAutoExpandKey = useMemo(
+    () => autoExpandKey({
+      sessionDetailError, selectedSessionId, activeRefinement,
+      runs: sessionDetail?.runs || [], selectedJob, pendingForJob, pendingToolApprovals,
+    }),
+    [activeRefinement, pendingForJob, pendingToolApprovals, selectedJob, selectedSessionId, sessionDetail?.runs, sessionDetailError],
+  )
   const changedFilesJob = activeRefinement
     ? (sessionDetail?.jobs?.find(job => job.id === activeRefinement.latest_queue_job_id)
       || selectedSession?.latest_job || selectedJob)
@@ -1099,10 +707,10 @@ export default function App() {
   const refinementNoChanges = Boolean(activeRefinement && !changesBusy && activeChangedFiles === 0)
   const changeApprovalPending = pendingForJob.some(item => item.job_id === changesJobId)
   // What happened to the last Apply/Discard: the decision reply, or the job's own events after a reload.
-  const changesEventOutcome = useMemo(() => {
-    const done = [...events].reverse().find(item => item.job_id === changesJobId && (item.kind === 'apply.completed' || item.kind === 'discard.completed'))
-    return done ? changesOutcome(done.kind.split('.')[0], 'accepted', String(done.payload.result || '')) : null
-  }, [changesJobId, events])
+  const changesEventOutcome = useMemo(
+    () => outcomeFromEvents(events, changesJobId),
+    [changesJobId, events],
+  )
   const changesOutcomeNow = changesResult?.jobId === changesJobId ? changesResult.outcome : changesEventOutcome
   const liveAssistantText = useMemo(() => {
     if (!selectedJob || terminalJobState(selectedJob.state)) return ''
@@ -1115,19 +723,14 @@ export default function App() {
   // A failed/cancelled run that a newer run has replaced is history: it lives in the run list,
   // not in the badge or notice above the newer conversation.
   const [explicitRunId, setExplicitRunId] = useState('')
-  const staleTerminalRun = useMemo(() => {
-    if (!selectedJob || selectedJob.id === explicitRunId || !terminalJobState(selectedJob.state) || selectedJob.state === 'completed') return false
-    const at = (value?: string) => Date.parse(value || '') || 0
-    return [...(sessionDetail?.runs || []), ...(sessionDetail?.jobs || [])].some(run => run.id !== selectedJob.id && at(run.created_at) > at(selectedJob.created_at))
-  }, [explicitRunId, selectedJob, sessionDetail])
+  const staleTerminalRun = useMemo(
+    () => isStaleTerminalRun(selectedJob, explicitRunId, sessionDetail),
+    [explicitRunId, selectedJob, sessionDetail],
+  )
   // Default to the newest run so an old failed selection does not dominate the Details panel.
   useEffect(() => {
     if (explicitRunId || !sessionDetail?.runs?.length || !staleTerminalRun || !selectedJob) return
-    const at = (value?: string) => Date.parse(value || '') || 0
-    const newest = sessionDetail.runs.reduce<(typeof sessionDetail.runs)[number]>(
-      (best, r) => (!best || at(r.created_at) > at(best.created_at) ? r : best),
-      sessionDetail.runs[0],
-    )
+    const newest = newestRun(sessionDetail.runs)
     if (newest.id !== selectedJob.id) setSelectedJobId(newest.id)
   }, [explicitRunId, selectedJob, sessionDetail, staleTerminalRun])
   const promptAlreadyInTranscript = useMemo(() => {
@@ -1140,25 +743,14 @@ export default function App() {
   // Task runs written before the transcript kept them have no rows; show the
   // request and the run's final event from the run itself, so the session
   // still reads correctly after completion and after a reload.
-  const runReplyText = useMemo(() => {
-    if (!selectedJobId) return ''
-    const done = [...events].reverse().find(item => item.job_id === selectedJobId && (item.kind === 'assistant.completed' || item.kind === 'assistant.failed'))
-    return done ? String(done.payload.text || '') : ''
-  }, [events, selectedJobId])
-  const runTurnFallback = useMemo<TranscriptMessage[]>(() => {
-    if (!selectedJob || selectedJob.state !== 'completed' || staleTerminalRun) return []
-    if (transcript.some(m => m.job_id === selectedJob.id)) return []
-    const at = selectedJob.finished_at || selectedJob.updated_at || selectedJob.created_at
-    const base = { session_id: selectedSessionId, job_id: selectedJob.id, kind: 'codex', created_at: at }
-    const out: TranscriptMessage[] = []
-    if (!promptAlreadyInTranscript && selectedJob.prompt_preview) {
-      out.push({ ...base, id: `run-${selectedJob.id}-request`, role: 'user', content: selectedJob.prompt_preview })
-    }
-    if (runReplyText.trim()) {
-      out.push({ ...base, id: `run-${selectedJob.id}-reply`, role: 'assistant', content: runReplyText })
-    }
-    return out
-  }, [promptAlreadyInTranscript, runReplyText, selectedJob, selectedSessionId, staleTerminalRun, transcript])
+  const runReplyText = useMemo(
+    () => deriveRunReplyText(events, selectedJobId),
+    [events, selectedJobId],
+  )
+  const runTurnFallback = useMemo<TranscriptMessage[]>(
+    () => deriveRunTurnFallback({ selectedJob, staleTerminalRun, transcript, selectedSessionId, promptAlreadyInTranscript, runReplyText }),
+    [promptAlreadyInTranscript, runReplyText, selectedJob, selectedSessionId, staleTerminalRun, transcript],
+  )
 
   useEffect(() => {
     const node = streamRef.current
@@ -1269,113 +861,16 @@ export default function App() {
     setToken(value)
   }
 
-  // ② 算的是「服务器上任何一个能用的对话模型」：模型设置里存下来的，或者服务器用环境
-  // 变量自己配好的（GET /api/config/provider 与 /api/system/status 都会说明这件事）。
-  const modelConfigured = Boolean(
-    (providerConfig && providerConfig.api_key_configured && providerConfig.model)
-    || providerConfig?.chat_model_configured
-    || system?.features?.chat_model_configured
-  )
-  const workersEnabled = Boolean(system?.features?.workers)
-  const hasEligibleWorker = Boolean(
-    workersData?.active ||
-    (Array.isArray(workersData?.workers) && workersData.workers.some((w: any) =>
-      w.enabled && w.installed && w.runnable && w.auth !== 'needs_login' && w.quota?.state !== 'cooling'
-    ))
-  )
-  // The built-in Pi has no login of its own: it works as soon as 模型设置 has a provider, so
-  // checklist step ① says that instead of 「并登录」 (QA N28).
-  const builtinPiInstalled = Boolean(
-    Array.isArray(workersData?.workers) && workersData.workers.some((w: any) =>
-      w.id === 'pi' && w.installed && w.enabled !== false
-    )
-  )
-  // The executor checklist step ① tests: prefer the built-in Pi, else the active worker, else
-  // the first installed one. Its last 测试 decides whether ① is honestly done.
-  const chosenWorker: any = (() => {
-    const list = Array.isArray(workersData?.workers) ? workersData.workers.filter((w: any) => w.installed) : []
-    return list.find((w: any) => w.id === 'pi')
-      || list.find((w: any) => w.id === workersData?.active)
-      || list[0]
-      || null
-  })()
-  const chosenExecutorCheck: any = chosenWorker?.last_check ?? null
-  const executorInstalled = Boolean(chosenWorker)
-  const executorTestPassed = chosenExecutorCheck
-    ? chosenExecutorCheck.kind === 'unsupported' || chosenExecutorCheck.ok === true
-    : false
-  // Step ③ ticks from data that survives a reload (any session with messages, or a
-  // job) plus the message being sent right now, so it never depends on one poll.
-  const hasSentFirstMessage = Boolean(
-    chatMessageSent ||
-    anySessionHasMessages ||
-    (sessions && sessions.length > 0 && sessions.some(s => (s.message_count || 0) > 0 || (s.job_count || 0) > 0)) ||
-    (jobs && jobs.length > 0) ||
-    (transcript && transcript.length > 0)
-  )
-  const hasNoUsableWay = Boolean(extrasLoaded && initialLoaded && !modelConfigured && (!workersEnabled || !hasEligibleWorker))
-  // ① is honest: the chosen executor must be installed AND actually work (or be untestable).
-  // With the 执行者 feature off the owner cannot act, so ① never blocks (today's behaviour).
-  const executorStepDone = !workersEnabled || (executorInstalled && executorTestPassed)
-  const onboardingStepsOpen = Boolean(extrasLoaded && (hasNoUsableWay || !executorStepDone || !modelConfigured || !hasSentFirstMessage))
-
-  // Checklist step ① inline 测试: really call the chosen executor once (up to ~45s) and adopt the
-  // fresh workers payload so the badge / step ticks without a reload.
-  async function runExecutorCheck() {
-    const id = chosenWorker?.id || 'pi'
-    setCheckingExecutor(true)
-    try {
-      const res = await api<any>(`/api/workers/${encodeURIComponent(id)}/check`, { method: 'POST', body: JSON.stringify({}) })
-      if (res && Array.isArray(res.workers)) setWorkersData(res)
-    } catch {
-      // Leave the previous state; the owner can tap 测试 again.
-    } finally {
-      setCheckingExecutor(false)
-    }
-  }
-
-  const ONBOARDING_DISMISSED_KEY = 'conveyor-onboarding-dismissed'
-  const ONBOARDING_HEALTHY_KEY = 'conveyor-onboarding-healthy'
-
-  useEffect(() => {
-    if (!initialLoaded || !extrasLoaded) return
-    if (hasNoUsableWay) {
-      try {
-        if (localStorage.getItem(ONBOARDING_HEALTHY_KEY) === 'true') {
-          localStorage.removeItem(ONBOARDING_DISMISSED_KEY)
-          localStorage.removeItem(ONBOARDING_HEALTHY_KEY)
-          setChecklistDismissed(false)
-        }
-      } catch { /* ignore */ }
-    } else {
-      try {
-        localStorage.setItem(ONBOARDING_HEALTHY_KEY, 'true')
-      } catch { /* ignore */ }
-    }
-  }, [hasNoUsableWay, initialLoaded, extrasLoaded])
-
-  const handleDismissChecklist = useCallback(() => {
-    setChecklistDismissed(true)
-    try {
-      localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true')
-    } catch { /* ignore */ }
-  }, [])
-
-  // N2: when the last step finishes on this page the card is shown once more, all three ticked
-  // with 「都准备好了」, so the owner actually sees ③ tick. A reload (or 关闭) hides it for good.
-  // Declared above every early return: hooks must run on every render of this component.
-  const stepsOpenAtLoadRef = useRef<boolean | null>(null)
-  const [checklistFinished, setChecklistFinished] = useState(false)
-  useEffect(() => {
-    // The extras (model config, workers) load after the essentials: wait for them, otherwise
-    // "were the steps open?" would be answered from data that has not arrived yet.
-    if (!initialLoaded || !extrasLoaded || checklistDismissed) return
-    // Whether the steps were still open when this page opened: only then is there a
-    // completed state worth showing once. A page that opens already finished shows nothing.
-    if (stepsOpenAtLoadRef.current === null) stepsOpenAtLoadRef.current = onboardingStepsOpen
-    if (!stepsOpenAtLoadRef.current) return
-    if (!onboardingStepsOpen) setChecklistFinished(true)
-  }, [checklistDismissed, initialLoaded, onboardingStepsOpen])
+  const {
+    modelConfigured, workersEnabled, builtinPiInstalled, chosenExecutorCheck,
+    executorInstalled, hasSentFirstMessage, onboardingStepsOpen, runExecutorCheck,
+    handleDismissChecklist, stepsOpenAtLoadRef, checklistFinished,
+  } = useOnboarding({
+    api, providerConfig, system, workersData, setWorkersData,
+    checkingExecutor, setCheckingExecutor, checklistDismissed, setChecklistDismissed,
+    chatMessageSent, anySessionHasMessages, sessions, jobs, transcript,
+    extrasLoaded, initialLoaded,
+  })
 
   // 带着记住的令牌刷新时，先显示「正在打开…」；只有真的没有令牌、或者令牌被拒了，
   // 才亮出解锁表单（连同它的错误提示）。
