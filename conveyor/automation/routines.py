@@ -17,6 +17,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from channel.types import InboundMessage, OutboundPort
+from conveyor.channels.feishu_text_api import send_text
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.automation.routines_approvals import (
     DECISION_LABELS,
@@ -362,11 +363,10 @@ async def run_single_routine(
                     )
                 )
                 if fs_target:
-                    from lark_oapi.channel import FeishuChannel
-                    channel = FeishuChannel(app_id=lark_id, app_secret=lark_secret)
                     fs_text = _notification_text(name, status, safe_output)
-                    result = await channel.send(fs_target, {"text": truncate(fs_text)})
-                    ok = bool(getattr(result, "success", True))
+                    ok = await asyncio.to_thread(
+                        send_text, lark_id, lark_secret, fs_target, truncate(fs_text)
+                    )
                     delivery_record["feishu"] = "ok" if ok else "error: send failed"
                 else:
                     delivery_record["feishu"] = "skipped: no target chat id"
