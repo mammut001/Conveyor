@@ -56,11 +56,14 @@ from .snapshot import (
 from .spawn_io import (
     _abort_launcher_gate,
     _abort_proc_transports,
-    _format_output_limit_error,
     _pump_stdin,
     _read_stream_bounded,
     _record_stream_limit,
     _release_launcher_gate,
+)
+from .spawn_outcome import (
+    classify_outcome,
+    reap_failure,
 )
 from .store import (
     _canonical_path,
@@ -713,31 +716,15 @@ async def _spawn_cli(
         cancelled = True
 
     if reap_failed or (pgid is not None and _pgid_alive(pgid) is not False):
-        status_reap = "cancelled" if cancelled else ("timeout" if timed_out else "failed")
-        cleanup_diag = (
-            "process group could not be proven dead"
-            if cancelled
-            else "process group could not be proven dead after termination; writer lock preserved"
+        status_reap, err_reap, reap_meta = reap_failure(
+            cancelled=cancelled,
+            cancel_reason=handle.cancel_reason,
+            timed_out=timed_out,
+            timeout_seconds=timeout_seconds,
+            limit_info=limit_info,
+            byte_cap=byte_cap,
+            lingering_descendant=lingering_descendant,
         )
-        if cancelled:
-            primary_reason = handle.cancel_reason or "cancel"
-            if not primary_reason.lower().startswith("cancel"):
-                primary_reason = f"cancel ({primary_reason})"
-            err_reap = f"{primary_reason}: {cleanup_diag}"
-        elif timed_out:
-            primary_reason = f"timed out after {timeout_seconds}s; process group killed"
-            err_reap = f"{primary_reason}; {cleanup_diag}"
-        elif limit_info.get("exceeded"):
-            primary_reason = _format_output_limit_error(limit_info, byte_cap)
-            err_reap = f"{primary_reason}; {cleanup_diag}"
-        elif lingering_descendant:
-            primary_reason = (
-                "executor leader exited while descendant process remained alive in process group"
-            )
-            err_reap = f"{primary_reason}; {cleanup_diag}"
-        else:
-            err_reap = cleanup_diag
-        reap_meta = {"error_kind": "executor_timeout"} if timed_out else {}
         _update_execution_with_retry(settings, execution_id, status=status_reap, error=err_reap, metadata=reap_meta or None)
         db_finalized = True
         reap_evidence: dict[str, Any] = {"kill_sweep": "process-group SIGKILL issued", "writer_dead": False}
@@ -767,7 +754,6 @@ async def _spawn_cli(
         except SupervisorStateError:
             pass
 
-    parse_failed = False
     parse_error_msg = ""
     if cancelled or timed_out or limit_info["exceeded"] or lingering_descendant or state_read_error is not None:
         result_text, meta = "", {"is_error": True, "subtype": "aborted"}
@@ -777,7 +763,6 @@ async def _spawn_cli(
             if not isinstance(meta, dict):
                 meta = {"is_error": True, "error": "parser returned invalid metadata"}
         except Exception as exc:
-            parse_failed = True
             parse_error_msg = f"output parser failed: {exc}"
             result_text, meta = "", {"is_error": True, "subtype": "parser_exception", "error": parse_error_msg}
 
@@ -787,65 +772,25 @@ async def _spawn_cli(
     if spawn_digest and "discussion_digest" not in meta:
         meta["discussion_digest"] = spawn_digest
 
-    success = False
-    if cancelled:
-        status = "cancelled"
-        error_text = reason_or(handle.cancel_reason or "cancel requested")
-    elif timed_out:
-        status = "timeout"
-        error_text = reason_or(f"timed out after {timeout_seconds}s; process group killed")
-        meta["error_kind"] = "executor_timeout"
-    elif limit_info["exceeded"]:
-        status = "failed"
-        error_text = reason_or(_format_output_limit_error(limit_info, byte_cap))
-        meta["error_kind"] = "runtime_error"
-    elif state_read_error is not None:
-        status = "failed"
-        error_text = reason_or(
-            f"could not read the task state for over {_TASK_STATE_READ_GRACE_SECONDS:g}s; "
-            f"process group killed: {state_read_error}"
-        )
-        meta["error_kind"] = "runtime_error"
-    elif lingering_descendant:
-        status = "failed"
-        error_text = reason_or(
-            "executor leader exited while descendant process remained alive in process group"
-        )
-        meta["error_kind"] = "runtime_error"
-    elif parse_failed:
-        status = "failed"
-        error_text = reason_or(parse_error_msg)
-    else:
-        status = "finished" if rc == 0 else "failed"
-        success = rc == 0
-        if rc == 0:
-            error_text = ""
-        else:
-            stderr_clean = stderr_text.strip()
-            stdout_tail = ""
-            if not stderr_clean and stdout_text.strip():
-                non_json = [ln.strip() for ln in stdout_text.splitlines() if ln.strip() and not ln.strip().startswith("{")]
-                if non_json:
-                    stdout_tail = " | ".join(non_json[-3:])
-            if meta_error and meta_error not in (
-                "missing final result envelope",
-                "missing unambiguous final pi result",
-            ):
-                if stderr_clean and meta_error not in stderr_clean:
-                    error_text = reason_or(f"{meta_error} | {stderr_clean}")
-                else:
-                    error_text = reason_or(meta_error)
-            else:
-                error_text = reason_or(stderr_clean or stdout_tail or meta_error or f"exit code {rc}")
-
-    if success and meta.get("is_error"):
-        success = False
-        status = "failed"
-        error_text = reason_or(meta_error or result_text or stderr_text.strip() or "executor reported error")
-    if success and not allow_empty_output and not result_text.strip():
-        success = False
-        status = "failed"
-        error_text = reason_or("executor produced no result text")
+    success, status, error_text = classify_outcome(
+        cancelled=cancelled,
+        cancel_reason=handle.cancel_reason,
+        timed_out=timed_out,
+        timeout_seconds=timeout_seconds,
+        limit_info=limit_info,
+        byte_cap=byte_cap,
+        state_read_error=state_read_error,
+        state_read_grace_seconds=_TASK_STATE_READ_GRACE_SECONDS,
+        lingering_descendant=lingering_descendant,
+        parse_error_msg=parse_error_msg,
+        return_code=rc,
+        stdout_text=stdout_text,
+        stderr_text=stderr_text,
+        result_text=result_text,
+        meta=meta,
+        meta_error=meta_error,
+        allow_empty_output=allow_empty_output,
+    )
 
     excerpt_base = (result_text or stdout_text or stderr_text)[:byte_cap]
     sanitized_argv = _sanitize_argv_for_evidence(cmd, prompt=prompt)

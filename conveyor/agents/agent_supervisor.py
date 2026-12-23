@@ -267,12 +267,12 @@ from conveyor.agents.supervisor.runtime.spawn import (
 from conveyor.agents.supervisor.runtime.spawn_io import (
     _abort_launcher_gate,
     _abort_proc_transports,
-    _format_output_limit_error,
     _pump_stdin,
     _read_stream_bounded,
     _record_stream_limit,
     _release_launcher_gate,
 )
+from conveyor.agents.supervisor.runtime.spawn_outcome import _format_output_limit_error
 from conveyor.agents.supervisor.runtime.store import (
     SCHEMA_VERSION,
     _INITIALIZED_DBS,

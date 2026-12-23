@@ -46,19 +46,6 @@ def _record_stream_limit(
     limit_event.set()
 
 
-def _format_output_limit_error(limit_info: dict[str, Any], byte_cap: int) -> str:
-    stream = str(limit_info.get("stream") or "output")
-    kind = str(limit_info.get("limit_kind") or "output")
-    limit_bytes = int(limit_info.get("limit_bytes") or byte_cap)
-    if kind == "raw":
-        return f"{stream} exceeded raw output byte limit ({limit_bytes} bytes); process group killed"
-    if kind == "retained":
-        return f"{stream} exceeded retained output byte limit ({limit_bytes} bytes); process group killed"
-    if kind == "line":
-        return f"{stream} line exceeded output byte limit ({limit_bytes} bytes); process group killed"
-    return f"{stream} exceeded output byte limit ({limit_bytes} bytes); process group killed"
-
-
 async def _read_stream_bounded(
     stream: asyncio.StreamReader | None,
     *,
