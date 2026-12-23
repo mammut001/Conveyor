@@ -65,6 +65,7 @@ from conveyor.agents.supervisor.merge.errors import (
     CODE_INVALID_MESSAGE,
     CODE_MERGE_ABORT_FAILED,
     CODE_MERGE_CONFLICT,
+    CODE_MERGE_FAILED,
     CODE_MISSING_GIT_IDENTITY,
     CODE_NOTHING_TO_MERGE,
     CODE_TARGET_BRANCH_UNKNOWN,
@@ -493,6 +494,21 @@ def _added_paths(settings: Any, scope: dict[str, Any], target_branch: str) -> se
     return added
 
 
+def _clashing_untracked(untracked: list[str], added: set[str]) -> list[str]:
+    """Added paths that would overwrite an untracked path of the main checkout.
+
+    `--untracked-files=normal` reports a whole new directory as `dir/`, so such
+    an entry clashes with every added path inside it.
+    """
+    clashing: list[str] = []
+    for entry in untracked:
+        if entry.endswith("/"):
+            clashing.extend(sorted(p for p in added if p.startswith(entry)))
+        elif entry in added:
+            clashing.append(entry)
+    return list(dict.fromkeys(clashing))
+
+
 def _untracked_overwrite_blockers(
     settings: Any, scope: dict[str, Any], target_branch: str,
 ) -> list[dict[str, str]]:
@@ -505,9 +521,7 @@ def _untracked_overwrite_blockers(
     added = _added_paths(settings, scope, target_branch)
     if not added:
         return []
-    clashing = [
-        path for path in _untracked_paths(settings, str(scope["main_path"])) if path in added
-    ]
+    clashing = _clashing_untracked(_untracked_paths(settings, str(scope["main_path"])), added)
     if not clashing:
         return []
     shown = "、".join(clashing[:UNTRACKED_OVERWRITE_LIMIT])
@@ -667,6 +681,16 @@ def _run_merge(settings: Any, scope: dict[str, Any], message: str) -> dict[str, 
                 HTTPStatus.CONFLICT,
                 "服务器上的 git 没有设置提交人信息，合并没有进行",
                 code=CODE_MISSING_GIT_IDENTITY,
+            )
+        if not conflicts:
+            # Neither a conflict nor one of the known obstacles: report what git
+            # itself said instead of calling it a conflict the executor could fix.
+            first_line = next((line.strip() for line in err.splitlines() if line.strip()), "")
+            detail = redact_text(first_line)[:MAX_MESSAGE_CHARS]
+            raise _error(
+                HTTPStatus.CONFLICT,
+                f"合并失败，已经撤销，主工作目录没有变化：{detail}",
+                code=CODE_MERGE_FAILED,
             )
         raise _error(
             HTTPStatus.CONFLICT,

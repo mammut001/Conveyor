@@ -662,6 +662,39 @@ class TimeboxedGoalTests(_TimeboxedGoalBase):
             )
         )
 
+    def test_runtime_markers_do_not_match_ordinary_words_with_lock_in_them(self) -> None:
+        """Only real lock failures are runtime failures.
+
+        The old marker was the bare word "lock", so a check result that merely
+        said "block" or "package-lock.json" paused a goal as if the runtime had
+        failed.
+        """
+        cases = (
+            ("code block is invalid", False),
+            ("blocked by review", False),
+            ("package-lock.json out of date", False),
+            ("database is locked", True),
+            ("fatal: Unable to create '.git/index.lock': File exists.", True),
+            ("fatal: could not lock config file .git/config: File exists", True),
+            ("lock file is stale", True),
+            ("resource is locked by another task", True),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.assertIs(
+                    goals._is_infrastructure_failure(
+                        self.settings,
+                        {
+                            "id": "t-lock",
+                            "state": "failed",
+                            "stage": "implementation",
+                            "error": error,
+                        },
+                        executions=[],
+                    ),
+                    expected,
+                )
+
     def test_infrastructure_failures_not_counted_toward_continuous_streak(self) -> None:
         goal = self._create(duration_minutes=240, mode="continuous")
         gid = goal["id"]

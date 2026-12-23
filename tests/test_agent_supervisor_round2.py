@@ -1049,6 +1049,41 @@ class Round2ProcessLifecycleAndFaultTests(unittest.TestCase):
         self.assertEqual(execs[0]["status"], "failed")
         cancel_task(s, t2["id"])
 
+    def test_unencodable_argv_ends_the_execution_and_frees_the_lock(self) -> None:
+        """A NUL byte or a lone surrogate in argv means the executor never
+        started: the row must say failed, and the worktree lock must be
+        releasable afterwards instead of being fenced forever."""
+        s = make_settings(self.tmp)
+        cases = ("probe\x00nul", "probe\ud800surrogate")
+        for index, bad_arg in enumerate(cases):
+            with self.subTest(arg=bad_arg):
+                t = create_task(
+                    s, goal=f"bad argv {index}", repo_path=str(self.repo),
+                    worktree_path=str(self.wt), base_sha=self.head,
+                )
+                dispatch_task(s, t["id"], worktree_path=str(self.wt))
+                res = asyncio.run(
+                    ags._spawn_cli(
+                        s,
+                        role=RoleConfig("analyst", "probe", None, ["read"], "worktree"),
+                        prompt="probe",
+                        worktree_path=str(self.wt),
+                        timeout_seconds=5,
+                        argv_builder=lambda r: [sys.executable, "-c", "pass", bad_arg],
+                        executors="operator-validation",
+                        parser=lambda out: ("ok", {}),
+                        task_id=t["id"],
+                    )
+                )
+                self.assertFalse(res.success)
+                self.assertIn("failed to spawn executor", res.error)
+                execs = list_executions(s, task_id=t["id"])
+                self.assertEqual(len(execs), 1)
+                self.assertEqual(execs[0]["status"], "failed")
+                self.assertTrue(lock_release_safe(s, str(self.wt), t["id"]))
+                self.assertTrue(release_worktree_lock(s, str(self.wt), t["id"]))
+                cancel_task(s, t["id"])
+
 
 class Round2CanonicalLocksSqliteAndRecoveryTests(unittest.TestCase):
     def setUp(self) -> None:
