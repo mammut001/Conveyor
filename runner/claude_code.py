@@ -21,7 +21,7 @@ from conveyor.agents.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.attachments import attachments_root, prompt_images
 from runner.core import CodexRunner
-from runner.types import Job, JobMode, ProgressCallback
+from runner.types import Job, JobMode, ProgressCallback, StreamedProse
 
 
 MAX_CLAUDE_STREAM_LINE = 1_000_000
@@ -159,7 +159,14 @@ class ClaudeCodeBackend(CodexRunner):
                         job.error = truncate(redact_text(parsed.error), 3_000)
                     if parsed.progress:
                         job.last_event = truncate(redact_text(parsed.progress), 1200)
-                        await on_progress(job.last_event)
+                        if parsed.kind == "assistant.delta":
+                            # The reader stores the delta's assistant.delta
+                            # event itself, so progress() must not store it
+                            # again. A newline-only delta truncates to "".
+                            if job.last_event:
+                                await on_progress(StreamedProse(job.last_event))
+                        else:
+                            await on_progress(job.last_event)
                     if parsed.kind and job.external_id:
                         try:
                             emit_event(
@@ -242,7 +249,9 @@ class ClaudeCodeBackend(CodexRunner):
             delta = inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
             delta_type = str(delta.get("type") or "")
             if delta_type == "text_delta" and isinstance(delta.get("text"), str):
-                text = truncate(redact_text(delta["text"]), 1200)
+                # No truncate(): it strips, and leading spaces or a newline-only
+                # delta are part of the streamed text.
+                text = redact_text(delta["text"])[:1200]
                 return _ClaudeEvent(text, kind="assistant.delta", payload={"text": text})
             # thinking_delta and signature_delta are deliberately not surfaced.
             return _ClaudeEvent()

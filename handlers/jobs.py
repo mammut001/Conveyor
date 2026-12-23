@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.redaction import truncate, redact_text
 from runner import CodexRunner, JobMode, JobState
+from runner.types import StreamedProse
 
 if TYPE_CHECKING:
     from handlers.job_queue import QueuedJob
@@ -305,8 +306,11 @@ async def _execute_codex_job(
 
     async def progress(message_text: str) -> None:
         nonlocal last_progress, edit_broken, compact_fallback_sent
+        # A runner that streams text also stores its assistant.delta event;
+        # truncate() below would drop the StreamedProse marker.
+        already_stored = isinstance(message_text, StreamedProse)
         outgoing = truncate(message_text)
-        if queue_job_id:
+        if queue_job_id and not already_stored:
             try:
                 from conveyor.agents.agent_events import emit_event
                 emit_event(

@@ -21,7 +21,7 @@ from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path
 from runner.operators import run as _run_ops
-from runner.types import DESTRUCTIVE_CONFIRM_TAG, Job, JobMode, ProgressCallback  # tag re-exported
+from runner.types import DESTRUCTIVE_CONFIRM_TAG, Job, JobMode, ProgressCallback, StreamedProse  # tag re-exported
 
 from runner.pi_child_env import (
     _EMPTY_PI_MODELS_JSON,
@@ -328,6 +328,26 @@ class PiBackend(CodexRunner):
             logged_bytes = 0
             streamed_text = ""
             last_delta_emit = 0.0
+            # Raw assistant.delta texts not yet stored. progress() no longer
+            # stores the cumulative snapshot, so the reader batches the raw
+            # pieces into one event per throttle tick (and on the way out).
+            delta_texts: list[str] = []
+
+            def flush_delta_texts() -> None:
+                """Store the delta text collected since the last flush as one event."""
+                if not delta_texts:
+                    return
+                text = redact_text("".join(delta_texts))
+                delta_texts.clear()
+                if not job.external_id:
+                    return
+                try:
+                    emit_event(
+                        self.settings, "assistant.delta", str(job.external_id),
+                        {"text": text},
+                    )
+                except Exception:
+                    pass
             # Pi emits one ``message_end`` per assistant turn, each with
             # per-request usage, so the totals have to be summed across the
             # whole job. Mirrors the Codex ``turn.completed`` accumulation in
@@ -502,14 +522,21 @@ class PiBackend(CodexRunner):
                         if parsed.kind == "assistant.delta" and parsed.progress:
                             streamed_text = (streamed_text + parsed.progress)[-MAX_PI_PROGRESS_CHARS:]
                             job.last_event = redact_text(streamed_text)[-1200:]
+                            delta_texts.append(parsed.progress)
                             now_mono = time.monotonic()
                             if now_mono - last_delta_emit >= 0.12:
                                 last_delta_emit = now_mono
-                                await on_progress(f"{redact_text(streamed_text)} ▍")
+                                flush_delta_texts()
+                                await on_progress(StreamedProse(f"{redact_text(streamed_text)} ▍"))
                         elif parsed.progress:
+                            # progress() stores this label, so the prose before
+                            # it has to be stored first.
+                            flush_delta_texts()
                             job.last_event = truncate(redact_text(parsed.progress), 1200)
                             await on_progress(job.last_event)
-                        if parsed.kind and job.external_id:
+                        if parsed.kind and job.external_id and parsed.kind != "assistant.delta":
+                            # Keep the batched prose ahead of this event.
+                            flush_delta_texts()
                             try:
                                 emit_event(
                                     self.settings,
@@ -542,6 +569,8 @@ class PiBackend(CodexRunner):
                     if read_task is not None:
                         read_task.cancel()
                         read_task = None
+                    # The tail of the text must survive EOF, timeout or cancel.
+                    flush_delta_texts()
 
         async def read_stderr() -> None:
             while True:

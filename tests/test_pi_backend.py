@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import sys
 from pathlib import Path
 import tempfile
@@ -23,7 +24,7 @@ from runner.pi_agent import (
 )
 from runner.operators import run as run_ops
 from runner.providers import create_agent_backend, create_runtime_runner
-from runner.types import Job, JobMode, JobState
+from runner.types import Job, JobMode, JobState, StreamedProse
 from conveyor.web.web_chat import WebChatPort, run_web_chat
 
 
@@ -818,6 +819,149 @@ class PiBackendTests(unittest.TestCase):
             self.assertFalse(end.thinking)
             self.assertEqual(end.progress, "")
             self.assertEqual(end.kind, "")
+
+
+class PiStreamedProsePersistenceTests(unittest.TestCase):
+    """One assistant.delta row per batch, and the live text is not repeated."""
+
+    def _job(self, tmp: Path, settings: Settings) -> Job:
+        return Job(
+            "job-streamed",
+            JobMode.RUN,
+            "写一段话",
+            "unused",
+            state=JobState.RUNNING,
+            worktree_path=settings.codex_workspace_root,
+            log_path=settings.codex_task_root / "job.log",
+            final_message_path=settings.codex_task_root / "final.txt",
+            external_id="queue-job-1",
+        )
+
+    @staticmethod
+    def _delta(text: str) -> dict:
+        return {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}}
+
+    def _rows(self, settings: Settings) -> list[sqlite3.Row]:
+        db = Path(settings.codex_memory_root) / "state" / "job_queue.sqlite3"
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return conn.execute(
+                "SELECT kind, payload_json FROM agent_events WHERE job_id = ? ORDER BY sequence",
+                ("queue-job-1",),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    def _delta_rows(self, settings: Settings) -> list[str]:
+        return [
+            json.loads(row["payload_json"])["text"]
+            for row in self._rows(settings)
+            if row["kind"] == "assistant.delta"
+        ]
+
+    def test_deltas_around_a_tool_are_stored_once_and_in_order(self) -> None:
+        before = "先检查一下" + "，然后继续" * 18
+        after = "，再看这里" + "，最后收尾" * 18
+        pieces_before = [before[i:i + 3] for i in range(0, len(before), 3)]
+        pieces_after = [after[i:i + 3] for i in range(0, len(after), 3)]
+        pieces = pieces_before + pieces_after
+        self.assertGreaterEqual(len(pieces), 50)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            events = [
+                *(self._delta(piece) for piece in pieces_before),
+                {
+                    "type": "tool_execution_start", "toolName": "bash",
+                    "toolCallId": "call-1", "args": {"command": "ls"},
+                },
+                {"type": "tool_execution_end", "toolCallId": "call-1"},
+                *(self._delta(piece) for piece in pieces_after),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": before + after}]}]},
+            ]
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-streamed", events))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.0):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            rows = self._rows(settings)
+            deltas = [json.loads(row["payload_json"])["text"] for row in rows
+                      if row["kind"] == "assistant.delta"]
+            self.assertLess(len(deltas), len(pieces))
+            tool_at = next(i for i, row in enumerate(rows) if row["kind"] == "tool.started")
+            before_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[:tool_at]
+                                  if row["kind"] == "assistant.delta")
+            after_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[tool_at + 1:]
+                                 if row["kind"] == "assistant.delta")
+            self.assertEqual(before_text, before)
+            self.assertEqual(after_text, after)
+
+    def test_killed_run_stores_the_last_piece(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            script = tmp / "fake-pi-killed"
+            script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, signal, sys, time\n"
+                "sys.stdin.read()\n"
+                "def delta(text):\n"
+                "    print(json.dumps({'type': 'message_update', "
+                "'assistantMessageEvent': {'type': 'text_delta', 'delta': text}}), flush=True)\n"
+                "delta('写到一半')\n"
+                "time.sleep(0.05)\n"
+                "delta('，最后一句')\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            backend.pi_bin = str(script)
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, -9)
+            # Whatever the throttle did, the tail must be in the stored rows.
+            deltas = self._delta_rows(settings)
+            self.assertEqual("".join(deltas), "写到一半，最后一句")
+            self.assertTrue(deltas[-1].endswith("最后一句"))
+
+    def test_progress_text_is_a_streamed_prose_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-marker", [
+                self._delta(" 缩进保留"),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": " 缩进保留"}]}]},
+            ]))
+            job = self._job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            prose = [u for u in updates if u.endswith(" ▍")]
+            self.assertTrue(prose)
+            for update in prose:
+                self.assertIsInstance(update, StreamedProse)
+                self.assertEqual(update, " 缩进保留 ▍")
+            # The cursor text is unchanged: the web port strips exactly " ▍".
+            self.assertEqual(updates[-1], " 缩进保留 ▍")
+
 
 class PiSystemPromptTests(unittest.TestCase):
     def test_system_prompt_names_the_workspace(self) -> None:

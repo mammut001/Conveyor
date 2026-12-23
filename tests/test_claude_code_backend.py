@@ -14,7 +14,7 @@ from unittest.mock import patch
 from conveyor.core.config import Settings
 from runner.claude_code import ClaudeCodeBackend
 from runner.providers import create_agent_backend
-from runner.types import Job, JobMode, JobState
+from runner.types import Job, JobMode, JobState, StreamedProse
 
 
 def _settings(root: Path) -> Settings:
@@ -43,6 +43,17 @@ class ClaudeCodeBackendTests(unittest.TestCase):
         })
         self.assertEqual(progress, "hello")
         self.assertEqual(result, "")
+
+    def test_text_delta_keeps_its_whitespace(self) -> None:
+        for text in (" checked", "\n\n", "  indented"):
+            with self.subTest(text=text):
+                parsed = ClaudeCodeBackend._parse_claude_event({
+                    "type": "stream_event",
+                    "event": {"delta": {"type": "text_delta", "text": text}},
+                })
+                self.assertEqual(parsed.progress, text)
+                self.assertEqual(parsed.payload, {"text": text})
+                self.assertEqual(parsed.kind, "assistant.delta")
 
     def test_thinking_delta_is_not_exposed(self) -> None:
         progress, result = ClaudeCodeBackend._claude_event({
@@ -158,6 +169,47 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             self.assertNotIn("dangerous-command", log)
             self.assertNotIn("secret output", log)
             self.assertIn("🔧 Edit...", progress)
+
+    def test_streamed_delta_progress_is_marked_as_already_stored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-deltas"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "deltas = ['I', ' checked', ' the', ' login file.']\n"
+                "for piece in deltas:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                "'result': ''.join(deltas)}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-deltas", JobMode.FIX, "check", "unused", external_id="queue-1")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+            updates: list[str] = []
+
+            async def run() -> None:
+                async def on_progress(value: str) -> None:
+                    updates.append(value)
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            # The delta's event is stored by the reader, so progress() only
+            # needs the visible piece; it is flagged to skip the store.
+            self.assertEqual([str(value) for value in updates], ["I", "checked", "the", "login file."])
+            for value in updates:
+                self.assertIsInstance(value, StreamedProse)
+            log = job.log_path.read_text(encoding="utf-8")
+            self.assertIn('"text":" checked"', log)
+            self.assertIn('"text":" login file."', log)
 
     def test_full_fix_lifecycle_isolated_until_apply_and_discard(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

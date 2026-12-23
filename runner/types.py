@@ -29,6 +29,10 @@ from typing import Awaitable, Callable
 ProgressCallback = Callable[[str], Awaitable[None]]
 
 
+class StreamedProse(str):
+    """Progress text whose assistant.delta event the runner stores itself."""
+
+
 DEFAULT_CODEX_SANDBOX = "workspace-write"
 
 
