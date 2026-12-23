@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import tempfile
 import time
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path
 from runner.operators import run as _run_ops
+from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
 from runner.types import (
     DESTRUCTIVE_CONFIRM_TAG,  # tag re-exported
     Job,
@@ -318,6 +320,7 @@ class PiBackend(CodexRunner):
             stderr=asyncio.subprocess.PIPE,
             env=env,
             limit=MAX_PI_STREAM_LINE,
+            start_new_session=True,
         )
         job.process = process
         assert process.stdin is not None
@@ -610,17 +613,27 @@ class PiBackend(CodexRunner):
         stdout_task = asyncio.create_task(read_stdout())
         stderr_task = asyncio.create_task(read_stderr())
         try:
-            job.return_code = await asyncio.wait_for(
-                process.wait(), timeout=self.settings.codex_timeout_seconds
-            )
-        except asyncio.TimeoutError:
-            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-            job.return_code = await self._stop_pi(process)
-        stream_results = await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+            try:
+                job.return_code = await asyncio.wait_for(
+                    wait_leader(process), timeout=self.settings.codex_timeout_seconds
+                )
+            except asyncio.TimeoutError:
+                job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+                job.return_code = await self._stop_pi(process)
+            stream_results = await drain_readers([stdout_task, stderr_task])
+        finally:
+            if process.returncode is None:
+                await self._stop_pi(process)
+            signal_group(process, signal.SIGKILL)
         job.process = None
 
         if not job.error:
-            stream_failure = next((result for result in stream_results if isinstance(result, BaseException)), None)
+            # A reader cancelled by the drain is not a read failure.
+            stream_failure = next(
+                (result for result in stream_results
+                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)),
+                None,
+            )
             if stream_failure is not None:
                 job.error = f"Pi 输出读取失败：{type(stream_failure).__name__}"
         if job.return_code == 0 and not job.error and (terminal_events != 1 or not final_text):
@@ -671,20 +684,7 @@ class PiBackend(CodexRunner):
         those groups on SIGTERM. SIGKILL cannot be handled, so killing pi
         outright left a hung build or test running on the server forever.
         """
-        if process.returncode is None:
-            try:
-                process.terminate()
-            except ProcessLookupError:
-                pass
-            try:
-                return await asyncio.wait_for(process.wait(), PI_TERMINATE_GRACE_SECONDS)
-            except asyncio.TimeoutError:
-                pass
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        return await process.wait()
+        return await stop_group(process, PI_TERMINATE_GRACE_SECONDS)
 
     @staticmethod
     def _usage_from_event(event: dict[str, Any]) -> dict[str, int] | None:

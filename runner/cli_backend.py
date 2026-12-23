@@ -12,12 +12,14 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
+from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback
 
 logger = logging.getLogger("conveyor.runner.cli_backend")
@@ -147,6 +149,7 @@ class CliBackend(CodexRunner):
             stderr=asyncio.subprocess.STDOUT,
             env=env,
             limit=MAX_STREAM_LINE,
+            start_new_session=True,
         )
         job.process = process
         assert process.stdout is not None
@@ -191,13 +194,17 @@ class CliBackend(CodexRunner):
 
         reader = asyncio.create_task(read_output())
         try:
-            job.return_code = await asyncio.wait_for(
-                process.wait(), timeout=self.settings.codex_timeout_seconds)
-        except asyncio.TimeoutError:
-            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-            process.kill()
-            job.return_code = await process.wait()
-        await asyncio.gather(reader, return_exceptions=True)
+            try:
+                job.return_code = await asyncio.wait_for(
+                    wait_leader(process), timeout=self.settings.codex_timeout_seconds)
+            except asyncio.TimeoutError:
+                job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+                job.return_code = await stop_group(process)
+            await drain_readers([reader])
+        finally:
+            if process.returncode is None:
+                await stop_group(process)
+            signal_group(process, signal.SIGKILL)
         job.process = None
 
         output = "\n".join(lines).strip()

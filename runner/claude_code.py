@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ from conveyor.agents.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.attachments import attachments_root, prompt_images
 from runner.core import CodexRunner
+from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback, RedactedProseBuffer, StreamedProse
 
 
@@ -118,6 +120,7 @@ class ClaudeCodeBackend(CodexRunner):
             stderr=asyncio.subprocess.PIPE,
             env=env,
             limit=MAX_CLAUDE_STREAM_LINE,
+            start_new_session=True,
         )
         job.process = process
         assert process.stdin is not None
@@ -256,14 +259,18 @@ class ClaudeCodeBackend(CodexRunner):
         stdout_task = asyncio.create_task(read_stdout())
         stderr_task = asyncio.create_task(read_stderr())
         try:
-            job.return_code = await asyncio.wait_for(
-                process.wait(), timeout=self.settings.codex_timeout_seconds
-            )
-        except asyncio.TimeoutError:
-            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-            process.kill()
-            job.return_code = await process.wait()
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+            try:
+                job.return_code = await asyncio.wait_for(
+                    wait_leader(process), timeout=self.settings.codex_timeout_seconds
+                )
+            except asyncio.TimeoutError:
+                job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+                job.return_code = await stop_group(process)
+            await drain_readers([stdout_task, stderr_task])
+        finally:
+            if process.returncode is None:
+                await stop_group(process)
+            signal_group(process, signal.SIGKILL)
         job.process = None
 
         if final_text:
