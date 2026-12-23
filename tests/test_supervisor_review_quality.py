@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -446,25 +445,17 @@ class FlowOffloadTests(unittest.TestCase):
         return task
 
     @staticmethod
-    async def _run_with_heartbeat(coro) -> tuple[dict, float]:
-        gaps: list[float] = []
-        stop = asyncio.Event()
+    async def _run_flow_probing_loop(coro, loop_alive: threading.Event, loop_threads: list[int]) -> dict:
+        loop_threads.append(threading.get_ident())
 
-        async def _beat() -> None:
-            last = time.monotonic()
-            while not stop.is_set():
-                await asyncio.sleep(0.01)
-                now = time.monotonic()
-                gaps.append(now - last)
-                last = now
+        async def _mark_loop_alive() -> None:
+            loop_alive.set()
 
-        beat_task = asyncio.create_task(_beat())
+        probe = asyncio.create_task(_mark_loop_alive())
         try:
-            result = await coro
+            return await coro
         finally:
-            stop.set()
-            await beat_task
-        return result, max(gaps, default=0.0)
+            await probe
 
     @staticmethod
     def _lock_held(settings: Settings, worktree_path: str, task_id: str) -> bool:
@@ -484,43 +475,53 @@ class FlowOffloadTests(unittest.TestCase):
         settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
         task = self._queue_and_claim(settings)
         real_identity = ags.target_identity
-        calls = 0
+        loop_alive = threading.Event()
+        loop_threads: list[int] = []
+        ran_on: list[int] = []
+        saw_loop_alive: list[bool] = []
 
         def slow_identity(wp: str) -> dict[str, str]:
-            nonlocal calls
-            calls += 1
-            time.sleep(0.5)
+            ran_on.append(threading.get_ident())
+            saw_loop_alive.append(loop_alive.wait(10))
             return real_identity(wp)
 
         with patch("conveyor.agents.supervisor.runtime.flow.target_identity", side_effect=slow_identity):
-            final, max_gap = asyncio.run(
-                self._run_with_heartbeat(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+            final = asyncio.run(
+                self._run_flow_probing_loop(
+                    ags.run_supervisor_flow(settings, task["id"], max_repairs=0), loop_alive, loop_threads
+                )
             )
 
         self.assertEqual(final["state"], "completed")
-        self.assertGreaterEqual(calls, 4)
-        self.assertLess(max_gap, 0.2, f"event loop stalled for {max_gap:.3f}s during target_identity")
+        self.assertGreaterEqual(len(ran_on), 4)
+        self.assertNotIn(loop_threads[0], ran_on)
+        self.assertEqual(saw_loop_alive, [True] * len(ran_on), "event loop did not run during target_identity")
 
     def test_slow_scan_diff_for_leaks_does_not_stall_event_loop(self) -> None:
         settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
         task = self._queue_and_claim(settings)
         real_scan = ags.scan_diff_for_leaks
-        calls = 0
+        loop_alive = threading.Event()
+        loop_threads: list[int] = []
+        ran_on: list[int] = []
+        saw_loop_alive: list[bool] = []
 
         def slow_scan(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            time.sleep(0.5)
+            ran_on.append(threading.get_ident())
+            saw_loop_alive.append(loop_alive.wait(10))
             return real_scan(*args, **kwargs)
 
         with patch("conveyor.agents.supervisor.runtime.flow.scan_diff_for_leaks", side_effect=slow_scan):
-            final, max_gap = asyncio.run(
-                self._run_with_heartbeat(ags.run_supervisor_flow(settings, task["id"], max_repairs=0))
+            final = asyncio.run(
+                self._run_flow_probing_loop(
+                    ags.run_supervisor_flow(settings, task["id"], max_repairs=0), loop_alive, loop_threads
+                )
             )
 
         self.assertEqual(final["state"], "completed")
-        self.assertEqual(calls, 1)
-        self.assertLess(max_gap, 0.2, f"event loop stalled for {max_gap:.3f}s during scan_diff_for_leaks")
+        self.assertEqual(len(ran_on), 1)
+        self.assertNotIn(loop_threads[0], ran_on)
+        self.assertEqual(saw_loop_alive, [True], "event loop did not run during scan_diff_for_leaks")
 
     def test_cancel_during_target_identity_waits_for_thread_before_releasing_lock(self) -> None:
         settings = _make_settings(self.tmp, validation_commands=(self._val_cmd,))
