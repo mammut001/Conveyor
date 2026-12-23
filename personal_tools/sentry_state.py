@@ -197,11 +197,19 @@ class SentryState:
         return changed
 
     def unmute(self, source: str) -> bool | None:
-        """Unmute a source. None when the name is unknown."""
+        """Unmute a source. None when the name is unknown and not stored."""
         cleaned = source.strip().lower()
         keys = resolve_source_names(cleaned)
         if not keys:
-            return None
+            # Older state files stored free text such as "services"; it is still
+            # the owner's entry, so it can be removed by the name they typed.
+            stored = [item for item in self.muted_sources if str(item).strip().lower() == cleaned]
+            if not cleaned or not stored:
+                return None
+            self.muted_sources = [
+                item for item in self.muted_sources if str(item).strip().lower() != cleaned
+            ]
+            return True
         drop = set(keys)
         drop.add(cleaned)
         drop.update(key.rsplit(".", 1)[-1] for key in keys)
