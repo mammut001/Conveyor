@@ -128,6 +128,59 @@ class RoutineDstTest(unittest.TestCase):
             t = next_fire("0 * * * *", t, "America/Toronto"); fires.append(t.hour)
         self.assertEqual(fires, [5, 6, 7])
 
+    def test_spring_forward_saturday_late_does_not_skip_sunday(self) -> None:
+        from conveyor.automation.routines import next_fire
+        sat_late = datetime(2027, 3, 14, 4, 30, tzinfo=timezone.utc)  # 2027-03-13 23:30 EST
+        expected = datetime(2027, 3, 14, 13, 0, tzinfo=timezone.utc)  # 2027-03-14 09:00 EDT
+        self.assertEqual(next_fire("0 9 * * 0", sat_late, "America/Toronto"), expected)
+        self.assertEqual(next_fire("0 9 14 * *", sat_late, "America/Toronto"), expected)
+
+    def test_midnight_dst_transition_havana_and_beirut(self) -> None:
+        from conveyor.automation.routines import next_fire
+        # America/Havana springs forward 00:00 CST -> 01:00 CDT on 2026-03-08
+        havana_sat = datetime(2026, 3, 8, 4, 30, tzinfo=timezone.utc)
+        self.assertEqual(
+            next_fire("0 9 * * 0", havana_sat, "America/Havana"),
+            datetime(2026, 3, 8, 13, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            next_fire("30 0 * * *", havana_sat, "America/Havana"),
+            datetime(2026, 3, 8, 5, 0, tzinfo=timezone.utc),
+        )
+        # Asia/Beirut springs forward 00:00 EET -> 01:00 EEST on 2027-03-28
+        beirut_sat = datetime(2027, 3, 27, 21, 30, tzinfo=timezone.utc)
+        self.assertEqual(
+            next_fire("0 9 * * 0", beirut_sat, "Asia/Beirut"),
+            datetime(2027, 3, 28, 6, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            next_fire("30 0 * * *", beirut_sat, "Asia/Beirut"),
+            datetime(2027, 3, 27, 22, 0, tzinfo=timezone.utc),
+        )
+
+    def test_daily_job_matches_brute_force_over_one_year_in_toronto(self) -> None:
+        from zoneinfo import ZoneInfo
+        from conveyor.automation.routines import next_fire
+        tz = ZoneInfo("America/Toronto")
+        for day_offset in range(365):
+            local_date = datetime(2026, 1, 1).date() + timedelta(days=day_offset)
+            after_utc = datetime(
+                local_date.year, local_date.month, local_date.day, 23, 30, tzinfo=tz
+            ).astimezone(timezone.utc)
+            curr = after_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
+            while True:
+                loc = curr.astimezone(tz)
+                if loc.hour == 9 and loc.minute == 0 and loc.fold == 0:
+                    brute_utc = curr
+                    break
+                curr += timedelta(minutes=1)
+            got = next_fire("0 9 * * *", after_utc, "America/Toronto")
+            self.assertEqual(
+                got.astimezone(timezone.utc),
+                brute_utc,
+                f"mismatch for after={after_utc.isoformat()}",
+            )
+
 class TimezoneConfigTest(unittest.TestCase):
     def test_invalid_user_timezone_falls_back_to_utc_everywhere(self) -> None:
         import os

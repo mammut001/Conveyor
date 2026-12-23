@@ -98,6 +98,18 @@ def validate_cron(cron_expr: str) -> None:
     parse_cron(cron_expr)
 
 
+def _next_day_start_utc(local: datetime, curr_utc: datetime, tz: ZoneInfo) -> datetime:
+    """UTC instant of the earliest existing minute of local's next calendar day."""
+    next_date = local.date() + timedelta(days=1)
+    next_day_utc = datetime(next_date.year, next_date.month, next_date.day, tzinfo=tz).astimezone(timezone.utc)
+    # Zones that change at midnight may have no local 00:00; step back to stay at the earliest minute.
+    while (next_day_utc - timedelta(hours=1)).astimezone(tz).date() == next_date:
+        next_day_utc -= timedelta(hours=1)
+    if next_day_utc <= curr_utc:
+        next_day_utc = curr_utc + timedelta(days=1)
+    return next_day_utc
+
+
 def next_fire(
     cron_expr: str,
     after_dt: datetime | None = None,
@@ -135,15 +147,7 @@ def next_fire(
 
         # Check month
         if local.month not in months:
-            next_day_utc = (
-                (local.astimezone(timezone.utc) + timedelta(days=1))
-                .astimezone(tz)
-                .replace(hour=0, minute=0, second=0, microsecond=0)
-                .astimezone(timezone.utc)
-            )
-            if next_day_utc <= curr_utc:
-                next_day_utc = curr_utc + timedelta(days=1)
-            curr_utc = next_day_utc
+            curr_utc = _next_day_start_utc(local, curr_utc, tz)
             continue
 
         # Check day
@@ -156,15 +160,7 @@ def next_fire(
             day_match = dom_match and dow_match
 
         if not day_match:
-            next_day_utc = (
-                (local.astimezone(timezone.utc) + timedelta(days=1))
-                .astimezone(tz)
-                .replace(hour=0, minute=0, second=0, microsecond=0)
-                .astimezone(timezone.utc)
-            )
-            if next_day_utc <= curr_utc:
-                next_day_utc = curr_utc + timedelta(days=1)
-            curr_utc = next_day_utc
+            curr_utc = _next_day_start_utc(local, curr_utc, tz)
             continue
 
         # Check hour
