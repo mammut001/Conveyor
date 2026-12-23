@@ -223,6 +223,9 @@ type LiveFixture = {
   holdCancelFor: (taskId: string) => void
   waitForHeldCancel: () => Promise<void>
   releaseHeldCancel: () => void
+  holdNextRepositories: () => void
+  waitForHeldRepositories: () => Promise<void>
+  releaseHeldRepositories: () => void
   repositoryRequests: () => number
   cancelCalls: string[]
 }
@@ -288,10 +291,13 @@ function liveTask(id: string, worktreeId: string, state: string): SupervisorTask
 }
 
 /** Lock flags follow the tasks, the way the server derives them from the active task. */
-function lockedLiveRepos(tasksByWt: Record<string, SupervisorTask[]>): SupervisorRepo[] {
+function lockedLiveRepos(
+  tasksByWt: Record<string, SupervisorTask[]>,
+  extraWorktreesByRepo: Record<string, SupervisorRepo['worktrees']> = {},
+): SupervisorRepo[] {
   return LIVE_REPOS.map(repo => ({
     ...repo,
-    worktrees: repo.worktrees.map(wt => {
+    worktrees: [...repo.worktrees, ...(extraWorktreesByRepo[repo.id] || [])].map(wt => {
       const locking = (tasksByWt[wt.id] || []).find(t => taskStateLocksWorktree(t.state))
       return {
         ...wt,
@@ -305,9 +311,11 @@ function lockedLiveRepos(tasksByWt: Record<string, SupervisorTask[]>): Superviso
 
 async function installLiveFixture(page: Page): Promise<LiveFixture> {
   const tasksByWt: Record<string, SupervisorTask[]> = { 'wt-a': [], 'wt-b': [] }
+  const extraWorktreesByRepo: Record<string, SupervisorRepo['worktrees']> = {}
   let heldTasks: Hold | null = null
   let heldDispatch: Hold | null = null
   let heldCancel: Hold | null = null
+  let heldRepos: Hold | null = null
   let repositoryRequests = 0
   const cancelCalls: string[] = []
 
@@ -356,7 +364,40 @@ async function installLiveFixture(page: Page): Promise<LiveFixture> {
     if (path === '/api/supervisor/capabilities' && method === 'GET') return json(CAPABILITIES)
     if (path === '/api/supervisor/repositories' && method === 'GET') {
       repositoryRequests += 1
-      return json({ repositories: lockedLiveRepos(tasksByWt) })
+      const seq = repositoryRequests
+      const snapshot = lockedLiveRepos(tasksByWt, extraWorktreesByRepo)
+      const hold = heldRepos
+      if (hold && !hold.used) {
+        hold.used = true
+        hold.arrived.release()
+        await hold.gate.promise
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'x-repo-seq': String(seq) },
+        body: JSON.stringify({ repositories: snapshot }),
+      })
+    }
+    const createWtMatch = path.match(/^\/api\/supervisor\/repositories\/([^/]+)\/worktrees$/)
+    if (createWtMatch && method === 'POST') {
+      const repoId = createWtMatch[1]
+      const body = (request.postDataJSON() || {}) as { branch?: string }
+      const branch = String(body.branch || 'feat/new-wt')
+      const wtId = `wt-created-${(extraWorktreesByRepo[repoId]?.length || 0) + 1}`
+      const createdWt = {
+        id: wtId,
+        path: `/srv/repos/${repoId}-wt/${wtId}`,
+        branch,
+        head: 'deadbeef0001',
+        is_main: false,
+        managed: true,
+        locked: false,
+        chat_session_id: `web:web-console:${wtId}`,
+      }
+      extraWorktreesByRepo[repoId] = [...(extraWorktreesByRepo[repoId] || []), createdWt]
+      tasksByWt[wtId] = []
+      return json(createdWt, 201)
     }
     if (path === '/api/supervisor/goals' && method === 'GET') return json({ goals: [] })
     if (path === '/api/supervisor/deployments' && method === 'GET') return json({ deployments: [] })
@@ -425,6 +466,13 @@ async function installLiveFixture(page: Page): Promise<LiveFixture> {
     waitForHeldCancel: () => heldCancel?.arrived.promise ?? Promise.resolve(),
     releaseHeldCancel() {
       heldCancel?.gate.release()
+    },
+    holdNextRepositories() {
+      heldRepos = makeHold('repositories')
+    },
+    waitForHeldRepositories: () => heldRepos?.arrived.promise ?? Promise.resolve(),
+    releaseHeldRepositories() {
+      heldRepos?.gate.release()
     },
     repositoryRequests: () => repositoryRequests,
     cancelCalls,
@@ -510,4 +558,90 @@ test('取消任务 on B still sends its request while A’s cancel is pending', 
   await expect.poll(() => fixture.cancelCalls).toContain('task-wt-b-1')
 
   fixture.releaseHeldCancel()
+})
+
+test('an older repository list arriving after creating a worktree keeps it selected and coalesces the follow-up refresh', async ({ page }) => {
+  test.setTimeout(30_000)
+  await page.setViewportSize(DESKTOP)
+  const fixture = await installLiveFixture(page)
+  await page.goto('/#code')
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/worktree-a' })).toBeVisible()
+
+  // Start refresh 1 while switching to B; its snapshot predates the new worktree.
+  fixture.holdNextRepositories()
+  await page.locator('.sup-worktree-item').filter({ hasText: 'feat/worktree-b' }).click()
+  await fixture.waitForHeldRepositories()
+  const refresh1Seq = String(fixture.repositoryRequests())
+  const staleRefresh = page.waitForResponse(res =>
+    res.request().method() === 'GET'
+    && new URL(res.url()).pathname === '/api/supervisor/repositories'
+    && res.headers()['x-repo-seq'] === refresh1Seq,
+  )
+
+  // Create a new worktree on repo-a while refresh 1 is still open.
+  const requestsAtRefresh1 = fixture.repositoryRequests()
+  const freshRefresh = page.waitForResponse(res =>
+    res.request().method() === 'GET'
+    && new URL(res.url()).pathname === '/api/supervisor/repositories'
+    && res.headers()['x-repo-seq'] === String(requestsAtRefresh1 + 1),
+  )
+  await page.locator('.sup-repo-node').filter({ hasText: 'Conveyor' }).getByRole('button', { name: '+ 新建工作目录' }).click()
+  await page.getByLabel('分支名称（可选）').fill('feat/new-wt')
+  await page.getByRole('button', { name: '创建工作目录' }).click()
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/new-wt' })).toBeVisible()
+  await freshRefresh
+
+  // Refresh 1 resolves late without feat/new-wt; it must be ignored.
+  fixture.releaseHeldRepositories()
+  await (await staleRefresh).finished()
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/new-wt' })).toBeVisible()
+  await expect(page.locator('.sup-worktree-item').filter({ hasText: 'feat/new-wt' })).toBeVisible()
+  // selectWorktreeContext and handleCreateWorktree should share one post-create refresh.
+  expect(fixture.repositoryRequests()).toBe(requestsAtRefresh1 + 1)
+})
+
+test('an older repository list arriving after starting a task leaves the badge locked', async ({ page }) => {
+  test.setTimeout(30_000)
+  await page.setViewportSize(DESKTOP)
+  const fixture = await installLiveFixture(page)
+  await page.goto('/#code')
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/worktree-a' })).toBeVisible()
+
+  const badgeOf = (branch: string) =>
+    page.locator('.sup-worktree-item').filter({ hasText: branch }).locator('.sup-wt-badge')
+  await expect(badgeOf('feat/worktree-a')).toHaveText('可以开始')
+
+  // Hold refresh 1 (snapshot has wt-a unlocked) while switching away and back.
+  fixture.holdNextRepositories()
+  await page.locator('.sup-worktree-item').filter({ hasText: 'feat/worktree-b' }).click()
+  await fixture.waitForHeldRepositories()
+  const requestsAtRefresh1 = fixture.repositoryRequests()
+  const staleRefresh = page.waitForResponse(res =>
+    res.request().method() === 'GET'
+    && new URL(res.url()).pathname === '/api/supervisor/repositories'
+    && res.headers()['x-repo-seq'] === String(requestsAtRefresh1),
+  )
+  await page.locator('.sup-worktree-item').filter({ hasText: 'feat/worktree-a' }).click()
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/worktree-a' })).toBeVisible()
+
+  // Start a task on A while refresh 1 is still open; dispatch must start a fresh refresh.
+  const freshRefresh = page.waitForResponse(res =>
+    res.request().method() === 'GET'
+    && new URL(res.url()).pathname === '/api/supervisor/repositories'
+    && res.headers()['x-repo-seq'] === String(requestsAtRefresh1 + 1),
+  )
+  await page.getByRole('textbox', { name: '任务目标' }).fill('工作目录 A 的目标')
+  await page.getByRole('button', { name: '开始执行' }).click()
+  await freshRefresh
+  expect(fixture.repositoryRequests()).toBe(requestsAtRefresh1 + 1)
+  await expect(badgeOf('feat/worktree-a')).toHaveText('执行中 · 已锁定')
+
+  // Refresh 1 resolves late with wt-a still unlocked; it must not revert the badge.
+  fixture.releaseHeldRepositories()
+  await (await staleRefresh).finished()
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+
+  await expect(badgeOf('feat/worktree-a')).toHaveText('执行中 · 已锁定')
 })

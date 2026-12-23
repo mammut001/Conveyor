@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { type TaskSuggestion } from './ChatPanel'
 import {
   RETRY_LOCKED_NOTE,
@@ -149,6 +150,13 @@ export function SupervisorWorkspace({
 
   const contextGenRef = useRef(0)
   const contextAbortRef = useRef<AbortController | null>(null)
+  // Monotonic version for repository list reads and local merges, so stale responses are dropped.
+  const repoListVersionRef = useRef(0)
+  const repoRefreshInFlightRef = useRef<{ version: number; promise: Promise<void> } | null>(null)
+  const updateRepositories: Dispatch<SetStateAction<SupervisorRepo[]>> = useCallback(updater => {
+    repoListVersionRef.current += 1
+    setRepositories(updater)
+  }, [])
   const goalInputRef = useRef<HTMLTextAreaElement>(null)
   // 「查看这一轮的任务」切回任务页后，把这一轮的任务卡片滚进可视区，
   // 免得老板一落地正对着上面的派发表单。
@@ -185,6 +193,7 @@ export function SupervisorWorkspace({
   const loadBootstrap = useCallback(async () => {
     userPickedContextRef.current = false
     if (!token) return
+    const repoVersion = ++repoListVersionRef.current
     const [capRes, repoRes] = await Promise.allSettled([
       apiCall<SupervisorCapabilities>('/api/supervisor/capabilities'),
       apiCall<{ repositories: SupervisorRepo[] }>('/api/supervisor/repositories?include_archived=1'),
@@ -197,49 +206,66 @@ export function SupervisorWorkspace({
     }
 
     if (repoRes.status === 'fulfilled') {
-      const repos = Array.isArray(repoRes.value.repositories) ? repoRes.value.repositories : []
-      const activeRepos = repos.filter(r => !r.archived_at)
-      setRepositories(prev => mergeRepositories(prev, repos))
-      onRepositoriesChange?.(repos)
-      setReposError('')
-      // 保存的上下文还有效就别动它；失效（或从没保存过）时先读最近的活动，再决定落在哪。
-      const savedRepo = activeRepos.find(r => r.id === savedContext.repoId)
-      const savedWorktree = savedRepo?.worktrees?.find(w => w.id === savedContext.worktreeId)
-      const activity = savedRepo && savedWorktree
-        ? undefined
-        : await loadActivitySnapshot(activeRepos)
-      if (!userPickedContextRef.current) {
-        setSelectedRepoId(prevRepoId => {
-          // An archived project the owner opened on purpose (e.g. 打开项目 on an old chat card)
-          // stays selected and shows the archived note; otherwise only active projects are candidates.
-          const candidates = activeRepos.concat(
-            repos.filter(r => r.archived_at && r.id === prevRepoId && r.id === navOpenedRepoIdRef.current),
-          )
-          const next = reconcileSelection(candidates, prevRepoId, selectedWorktreeIdRef.current, activity)
-          if (next.worktreeId !== selectedWorktreeIdRef.current) {
-            setSelectedWorktreeId(next.worktreeId)
-          }
-          saveContext(next.repoId, next.worktreeId)
-          return next.repoId
-        })
+      if (repoVersion === repoListVersionRef.current) {
+        const repos = Array.isArray(repoRes.value.repositories) ? repoRes.value.repositories : []
+        const activeRepos = repos.filter(r => !r.archived_at)
+        setRepositories(prev => mergeRepositories(prev, repos))
+        onRepositoriesChange?.(repos)
+        setReposError('')
+        // 保存的上下文还有效就别动它；失效（或从没保存过）时先读最近的活动，再决定落在哪。
+        const savedRepo = activeRepos.find(r => r.id === savedContext.repoId)
+        const savedWorktree = savedRepo?.worktrees?.find(w => w.id === savedContext.worktreeId)
+        const activity = savedRepo && savedWorktree
+          ? undefined
+          : await loadActivitySnapshot(activeRepos)
+        if (!userPickedContextRef.current) {
+          setSelectedRepoId(prevRepoId => {
+            // An archived project the owner opened on purpose (e.g. 打开项目 on an old chat card)
+            // stays selected and shows the archived note; otherwise only active projects are candidates.
+            const candidates = activeRepos.concat(
+              repos.filter(r => r.archived_at && r.id === prevRepoId && r.id === navOpenedRepoIdRef.current),
+            )
+            const next = reconcileSelection(candidates, prevRepoId, selectedWorktreeIdRef.current, activity)
+            if (next.worktreeId !== selectedWorktreeIdRef.current) {
+              setSelectedWorktreeId(next.worktreeId)
+            }
+            saveContext(next.repoId, next.worktreeId)
+            return next.repoId
+          })
+        }
       }
-    } else {
+    } else if (repoVersion === repoListVersionRef.current) {
       setReposError(repoRes.reason instanceof Error ? repoRes.reason.message : '无法读取仓库列表')
     }
     setInitialLoading(false)
   }, [apiCall, loadActivitySnapshot, savedContext, token])
 
   // Re-read the repository list so validation_source badges stay honest after a save.
-  const refreshRepositories = useCallback(async () => {
-    try {
-      const repoRes = await apiCall<{ repositories: SupervisorRepo[] }>('/api/supervisor/repositories?include_archived=1')
-      const repos = Array.isArray(repoRes.repositories) ? repoRes.repositories : []
-      setRepositories(prev => mergeRepositories(prev, repos))
-      onRepositoriesChange?.(repos)
-      setReposError('')
-    } catch (err) {
-      setReposError(err instanceof Error ? err.message : '无法读取仓库列表')
+  const refreshRepositories = useCallback((options?: { fresh?: boolean }): Promise<void> => {
+    const inFlight = repoRefreshInFlightRef.current
+    if (!options?.fresh && inFlight && inFlight.version === repoListVersionRef.current) {
+      return inFlight.promise
     }
+    const version = ++repoListVersionRef.current
+    const promise = (async () => {
+      try {
+        const repoRes = await apiCall<{ repositories: SupervisorRepo[] }>('/api/supervisor/repositories?include_archived=1')
+        if (version !== repoListVersionRef.current) return
+        const repos = Array.isArray(repoRes.repositories) ? repoRes.repositories : []
+        setRepositories(prev => mergeRepositories(prev, repos))
+        onRepositoriesChange?.(repos)
+        setReposError('')
+      } catch (err) {
+        if (version !== repoListVersionRef.current) return
+        setReposError(err instanceof Error ? err.message : '无法读取仓库列表')
+      } finally {
+        if (repoRefreshInFlightRef.current?.version === version) {
+          repoRefreshInFlightRef.current = null
+        }
+      }
+    })()
+    repoRefreshInFlightRef.current = { version, promise }
+    return promise
   }, [apiCall])
 
   useEffect(() => {
@@ -390,7 +416,7 @@ export function SupervisorWorkspace({
   } = useRepositoryActions({
     apiCall,
     repositories,
-    setRepositories,
+    setRepositories: updateRepositories,
     selectedRepoId,
     setSelectedRepoId,
     setSelectedWorktreeId,
@@ -722,7 +748,7 @@ export function SupervisorWorkspace({
             onChangeRole={handleRoleChange}
             onOpenTask={handleOpenGoalTask}
             onActiveGoalChange={handleActiveGoalChange}
-            onRefreshRepositories={() => void refreshRepositories()}
+            onRefreshRepositories={() => void refreshRepositories({ fresh: true })}
             draftOutcome={goalDraft}
             onDraftOutcomeUsed={handleGoalDraftUsed}
             navGoalId={navGoalId || undefined}
@@ -752,7 +778,7 @@ export function SupervisorWorkspace({
                 </div>
               )}
 
-              <SupervisorChecks apiCall={apiCall} repo={selectedRepo} onSaved={() => void refreshRepositories()} />
+              <SupervisorChecks apiCall={apiCall} repo={selectedRepo} onSaved={() => void refreshRepositories({ fresh: true })} />
 
               <ProjectNotesCard key={selectedRepo.id} token={token} repoId={selectedRepo.id} repoName={selectedRepo.name} />
 
