@@ -418,6 +418,35 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row["lease_owner"])
         self.assertIsNone(row["lease_expires_at"])
 
+    async def test_stop_between_claim_commit_and_poll_resume_starts_no_child(self):
+        import threading
+        self.enqueue(token="stop-after-claim")
+        claimed_ev = threading.Event()
+        release_ev = threading.Event()
+        real_claim = queue.claim
+
+        def pausing_claim(settings, target, **kwargs):
+            result = real_claim(settings, target, **kwargs)
+            claimed_ev.set()
+            release_ev.wait(timeout=1.0)
+            return result
+
+        started_children = []
+
+        async def spy_finish(settings, record, worker_id):
+            started_children.append(record["id"])
+
+        with patch.object(queue, "claim", side_effect=pausing_claim), \
+                patch.object(worker, "_finish", spy_finish):
+            poll_task = asyncio.create_task(worker.poll_once(self.settings))
+            await asyncio.to_thread(claimed_ev.wait, 1.0)
+            self.assertEqual(worker.cancel_all(self.settings), 1)
+            release_ev.set()
+            self.assertEqual(await poll_task, 0)
+        self.assertEqual(started_children, [])
+        self.assertEqual(worker._running, {})
+        self.assertEqual(self.rows()[0]["status"], "dead")
+
     async def test_claimable_agents_parity_with_claim_and_expire(self):
         from conveyor.agents import agent_mailbox_db
         now = 10_000.0

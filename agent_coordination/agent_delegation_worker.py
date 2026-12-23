@@ -155,6 +155,10 @@ async def poll_once(settings):
         if result is None:
             continue
         row, worker_id = result
+        # A stop can commit while the claim is still in its thread. This check
+        # and the _running entry have no await between them.
+        if not queue.still_leased(settings, row, worker_id):
+            continue
         job = asyncio.create_task(_finish(settings, row, worker_id),
                                   name="conveyor-delegation-" + row["id"][:10])
         _running[(row["operator"], row["id"])] = job
