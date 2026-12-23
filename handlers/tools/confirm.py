@@ -147,17 +147,6 @@ def get_pending_for_context(
         return get_pending(token)
 
 
-def get_pending_for_operator(operator_id: str) -> PendingToolAction | None:
-    """Backward-compatible helper; prefer get_pending_for_context."""
-    with _lock:
-        for key, token in list(_by_context.items()):
-            if key[0] == operator_id:
-                action = get_pending(token)
-                if action is not None:
-                    return action
-        return None
-
-
 def matches_context(action: PendingToolAction, operator_id: str, chat_id: str, channel: str) -> bool:
     return (
         action.operator_id == operator_id

@@ -14,7 +14,7 @@ from email.utils import formatdate
 
 from conveyor.core.config import Settings
 from personal_tools.base import ToolResult
-from conveyor.core.redaction import redact_text, truncate
+from conveyor.core.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -40,21 +40,6 @@ def _check_config(settings: Settings) -> str | None:
     if not settings.gmail_app_password:
         return "GMAIL_APP_PASSWORD 未设置"
     return None
-
-
-def build_email_preview(to: str, subject: str, body: str) -> str:
-    """Build a preview of the email for confirmation."""
-    lines = [
-        "📧 邮件发送预览",
-        "",
-        f"To: {to}",
-        f"Subject: {subject}",
-        f"Date: {formatdate(localtime=True)}",
-        "",
-        "Body:",
-        truncate(body, 500),
-    ]
-    return "\n".join(lines)
 
 
 def send_email(settings: Settings, to: str, subject: str, body: str) -> ToolResult:

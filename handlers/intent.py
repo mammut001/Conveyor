@@ -559,7 +559,3 @@ def _match_explicit_tool(body: str) -> str | None:
     if m and m.group(1) in TOOL_REGISTRY:
         return m.group(1)
     return None
-
-
-def list_tool_names() -> tuple[str, ...]:
-    return tuple(TOOL_REGISTRY.keys())

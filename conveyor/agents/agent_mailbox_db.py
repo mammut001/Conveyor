@@ -128,14 +128,6 @@ def has_rows(settings, table: str, sql: str, params=()) -> bool:
         return True
 
 
-def has_open_items(settings, operator: str) -> bool:
-    """Whether any mailbox item still needs a claim or an expiry pass."""
-    return has_rows(
-        settings, "agent_mailbox",
-        "SELECT 1 FROM agent_mailbox WHERE operator=? "
-        "AND status IN ('queued','failed','leased') LIMIT 1", (operator,))
-
-
 def ensure_active(conn: sqlite3.Connection, *agent_ids: str) -> None:
     """Recheck archived status inside the same transaction as any mutation."""
     for agent_id in agent_ids:

@@ -240,35 +240,3 @@ def clear_history(memory_root: Path | None = None, chat_key: str | None = None) 
                 conn.commit()
         except Exception as exc:
             logger.warning("Failed to clear chat history for %s: %s", chat_key, exc)
-
-
-def get_facts(memory_root: Path, chat_key: str) -> str:
-    """Retrieve long-term summarized facts for this chat."""
-    try:
-        with _connect(memory_root) as conn:
-            row = conn.execute(
-                "SELECT facts FROM chat_facts WHERE chat_key = ?",
-                (chat_key,),
-            ).fetchone()
-            return str(row["facts"]) if row else ""
-    except Exception:
-        return ""
-
-
-def set_facts(memory_root: Path, chat_key: str, facts: str, *, now: float | None = None) -> None:
-    now = time.time() if now is None else now
-    try:
-        with _connect(memory_root) as conn:
-            conn.execute(
-                """
-                INSERT INTO chat_facts (chat_key, facts, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(chat_key) DO UPDATE SET
-                    facts = excluded.facts,
-                    updated_at = excluded.updated_at
-                """,
-                (chat_key, facts, now),
-            )
-            conn.commit()
-    except Exception as exc:
-        logger.warning("Failed to set chat facts for %s: %s", chat_key, exc)
