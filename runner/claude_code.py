@@ -21,7 +21,7 @@ from conveyor.agents.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.attachments import attachments_root, prompt_images
 from runner.core import CodexRunner
-from runner.types import Job, JobMode, ProgressCallback, StreamedProse
+from runner.types import Job, JobMode, ProgressCallback, RedactedProseBuffer, StreamedProse
 
 
 MAX_CLAUDE_STREAM_LINE = 1_000_000
@@ -37,6 +37,10 @@ class _ClaudeEvent:
     kind: str = ""
     payload: dict[str, Any] | None = None
     tool_call_id: str | None = None
+    # Raw streamed text, never shown or logged. The reader redacts it once
+    # the whole word has arrived, because a secret can be split across two
+    # text_delta pieces.
+    delta: str = ""
 
 
 class ClaudeCodeBackend(CodexRunner):
@@ -132,65 +136,90 @@ class ClaudeCodeBackend(CodexRunner):
         async def read_stdout() -> None:
             nonlocal final_text
             logged_bytes = 0
+            # The reader stores the delta's assistant.delta event itself, so
+            # progress() must not store it again. The buffer holds the last
+            # unfinished word back: a secret split across two text_delta
+            # pieces is only recognisable once the whole word has arrived.
+            prose = RedactedProseBuffer()
+
+            def emit_delta(text: str) -> None:
+                if not text or not job.external_id:
+                    return
+                try:
+                    emit_event(
+                        self.settings, "assistant.delta", str(job.external_id),
+                        {"text": text},
+                    )
+                except Exception:
+                    # Event replay must never break provider execution.
+                    pass
+
             with job.log_path.open("ab") as log_file:
-                while True:
-                    try:
-                        line = await process.stdout.readline()
-                    except (ValueError, asyncio.LimitOverrunError):
-                        job.error = "Claude output event exceeded the safe size limit."
-                        if process.returncode is None:
-                            process.terminate()
-                        return
-                    if not line:
-                        return
-                    text = line.decode("utf-8", errors="replace").strip()
-                    if not text:
-                        continue
-                    try:
-                        event = json.loads(text)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    parsed = self._parse_claude_event(event)
-                    if parsed.result:
-                        final_text = truncate(redact_text(parsed.result), 16_000)
-                    if parsed.error and not job.error:
-                        job.error = truncate(redact_text(parsed.error), 3_000)
-                    if parsed.progress:
-                        job.last_event = truncate(redact_text(parsed.progress), 1200)
-                        if parsed.kind == "assistant.delta":
-                            # The reader stores the delta's assistant.delta
-                            # event itself, so progress() must not store it
-                            # again. A newline-only delta truncates to "".
-                            if job.last_event:
-                                await on_progress(StreamedProse(job.last_event))
-                        else:
-                            await on_progress(job.last_event)
-                    if parsed.kind and job.external_id:
+                try:
+                    while True:
                         try:
-                            emit_event(
-                                self.settings,
-                                parsed.kind,
-                                str(job.external_id),
-                                parsed.payload or {},
-                                tool_call_id=parsed.tool_call_id,
-                            )
-                        except Exception:
-                            # Event replay must never break provider execution.
-                            pass
-                    safe_record = self._safe_log_record(parsed)
-                    if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
-                        encoded = (json.dumps(
-                            safe_record, ensure_ascii=False, separators=(",", ":")
-                        ) + "\n").encode("utf-8")
-                        remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
-                        if len(encoded) <= remaining:
-                            log_file.write(encoded)
-                            log_file.flush()
-                            logged_bytes += len(encoded)
-                        else:
-                            logged_bytes = MAX_CLAUDE_LOG_BYTES
+                            line = await process.stdout.readline()
+                        except (ValueError, asyncio.LimitOverrunError):
+                            job.error = "Claude output event exceeded the safe size limit."
+                            if process.returncode is None:
+                                process.terminate()
+                            return
+                        if not line:
+                            return
+                        text = line.decode("utf-8", errors="replace").strip()
+                        if not text:
+                            continue
+                        try:
+                            event = json.loads(text)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        parsed = self._parse_claude_event(event)
+                        if parsed.result:
+                            final_text = truncate(redact_text(parsed.result), 16_000)
+                        if parsed.error and not job.error:
+                            job.error = truncate(redact_text(parsed.error), 3_000)
+                        if parsed.progress:
+                            job.last_event = truncate(redact_text(parsed.progress), 1200)
+                            if parsed.kind == "assistant.delta":
+                                # A newline-only delta truncates to "".
+                                if job.last_event:
+                                    await on_progress(StreamedProse(job.last_event))
+                            else:
+                                await on_progress(job.last_event)
+                        if parsed.kind == "assistant.delta":
+                            emit_delta(prose.feed(parsed.delta))
+                        elif parsed.kind:
+                            # Keep the prose held back ahead of this event.
+                            emit_delta(prose.flush())
+                            if job.external_id:
+                                try:
+                                    emit_event(
+                                        self.settings,
+                                        parsed.kind,
+                                        str(job.external_id),
+                                        parsed.payload or {},
+                                        tool_call_id=parsed.tool_call_id,
+                                    )
+                                except Exception:
+                                    # Event replay must never break provider execution.
+                                    pass
+                        safe_record = self._safe_log_record(parsed)
+                        if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
+                            encoded = (json.dumps(
+                                safe_record, ensure_ascii=False, separators=(",", ":")
+                            ) + "\n").encode("utf-8")
+                            remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
+                            if len(encoded) <= remaining:
+                                log_file.write(encoded)
+                                log_file.flush()
+                                logged_bytes += len(encoded)
+                            else:
+                                logged_bytes = MAX_CLAUDE_LOG_BYTES
+                finally:
+                    # The tail of the text must survive EOF or cancellation.
+                    emit_delta(prose.flush())
 
         async def read_stderr() -> None:
             nonlocal stderr_bytes
@@ -252,7 +281,10 @@ class ClaudeCodeBackend(CodexRunner):
                 # No truncate(): it strips, and leading spaces or a newline-only
                 # delta are part of the streamed text.
                 text = redact_text(delta["text"])[:1200]
-                return _ClaudeEvent(text, kind="assistant.delta", payload={"text": text})
+                return _ClaudeEvent(
+                    text, kind="assistant.delta", payload={"text": text},
+                    delta=delta["text"],
+                )
             # thinking_delta and signature_delta are deliberately not surfaced.
             return _ClaudeEvent()
 

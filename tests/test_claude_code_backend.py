@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import faulthandler
 import io
+import json
 import os
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -12,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from conveyor.core.config import Settings
+from conveyor.core.redaction import redact_text
 from runner.claude_code import ClaudeCodeBackend
 from runner.providers import create_agent_backend
 from runner.types import Job, JobMode, JobState, StreamedProse
@@ -210,6 +213,52 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             log = job.log_path.read_text(encoding="utf-8")
             self.assertIn('"text":" checked"', log)
             self.assertIn('"text":" login file."', log)
+
+    def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
+        pieces = ["先看这个密钥 ", "sk-ab", "cdefghijklmnopqrstuvwxyz0123", " 然后继续"]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-split-secret"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"pieces = {pieces!r}\n"
+                "for piece in pieces:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                f"'result': {full!r}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-split-secret", JobMode.FIX, "check", "unused", external_id="queue-2")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            async def run() -> None:
+                async def on_progress(_value: str) -> None:
+                    pass
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            conn = sqlite3.connect(_settings(root).codex_memory_root / "state" / "job_queue.sqlite3")
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM agent_events WHERE job_id = ? "
+                    "AND kind = 'assistant.delta' ORDER BY sequence",
+                    ("queue-2",),
+                ).fetchall()
+            finally:
+                conn.close()
+            stored = "".join(json.loads(row[0])["text"] for row in rows)
+            self.assertEqual(stored, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", stored)
 
     def test_full_fix_lifecycle_isolated_until_apply_and_discard(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

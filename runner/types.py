@@ -33,6 +33,40 @@ class StreamedProse(str):
     """Progress text whose assistant.delta event the runner stores itself."""
 
 
+class RedactedProseBuffer:
+    """Redacts streamed prose as it arrives, keeping the last word back.
+
+    A secret split across two pieces is only recognisable once its whole word
+    has arrived, so the text after the last whitespace waits for the next
+    piece, a flush, or the cap. The cap matters for text without spaces
+    (Chinese, long URLs): past it everything but the last 200 characters is
+    released so the stream keeps moving.
+    """
+
+    MAX_HELD_CHARS = 400
+    KEEP_CHARS = 200
+
+    def __init__(self) -> None:
+        self._pending = ""
+
+    def feed(self, text: str) -> str:
+        """Add a piece and return the redacted text that is safe to store now."""
+        self._pending += text
+        cut = len(self._pending)
+        while cut and not self._pending[cut - 1].isspace():
+            cut -= 1
+        if len(self._pending) - cut > self.MAX_HELD_CHARS:
+            cut = len(self._pending) - self.KEEP_CHARS
+        ready = self._pending[:cut]
+        self._pending = self._pending[cut:]
+        return redact_text(ready)
+
+    def flush(self) -> str:
+        """Return the held-back text, redacted, and forget it."""
+        pending, self._pending = self._pending, ""
+        return redact_text(pending)
+
+
 DEFAULT_CODEX_SANDBOX = "workspace-write"
 
 

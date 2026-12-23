@@ -21,7 +21,14 @@ from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path
 from runner.operators import run as _run_ops
-from runner.types import DESTRUCTIVE_CONFIRM_TAG, Job, JobMode, ProgressCallback, StreamedProse  # tag re-exported
+from runner.types import (
+    DESTRUCTIVE_CONFIRM_TAG,  # tag re-exported
+    Job,
+    JobMode,
+    ProgressCallback,
+    RedactedProseBuffer,
+    StreamedProse,
+)
 
 from runner.pi_child_env import (
     _EMPTY_PI_MODELS_JSON,
@@ -120,6 +127,10 @@ class _PiEvent:
     # "💭 thinking..." chain in ``read_stdout`` so a long think still shows
     # liveness. Reasoning content must never be shown or logged.
     thinking: bool = False
+    # Raw streamed text, never shown or logged. The reader redacts it once
+    # the whole word has arrived (RedactedProseBuffer), because a secret can
+    # be split across two deltas.
+    delta: str = ""
 
 
 class PiBackend(CodexRunner):
@@ -328,17 +339,29 @@ class PiBackend(CodexRunner):
             logged_bytes = 0
             streamed_text = ""
             last_delta_emit = 0.0
-            # Raw assistant.delta texts not yet stored. progress() no longer
-            # stores the cumulative snapshot, so the reader batches the raw
-            # pieces into one event per throttle tick (and on the way out).
-            delta_texts: list[str] = []
+            # Assistant prose not yet stored. progress() no longer stores the
+            # cumulative snapshot, so the reader batches the raw pieces into
+            # one event per throttle tick (and on the way out). The buffer
+            # holds the last unfinished word back: a secret split across two
+            # deltas is only recognisable once the whole word has arrived.
+            prose = RedactedProseBuffer()
+            ready_texts: list[str] = []
 
-            def flush_delta_texts() -> None:
-                """Store the delta text collected since the last flush as one event."""
-                if not delta_texts:
+            def flush_delta_texts(final: bool = True) -> None:
+                """Store the delta text collected since the last flush as one event.
+
+                Only a final flush (end of stream, or before a tool label /
+                other event) releases the held-back word; the throttled flush
+                keeps it for the next delta.
+                """
+                if final:
+                    tail = prose.flush()
+                    if tail:
+                        ready_texts.append(tail)
+                if not ready_texts:
                     return
-                text = redact_text("".join(delta_texts))
-                delta_texts.clear()
+                text = "".join(ready_texts)
+                ready_texts.clear()
                 if not job.external_id:
                     return
                 try:
@@ -522,11 +545,14 @@ class PiBackend(CodexRunner):
                         if parsed.kind == "assistant.delta" and parsed.progress:
                             streamed_text = (streamed_text + parsed.progress)[-MAX_PI_PROGRESS_CHARS:]
                             job.last_event = redact_text(streamed_text)[-1200:]
-                            delta_texts.append(parsed.progress)
+                            ready = prose.feed(parsed.delta)
+                            if ready:
+                                ready_texts.append(ready)
                             now_mono = time.monotonic()
                             if now_mono - last_delta_emit >= 0.12:
                                 last_delta_emit = now_mono
-                                flush_delta_texts()
+                                # Throttled flush keeps the unfinished word.
+                                flush_delta_texts(final=False)
                                 await on_progress(StreamedProse(f"{redact_text(streamed_text)} ▍"))
                         elif parsed.progress:
                             # progress() stores this label, so the prose before
@@ -758,7 +784,10 @@ class PiBackend(CodexRunner):
             ame_type = str(ame.get("type") or "")
             if ame_type == "text_delta" and isinstance(ame.get("delta"), str) and ame["delta"]:
                 text = redact_text(ame["delta"])[:1200]
-                return _PiEvent(progress=text, kind="assistant.delta", payload={"text": text})
+                return _PiEvent(
+                    progress=text, kind="assistant.delta",
+                    payload={"text": text}, delta=ame["delta"],
+                )
             # Reasoning ticks: marker only. The reasoning text is dropped on
             # purpose (never shown, never logged, never streamed as
             # progress); ``read_stdout`` uses the marker to keep the

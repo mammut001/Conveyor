@@ -22,9 +22,10 @@ from runner.pi_agent import (
     normalize_pi_model,
     pi_api_key_env,
 )
+from conveyor.core.redaction import redact_text
 from runner.operators import run as run_ops
 from runner.providers import create_agent_backend, create_runtime_runner
-from runner.types import Job, JobMode, JobState, StreamedProse
+from runner.types import Job, JobMode, JobState, RedactedProseBuffer, StreamedProse
 from conveyor.web.web_chat import WebChatPort, run_web_chat
 
 
@@ -821,6 +822,41 @@ class PiBackendTests(unittest.TestCase):
             self.assertEqual(end.kind, "")
 
 
+class RedactedProseBufferTests(unittest.TestCase):
+    """The buffer redacts what it stores and still returns every character."""
+
+    SECRET = "sk-abcdefghijklmnopqrstuvwxyz012345"
+
+    def test_secret_split_at_every_position_is_redacted(self) -> None:
+        text = f"key {self.SECRET} done"
+        for cut in range(1, len(self.SECRET)):
+            with self.subTest(cut=cut):
+                buffer = RedactedProseBuffer()
+                stored = buffer.feed(text[: cut + 4]) + buffer.feed(text[cut + 4:])
+                stored += buffer.flush()
+                self.assertNotIn("abcdefghijklmnop", stored)
+                self.assertEqual(stored, redact_text(text))
+
+    def test_text_without_spaces_is_not_held_for_ever(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed("中" * 100) for _ in range(10))
+        tail = buffer.flush()
+        self.assertGreaterEqual(len(stored), 1000 - buffer.MAX_HELD_CHARS)
+        self.assertLessEqual(len(tail), buffer.MAX_HELD_CHARS)
+        self.assertEqual(stored + tail, "中" * 1000)
+
+    def test_newline_only_pieces_survive(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = buffer.feed("第一行\n") + buffer.feed("\n") + buffer.feed("\n第二行\n")
+        self.assertEqual(stored + buffer.flush(), "第一行\n\n\n第二行\n")
+
+    def test_final_flush_returns_the_held_word_once(self) -> None:
+        buffer = RedactedProseBuffer()
+        self.assertEqual(buffer.feed("hello wor"), "hello ")
+        self.assertEqual(buffer.flush(), "wor")
+        self.assertEqual(buffer.flush(), "")
+
+
 class PiStreamedProsePersistenceTests(unittest.TestCase):
     """One assistant.delta row per batch, and the live text is not repeated."""
 
@@ -935,6 +971,33 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
             deltas = self._delta_rows(settings)
             self.assertEqual("".join(deltas), "写到一半，最后一句")
             self.assertTrue(deltas[-1].endswith("最后一句"))
+
+    def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
+        pieces = ["先看这个密钥 sk-ab", "cdefghijklmnopqrstuvwxyz0123 然后继续"]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            # The gap makes the throttle flush between the two halves, which
+            # is where a secret used to end up stored in pieces.
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-split-secret", [
+                self._delta(pieces[0]),
+                0.15,
+                self._delta(pieces[1]),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": full}]}]},
+            ]))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            stored = "".join(self._delta_rows(settings))
+            self.assertEqual(stored, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", stored)
 
     def test_progress_text_is_a_streamed_prose_marker(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
