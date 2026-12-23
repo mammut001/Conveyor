@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from uuid import uuid4
 from runner._paths import RUNNER_HOME
 from runner.attachments import prompt_images
 from runner.file_lock import file_lock, async_gate
+from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, JobState, ProgressCallback, sandbox_network_enabled
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
@@ -189,11 +191,7 @@ async def cancel(self) -> str:
     job.last_event = "cancelling"
     if not job.process:
         return f"Cancellation requested for job {job.id}."
-    job.process.terminate()
-    try:
-        await asyncio.wait_for(job.process.wait(), timeout=10)
-    except asyncio.TimeoutError:
-        job.process.kill()
+    await stop_group(job.process, 10)
     return f"Cancellation requested for job {job.id}."
 
 
@@ -366,6 +364,7 @@ async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> N
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
+        start_new_session=True,
     )
     job.process = process
     assert process.stdin is not None
@@ -377,12 +376,18 @@ async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> N
     stdout_task = asyncio.create_task(self._read_jsonl_stdout(job, process, on_progress))
     stderr_task = asyncio.create_task(self._read_stderr(job, process))
     try:
-        job.return_code = await asyncio.wait_for(process.wait(), timeout=self.settings.codex_timeout_seconds)
-    except asyncio.TimeoutError:
-        job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-        process.kill()
-        job.return_code = await process.wait()
-    await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+        try:
+            job.return_code = await asyncio.wait_for(
+                wait_leader(process), timeout=self.settings.codex_timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+            job.return_code = await stop_group(process)
+        await drain_readers([stdout_task, stderr_task])
+    finally:
+        if process.returncode is None:
+            await stop_group(process)
+        signal_group(process, signal.SIGKILL)
     job.process = None
 
 

@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ from conveyor.agents.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.attachments import attachments_root, prompt_images
 from runner.core import CodexRunner
+from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback, RedactedProseBuffer, StreamedProse
 
 
@@ -118,6 +120,7 @@ class ClaudeCodeBackend(CodexRunner):
             stderr=asyncio.subprocess.PIPE,
             env=env,
             limit=MAX_CLAUDE_STREAM_LINE,
+            start_new_session=True,
         )
         job.process = process
         assert process.stdin is not None
@@ -145,6 +148,20 @@ class ClaudeCodeBackend(CodexRunner):
             ready_texts: list[str] = []
             last_delta_emit = 0.0
 
+            def write_log_record(safe_record: dict[str, Any] | None) -> None:
+                nonlocal logged_bytes
+                if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
+                    encoded = (json.dumps(
+                        safe_record, ensure_ascii=False, separators=(",", ":")
+                    ) + "\n").encode("utf-8")
+                    remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
+                    if len(encoded) <= remaining:
+                        log_file.write(encoded)
+                        log_file.flush()
+                        logged_bytes += len(encoded)
+                    else:
+                        logged_bytes = MAX_CLAUDE_LOG_BYTES
+
             def flush_delta_texts(final: bool = True) -> None:
                 if final:
                     tail = prose.flush()
@@ -154,6 +171,7 @@ class ClaudeCodeBackend(CodexRunner):
                     return
                 text = "".join(ready_texts)
                 ready_texts.clear()
+                write_log_record({"kind": "assistant.delta", "payload": {"text": text}})
                 if not job.external_id:
                     return
                 try:
@@ -224,18 +242,7 @@ class ClaudeCodeBackend(CodexRunner):
                                 except Exception:
                                     # Event replay must never break provider execution.
                                     pass
-                        safe_record = self._safe_log_record(parsed)
-                        if safe_record and logged_bytes < MAX_CLAUDE_LOG_BYTES:
-                            encoded = (json.dumps(
-                                safe_record, ensure_ascii=False, separators=(",", ":")
-                            ) + "\n").encode("utf-8")
-                            remaining = MAX_CLAUDE_LOG_BYTES - logged_bytes
-                            if len(encoded) <= remaining:
-                                log_file.write(encoded)
-                                log_file.flush()
-                                logged_bytes += len(encoded)
-                            else:
-                                logged_bytes = MAX_CLAUDE_LOG_BYTES
+                        write_log_record(self._safe_log_record(parsed))
                 finally:
                     # The tail of the text must survive EOF or cancellation.
                     flush_delta_texts()
@@ -256,14 +263,18 @@ class ClaudeCodeBackend(CodexRunner):
         stdout_task = asyncio.create_task(read_stdout())
         stderr_task = asyncio.create_task(read_stderr())
         try:
-            job.return_code = await asyncio.wait_for(
-                process.wait(), timeout=self.settings.codex_timeout_seconds
-            )
-        except asyncio.TimeoutError:
-            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-            process.kill()
-            job.return_code = await process.wait()
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+            try:
+                job.return_code = await asyncio.wait_for(
+                    wait_leader(process), timeout=self.settings.codex_timeout_seconds
+                )
+            except asyncio.TimeoutError:
+                job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+                job.return_code = await stop_group(process)
+            await drain_readers([stdout_task, stderr_task])
+        finally:
+            if process.returncode is None:
+                await stop_group(process)
+            signal_group(process, signal.SIGKILL)
         job.process = None
 
         if final_text:
@@ -367,7 +378,9 @@ class ClaudeCodeBackend(CodexRunner):
     @staticmethod
     def _safe_log_record(parsed: _ClaudeEvent) -> dict[str, Any] | None:
         """Persist only the already-sanitized public projection of an event."""
-        if not parsed.kind:
+        # assistant.delta is logged from RedactedProseBuffer at flush time so
+        # secrets split across deltas never reach the log file.
+        if not parsed.kind or parsed.kind == "assistant.delta":
             return None
         record: dict[str, Any] = {"kind": parsed.kind}
         if parsed.payload:
