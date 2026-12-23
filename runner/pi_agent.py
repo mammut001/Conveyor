@@ -519,6 +519,7 @@ class PiBackend(CodexRunner):
                                 >= _run_ops.THINKING_THRESHOLD_SECONDS
                             ):
                                 thinking_indicator_sent = True
+                                flush_delta_texts()
                                 job.last_event = _run_ops.THINKING_INDICATOR
                                 await on_progress(_run_ops.THINKING_INDICATOR)
                         elif parsed.kind or parsed.progress or parsed.result or parsed.error:

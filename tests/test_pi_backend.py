@@ -902,13 +902,118 @@ class RedactedProseBufferTests(unittest.TestCase):
             self.assertEqual(buffer.feed("a "), "a ")
             self.assertEqual(buffer.feed("b "), "X ")
 
-    def test_text_without_spaces_is_not_held_for_ever(self) -> None:
+    def test_text_without_spaces_is_released_immediately(self) -> None:
         buffer = RedactedProseBuffer()
         stored = "".join(buffer.feed("中" * 100) for _ in range(10))
         tail = buffer.flush()
-        self.assertGreaterEqual(len(stored), 1000 - buffer.MAX_HELD_CHARS)
-        self.assertLessEqual(len(tail), buffer.MAX_HELD_CHARS)
-        self.assertEqual(stored + tail, "中" * 1000)
+        self.assertEqual(stored, "中" * 1000)
+        self.assertEqual(tail, "")
+
+    def test_secrets_inside_long_unspaced_text_and_bearer_tokens_are_redacted(self) -> None:
+        tg_token = "1234567890:AAHabcdefghijklmnopqrstuvwxyz0123"
+        gh_token = "ghp_" + "a1B2c3D4" * 5
+        long_bearer = "A" * 2603
+        cases = (
+            ("中" * 420 + f"（{tg_token}）" + "中" * 420, tg_token, 4),
+            ("中" * 420 + f"{{{gh_token}}}" + "中" * 420, gh_token, 4),
+            ('{"a":"' + "x" * 420 + '","k":"' + gh_token + '","b":"ok"}', gh_token, 4),
+            (f"Authorization: Bearer {long_bearer} done", long_bearer, 20),
+            ("password: secret!with@symbols ok", "secret!with@symbols", 3),
+            ('password: "quoted!value" ok', "quoted!value", 2),
+            ("https://example.com?access_key=中文密钥&ok=1", "中文密钥", 2),
+            ("Authorization: abc中文def ok", "abc中文def", 2),
+        )
+        for text, secret, step in cases:
+            with self.subTest(secret=secret[:16], step=step):
+                pieces = [text[i:i + step] for i in range(0, len(text), step)]
+                stored = self._stream(pieces)
+                self.assertEqual(stored, redact_text(text))
+                self.assertNotIn(secret[:12], stored)
+
+    def test_random_streaming_redaction_and_holdback(self) -> None:
+        import random
+
+        rng = random.Random(20261223)
+        cjk_chunks = ("今天天气很好，", "我先检查一下配置文件，", "然后再修改登录逻辑。", "结果如下：", "没有发现问题。")
+        eng_chunks = ("hello world ", "config.py ", "value = 42, ", "status: ok\n", "check the logs ")
+        json_chunks = ('{"a":1,"b":"测试"},', '{"msg":"完成","count":3}', '{"items":["甲","乙"]}')
+        token_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-"
+        token_chars_plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        token_tail_re = re.compile(r"[A-Za-z0-9._~+/=:-]+\Z")
+        key_re = re.compile(
+            r"(?:authorization:\s*)?bearer\s*\Z"
+            r"|authorization:\s*\Z"
+            r"|\b(?:token|secret|password|api[_-]?key)\s*(?:[:=]\s*['\"]?)?\Z"
+            r"|[?&](?:access_key|ticket)=\Z",
+            re.IGNORECASE,
+        )
+
+        def make_secret() -> tuple[str, str]:
+            length = rng.randint(20, 3000)
+            kind = rng.choice(("tg", "ghp", "sk", "bearer", "password", "query"))
+            if kind == "tg":
+                body = "".join(rng.choices(token_chars_plain, k=max(30, length)))
+                raw = f"12345678:{body}"
+                return f"（{raw}）", raw[:16]
+            if kind == "ghp":
+                body = "".join(rng.choices(token_chars_plain, k=max(20, length)))
+                raw = f"ghp_{body}"
+                return f'"{raw}"', body[:16]
+            if kind == "sk":
+                body = "".join(rng.choices(token_chars_plain, k=max(20, length)))
+                raw = f"sk-{body}"
+                return f" {raw} ", body[:16]
+            if kind == "bearer":
+                body = "".join(rng.choices(token_chars, k=length))
+                return f"Authorization: Bearer {body} end", body[:16]
+            if kind == "password":
+                body = "".join(rng.choices(token_chars_plain + "!@", k=min(length, 200)))
+                return f"password: {body} ok", body[:12]
+            body = "".join(rng.choices(token_chars_plain, k=min(length, 200)))
+            return f"https://example.com?access_key={body}&ok=1", body[:12]
+
+        for case_idx in range(600):
+            parts: list[str] = []
+            secrets: list[str] = []
+            include_secret = (case_idx % 2 == 0)
+            for _ in range(rng.randint(2, 6)):
+                parts.append(rng.choice(cjk_chunks + eng_chunks + json_chunks))
+            if include_secret:
+                wrapped, needle = make_secret()
+                pos = rng.randint(0, len(parts))
+                parts.insert(pos, wrapped)
+                secrets.append(needle)
+            elif rng.random() < 0.3:
+                # Non-secret long token run (up to 3000 chars) to test holdback bound.
+                parts.append(" " + "z" * rng.randint(20, 3000) + " ")
+            text = "".join(parts)
+            piece_size = rng.randint(1, 50)
+            buffer = RedactedProseBuffer()
+            out_parts: list[str] = []
+            seen_so_far = ""
+            for i in range(0, len(text), piece_size):
+                piece = text[i:i + piece_size]
+                seen_so_far += piece
+                out_parts.append(buffer.feed(piece))
+                held = len(buffer._line) - buffer._cut
+                line = seen_so_far.rsplit("\n", 1)[-1]
+                # When no non-token secret value is open, held text must never
+                # exceed the trailing token run plus its preceding key context.
+                tok = token_tail_re.search(line)
+                tok_start = tok.start() if tok else len(line)
+                key = key_re.search(line, 0, tok_start)
+                bound = len(line) - (key.start() if key else tok_start)
+                if not include_secret:
+                    self.assertLessEqual(held, bound, (case_idx, line[tok_start - 30:]))
+            out_parts.append(buffer.flush())
+            stored = "".join(out_parts)
+            expected = redact_text(text)
+            if not include_secret:
+                self.assertEqual(stored, expected, f"case {case_idx}")
+            else:
+                for needle in secrets:
+                    self.assertNotIn(needle, stored, f"case {case_idx}")
+                self.assertEqual(stored, expected, f"case {case_idx}")
 
     def test_newline_only_pieces_survive(self) -> None:
         buffer = RedactedProseBuffer()
@@ -1063,6 +1168,38 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
             stored = "".join(self._delta_rows(settings))
             self.assertEqual(stored, redact_text(full))
             self.assertNotIn("abcdefghijklmnop", stored)
+
+    def test_thinking_indicator_flushes_held_prose_first(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            events = [
+                self._delta("the config "),
+                self._delta("file."),
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_start"}},
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "secret"}},
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_end"}},
+                self._delta("after"),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": "the config file.after"}]}]},
+            ]
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-think-order", events))
+            job = self._job(tmp, settings)
+
+            from conveyor.agents.agent_events import emit_event
+
+            async def on_progress(text: str) -> None:
+                if not isinstance(text, StreamedProse):
+                    emit_event(settings, "assistant.delta", str(job.external_id), {"text": text})
+
+            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            self.assertEqual(
+                "".join(self._delta_rows(settings)),
+                "the config file." + run_ops.THINKING_INDICATOR + "after",
+            )
 
     def test_progress_text_is_a_streamed_prose_marker(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
