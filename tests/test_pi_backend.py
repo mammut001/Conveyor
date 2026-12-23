@@ -837,6 +837,71 @@ class RedactedProseBufferTests(unittest.TestCase):
                 self.assertNotIn("abcdefghijklmnop", stored)
                 self.assertEqual(stored, redact_text(text))
 
+    # (text, secret value, words that must survive)
+    LABELLED = (
+        ("password: hunter2secret ok", "hunter2secret", ("password", "ok")),
+        ("Authorization: Bearer abcdefghijklmnop1234 ok", "abcdefghijklmnop1234", ("Authorization", "ok")),
+        ("API_KEY = sk-abcdefghijklmnopqrstuvwxyz123456 done", "abcdefghijklmnop", ("API_KEY", "done")),
+        ("use sk-abcdefghijklmnopqrstuvwxyz123456 now", "abcdefghijklmnop", ("use", "now")),
+        (
+            "password: hunter2secret ok\nthen Bearer abcdefghijklmnop1234 end\n",
+            "hunter2secret",
+            ("password", "ok", "then", "end"),
+        ),
+    )
+
+    @staticmethod
+    def _stream(pieces: list[str]) -> str:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed(piece) for piece in pieces)
+        return stored + buffer.flush()
+
+    def test_secret_labelled_by_the_words_before_it_is_redacted(self) -> None:
+        for text, secret, words in self.LABELLED:
+            splits = [[text[:cut], text[cut:]] for cut in range(len(text) + 1)]
+            for pieces in [*splits, list(text)]:
+                with self.subTest(text=text, pieces=pieces[:2]):
+                    stored = self._stream(pieces)
+                    self.assertNotIn(secret, stored)
+                    self.assertNotIn("abcdefghijklmnop1234", stored)
+                    for word in words:
+                        self.assertIn(word, stored)
+                    self.assertEqual(stored, redact_text(text))
+
+    def test_prose_comes_out_unchanged(self) -> None:
+        for text in ("今天天气很好，我们去公园玩。\n\n第二段 has English too.\n  indented\n", "Plain words, one by one.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._stream(list(text)), text)
+                self.assertEqual(self._stream([text[:7], text[7:]]), text)
+
+    def test_long_paragraph_starts_to_come_out_before_it_ends(self) -> None:
+        buffer = RedactedProseBuffer()
+        paragraph = "lorem ipsum dolor sit amet " * 400
+        stored = "".join(buffer.feed(paragraph[i:i + 10]) for i in range(0, len(paragraph), 10))
+        self.assertGreater(len(stored), len(paragraph) // 2)
+        self.assertEqual(stored + buffer.flush(), paragraph)
+
+    def test_context_stays_bounded_on_a_long_line(self) -> None:
+        seen: list[int] = []
+
+        def counting_redact(text: str) -> str:
+            seen.append(len(text))
+            return redact_text(text)
+
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", counting_redact):
+            for _ in range(2000):
+                buffer.feed("word ")
+        self.assertLessEqual(max(seen), buffer.CONTEXT_CHARS + len("word "))
+
+    def test_changed_redaction_is_never_repeated(self) -> None:
+        # Redaction that rewrites text released earlier: only the part after
+        # the common prefix comes out.
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", lambda text: text.replace("a b", "X")):
+            self.assertEqual(buffer.feed("a "), "a ")
+            self.assertEqual(buffer.feed("b "), "X ")
+
     def test_text_without_spaces_is_not_held_for_ever(self) -> None:
         buffer = RedactedProseBuffer()
         stored = "".join(buffer.feed("中" * 100) for _ in range(10))
