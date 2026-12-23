@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,7 @@ from conveyor.agents.supervisor.runtime import tasks as runtime_tasks
 from conveyor.agents.supervisor.service import repositories as svc_repos
 from conveyor.agents.supervisor.service import scoped_tasks as svc_scoped
 from conveyor.core.config import Settings
+from tests.supervisor_patch_helpers import patch_get_executor
 
 
 def _make_settings(tmp: Path) -> Settings:
@@ -147,7 +149,10 @@ class ClaimTaskIdlePrecheckTests(unittest.TestCase):
 
     def test_claim_task_claims_queued_task_after_precheck(self) -> None:
         task = ags.create_task(self.settings, goal="run me", repo_path=str(self.repo), base_sha=self.head)
-        ags.queue_task(self.settings, task["id"], worktree_path=str(self.wt))
+        # Keep queue_task independent of which agent CLIs are installed locally.
+        stub = SimpleNamespace(available=lambda: (True, "ok"))
+        with patch_get_executor(lambda _settings, _name: stub):
+            ags.queue_task(self.settings, task["id"], worktree_path=str(self.wt))
 
         claimed = ags.claim_task(self.settings)
         self.assertIsNotNone(claimed)
