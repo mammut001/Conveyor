@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from conveyor.core.config import load_settings  # noqa: E402
-from handlers import dispatch  # noqa: E402
+from handlers.dispatch import dispatch  # noqa: E402
 from channel.types import InboundMessage  # noqa: E402
 from runner import CodexRunner  # noqa: E402
 from scripts.harness_common import CheckResult, print_results  # noqa: E402

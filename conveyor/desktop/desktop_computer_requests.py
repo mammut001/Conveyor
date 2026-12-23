@@ -78,7 +78,7 @@ from conveyor.desktop.desktop_computer_util import (
     _truncate_text,
     _utc_now,
 )
-from runner.file_lock import file_lock
+from conveyor.core.file_lock import file_lock
 
 _lock = threading.Lock()
 

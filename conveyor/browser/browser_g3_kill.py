@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from personal_tools.browser_read import _db
+from conveyor.browser.browser_read_store import _db
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied
 
 

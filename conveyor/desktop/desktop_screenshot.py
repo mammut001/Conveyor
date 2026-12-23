@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from conveyor.core.atomic_file import write_text_atomic
 from conveyor.core.config import Settings
 
 logger = logging.getLogger("conveyor.desktop_screenshot")
@@ -257,10 +258,8 @@ def validate_helper_payload(
 
 def _write_metadata_atomic(metadata_path: Path, metadata: dict) -> None:
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = metadata_path.with_name(metadata_path.name + ".tmp")
     payload = json.dumps(metadata, indent=2, sort_keys=True) + "\n"
-    tmp_path.write_text(payload, encoding="utf-8")
-    os.replace(tmp_path, metadata_path)
+    write_text_atomic(metadata_path, payload)
 
 
 def write_screenshot_metadata(

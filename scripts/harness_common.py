@@ -220,7 +220,7 @@ def check_pi_backend(settings: Settings) -> list[CheckResult]:
     else:
         stored = ""
         try:
-            from conveyor.web.console_secrets import path_for, read_secret
+            from conveyor.core.secret_store import path_for, read_secret
 
             secrets_path = getattr(settings, "secrets_file", None)
             if secrets_path is None and getattr(settings, "codex_memory_root", None) is not None:

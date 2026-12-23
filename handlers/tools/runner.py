@@ -10,7 +10,7 @@ import logging
 
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.config import Settings
-from handlers.intent import RouteResult
+from handlers.route_result import RouteResult
 from handlers.jobs import handle_codex_job
 from handlers.tools.audit import audit_tool_event
 from handlers.tools.confirm import (

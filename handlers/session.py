@@ -155,7 +155,7 @@ def append_turn(
             "kind": kind,
         }
 
-        from runner.file_lock import file_lock
+        from conveyor.core.file_lock import file_lock
         filename = path.name
         lock_dir = settings.codex_memory_root / _SESSION_DIR / ".locks"
         lock_dir.mkdir(parents=True, exist_ok=True)

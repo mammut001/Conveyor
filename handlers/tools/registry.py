@@ -7,19 +7,12 @@ before execution (see handlers/tools/confirm.py).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 from typing import Awaitable, Callable
 
 from conveyor.core.config import Settings
+from conveyor.core.danger_level import DangerLevel
 
 ToolExecutor = Callable[[Settings, str], Awaitable[str]]
-
-
-class DangerLevel(str, Enum):
-    READ = "read"           # safe: host snapshots, logs tail, git status
-    WRITE_SAFE = "write_safe"  # mutates state but low-risk/soft: audit, no confirmation
-    WRITE = "write"         # mutates state: restart service, apply changes
-    DESTRUCTIVE = "destructive"  # irreversible: clean, discard
 
 
 @dataclass(frozen=True)

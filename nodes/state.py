@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 import threading
 from pathlib import Path
 from typing import Any
 
+from conveyor.core.atomic_file import write_text_atomic
 from conveyor.core.config import Settings
 from nodes.types import (
     DESKTOP_DIRECT_CAPABILITIES,
@@ -78,21 +78,7 @@ def save_desktop_state(settings: Settings, state: dict[str, Any]) -> None:
     """Save the state atomically to the shared JSON file."""
     path = desktop_state_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".tmp")
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        # Avoid leaving a temp file or raising a crash if write fails
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-        raise
+    write_text_atomic(path, json.dumps(state, indent=2), fsync=True)
 
 
 def register_desktop_node(

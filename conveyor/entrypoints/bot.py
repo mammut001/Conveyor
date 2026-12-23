@@ -23,7 +23,7 @@ from channel.telegram import (
     send_text,
 )
 from conveyor.core.config import load_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from handlers.context import is_addressed_to_bot
 from handlers.onboarding import (
     operator_profile_exists,

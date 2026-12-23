@@ -4,8 +4,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 
-# ---- time helpers (copied from desktop_observe_requests for isolation) -----
-
 def _utc_now(now: datetime | None = None) -> datetime:
     if now is None:
         return datetime.now(timezone.utc)
