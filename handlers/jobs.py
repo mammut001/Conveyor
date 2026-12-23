@@ -617,8 +617,8 @@ class RecoveredOutboundPort:
                 return None
         elif self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
@@ -635,8 +635,8 @@ class RecoveredOutboundPort:
     async def send_card(self, msg: InboundMessage, card: dict, *, reply_to: str | None = None) -> str | None:
         if self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
