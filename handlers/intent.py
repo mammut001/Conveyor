@@ -11,10 +11,9 @@ coding requests.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Literal
 
 from handlers.ops import detect_ops_intent
+from handlers.route_result import RouteKind, RouteResult
 from handlers.tools.diagnose import DIAGNOSE_MODES
 from handlers.tools.registry import TOOL_REGISTRY
 
@@ -102,17 +101,6 @@ from handlers.intent_patterns import (
     _WEB_SEARCH_PATTERNS,
     _RESEARCH_PATTERNS,
 )
-
-RouteKind = Literal["deterministic", "hybrid", "llm"]
-
-
-@dataclass(frozen=True)
-class RouteResult:
-    kind: RouteKind
-    tools: tuple[str, ...] = ()
-    tool_items: tuple[tuple[str, str], ...] = ()
-    question: str = ""
-    arg: str = ""
 
 
 def is_desktop_followup(text: str) -> bool:

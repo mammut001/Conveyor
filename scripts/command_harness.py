@@ -55,7 +55,7 @@ os.environ["USER_TIMEZONE"] = "UTC"
 
 from channel import InboundMessage
 from conveyor.core.config import load_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from conveyor.core.redaction import truncate
 from runner import JobMode
 from scripts.harness_common import CheckResult, print_results

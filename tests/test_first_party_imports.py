@@ -256,5 +256,48 @@ class StoreImportLayerTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), "[]", "store import pulled in runner")
 
 
+def _run_python(code: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), CONVEYOR_ENV_FILE=os.devnull)
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+class HandlerPackageImportTests(unittest.TestCase):
+    def test_context_import_does_not_load_runner_or_dispatch(self) -> None:
+        proc = _run_python(
+            "import sys\n"
+            "import handlers.context\n"
+            "print(sorted(m for m in sys.modules if m == 'handlers.dispatch'\n"
+            "             or m == 'runner' or m.startswith('runner.')))"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertEqual(proc.stdout.strip(), "[]", "context import pulled in the bot")
+
+    def test_web_console_import_keeps_job_start_callback(self) -> None:
+        proc = _run_python(
+            "from conveyor.entrypoints import web_console\n"
+            "from handlers.job_queue import get_job_queue\n"
+            "print(get_job_queue()._start_callback is not None)"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertEqual(proc.stdout.strip(), "True", "queued jobs would never start")
+
+    def test_intent_modules_import_alone(self) -> None:
+        for module in ("handlers.intent", "handlers.intent_args"):
+            with self.subTest(module=module):
+                proc = _run_python(
+                    f"import sys\nimport {module}\n"
+                    "print('handlers.dispatch' in sys.modules)"
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+                self.assertEqual(proc.stdout.strip(), "False", f"{module} loaded dispatch")
+
+
 if __name__ == "__main__":
     unittest.main()

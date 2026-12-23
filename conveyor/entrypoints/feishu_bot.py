@@ -29,7 +29,7 @@ from channel.feishu_cards import action_to_command, extract_card_action
 from channel.feishu_audio import audio_enabled, handle_audio, is_audio_message
 from channel.types import InboundMessage
 from conveyor.core.config import load_feishu_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from handlers.context import is_addressed_to_bot
 from handlers.tools.runner import cancel_pending, execute_confirmed
 from conveyor.core.logging_setup import configure_logging
