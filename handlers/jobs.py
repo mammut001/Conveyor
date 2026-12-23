@@ -278,6 +278,21 @@ async def _wait_with_quota_retry(
     return job
 
 
+def _record_job_error(
+    port: OutboundPort,
+    msg: InboundMessage,
+    queue_job_id: str | None,
+    body: str,
+    text: str,
+) -> None:
+    record_task_turn = getattr(port, "record_task_turn", None)
+    if record_task_turn is not None and queue_job_id:
+        try:
+            record_task_turn(msg, queue_job_id, body, text)
+        except Exception:
+            logger.exception("Could not persist task error to transcript store")
+
+
 @scoped_job
 async def _execute_codex_job(
     msg: InboundMessage,
@@ -289,6 +304,10 @@ async def _execute_codex_job(
     queue_job_id: str | None = None,
 ) -> None:
     """Execute a Codex job directly (not through queue)."""
+    if queue_job_id and getattr(port, "record_task_turn", None) is not None:
+        defer = getattr(port, "defer_to_task_turn", None)
+        if defer is not None:
+            defer()
     from conveyor.agents import agent_context
     if agent_context.enabled(runner.settings):
         try:
@@ -302,6 +321,7 @@ async def _execute_codex_job(
                 await get_job_queue().mark_running_failed(
                     "agent identity denied", queue_job_id)
             await port.reply(msg, "agent identity denied")
+            _record_job_error(port, msg, queue_job_id, body, "agent identity denied")
             return
     # Each lane has its own runner, so jobs of different agents can overlap
     # and "the current job" means this conversation's.
@@ -336,17 +356,19 @@ async def _execute_codex_job(
         from handlers.job_queue import get_job_queue
         await get_job_queue().mark_running_failed(str(exc), queue_job_id)
         redacted_exc = redact_text(str(exc))
+        err_text = f"现在不能开始：{truncate(redacted_exc, 1200)}"
         if msg.channel == "feishu" and hasattr(port, "send_card"):
             try:
                 from channel.feishu_cards import job_failed_card
                 await port.send_card(msg, job_failed_card(
                     job_id="(start-failed)",
-                    error=f"现在不能开始：{truncate(redacted_exc, 1200)}",
+                    error=err_text,
                 ))
                 return
             except Exception:
                 pass
-        await port.reply(msg, f"现在不能开始：{truncate(redacted_exc, 1200)}")
+        await port.reply(msg, err_text)
+        _record_job_error(port, msg, queue_job_id, body, err_text)
         return
 
     _bind_job(queue_job_id, job, runner)

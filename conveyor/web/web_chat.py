@@ -310,9 +310,12 @@ def _goal_web_driver(msg: InboundMessage, settings: Any, runner: Any) -> Any:
     from conveyor.web.console.outbound import WebOutbound
 
     durable = session_identity(msg.channel, msg.chat_id, msg.operator_id)
-    notifier = WebOutbound(settings, durable)
 
     async def notify(text: str) -> None:
+        # One port per notice so every round and the closing report are saved,
+        # including repeated text, without re-saving the /goal user row.
+        notifier = WebOutbound(settings, durable)
+        notifier._user_persisted = True
         await notifier.reply(msg, text)
 
     def port_factory(prompt: str) -> Any:
