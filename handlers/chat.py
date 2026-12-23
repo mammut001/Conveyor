@@ -198,6 +198,14 @@ def _provider_error_text(exc: Exception) -> str:
     return redact_text(str(exc).strip())[:200] or type(exc).__name__
 
 
+async def _deliver_final(port: OutboundPort, msg: InboundMessage, placeholder: str, text: str) -> bool:
+    """Deliver the answer. Ports that must tell an answer from a status line
+    get an explicit call; the rest edit the placeholder as before."""
+    if callable(getattr(type(port), "deliver_final", None)):
+        return await port.deliver_final(msg, placeholder, text)
+    return await port.edit_progress(msg, placeholder, text)
+
+
 async def _chat_tier_failed(
     msg: InboundMessage, port: OutboundPort, placeholder: str | None, exc: Exception,
 ) -> tuple[ChatOutcome, "Checked"]:
@@ -462,7 +470,7 @@ async def ask_chat(
     needs_deep = checked.confidence == "low" or unverified
     deep = await deep_hint(msg.channel, settings) if needs_deep else ""
     final = finalize(checked, time_sensitive_unverified=unverified, deep=deep)
-    delivered = bool(placeholder) and await port.edit_progress(msg, placeholder, final)
+    delivered = bool(placeholder) and await _deliver_final(port, msg, placeholder, final)
     if not delivered:
         await port.send_new(msg, final)
     user_turn = question.strip() or "(sent without text)"

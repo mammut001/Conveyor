@@ -125,10 +125,18 @@ def _prompt(context: ContextTypes.DEFAULT_TYPE) -> str:
     return " ".join(context.args or []).strip()
 
 
+def _prompt_text(update: Update) -> str:
+    # Text after the command, as typed: context.args would flatten newlines
+    # and indentation. Also covers "/cmd@botname".
+    message = update.effective_message
+    parts = ((message.text if message else "") or "").strip().split(None, 1)
+    return parts[1].strip() if len(parts) > 1 else ""
+
+
 async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
-    prompt = _prompt(context)
+    prompt = _prompt_text(update)
     if not prompt:
         await _reply(update, "Usage: /run <prompt>")
         return
@@ -139,7 +147,7 @@ async def run_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def fix_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
-    prompt = _prompt(context)
+    prompt = _prompt_text(update)
     if not prompt:
         await _reply(update, "Usage: /fix <prompt>")
         return
@@ -410,6 +418,16 @@ async def onboard_style_button(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def onboard_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not await _guard(update):
+        return ConversationHandler.END
+    # Write the default profile so the first-run nudge stops; keep an existing one.
+    if not operator_profile_exists(settings):
+        save_operator_profile(settings, {
+            "operator_name": settings.operator_name,
+            "operator_language": settings.operator_language,
+            "operator_style": settings.operator_style,
+            "operator_standing": settings.operator_standing,
+        })
     await _reply(update, "Onboarding 取消。继续用 .env 默认值。")
     return ConversationHandler.END
 
@@ -585,18 +603,8 @@ async def deep_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if query is None:
         return
     await query.answer()
-    user = update.effective_user
-    chat = update.effective_chat
-    inbound = InboundMessage(
-        channel="telegram",
-        operator_id=str(getattr(user, "id", "") or ""),
-        chat_id=str(getattr(chat, "id", "") or ""),
-        message_id=str(getattr(query.message, "message_id", "") or "") if query.message else None,
-        text="/deep",
-        chat_type="p2p" if getattr(chat, "type", None) == "private" else "group",
-        raw=update,
-    )
-    await dispatch(inbound, make_outbound(update), settings, runner)
+    # Same scoped chat id (forum topics included) as the question it belongs to.
+    await dispatch(_inbound(update, text="/deep"), make_outbound(update), settings, runner)
 
 
 async def agent_switcher_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -807,7 +815,7 @@ async def text_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def memo_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
-    prompt = _prompt(context)
+    prompt = _prompt_text(update)
     if not prompt:
         await _reply(update, "Usage: /memo <something to remember>")
         return
@@ -1116,6 +1124,8 @@ def main() -> None:
             fallbacks=[CommandHandler("skip", onboard_cancel)],
         )
     )
+    # /skip outside the questionnaire (the first-run prompts offer it).
+    application.add_handler(CommandHandler("skip", onboard_cancel))
     application.add_handler(CommandHandler("profile", profile_cmd))
     application.add_handler(CommandHandler("agentstatus", agent_status_cmd))
     application.add_handler(CallbackQueryHandler(agent_switcher_callback, pattern=r"^acs:"))

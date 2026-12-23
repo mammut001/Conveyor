@@ -287,6 +287,24 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(messages[1]["role"], "assistant")
         self.assertEqual(messages[1]["text"], "Hello from Conveyor!")
 
+    def test_answer_starting_with_a_progress_emoji_is_an_answer(self):
+        self.settings.chat_tools_enabled = False
+
+        async def fake_stream_chat(_config, _messages):
+            yield "🔧 先断电，再拧螺丝。"
+
+        with patch("runner.chat_client.stream_chat", side_effect=fake_stream_chat):
+            status, events = self.request_sse("/api/chat", {"message": "怎么换灯泡"})
+
+        self.assertEqual(status, 200)
+        answers = [e[1]["text"] for e in events if e[0] == "message"]
+        self.assertEqual(answers, ["🔧 先断电，再拧螺丝。"])
+        session_id = events[0][1]["session_id"]
+        _, history_body = self.request("GET", f"/api/chat/history?session_id={session_id}")
+        self.assertEqual(
+            [m["text"] for m in history_body["messages"]], ["怎么换灯泡", "🔧 先断电，再拧螺丝。"],
+        )
+
     def test_agent_answer_after_turn_timeout_is_saved_and_not_retryable(self):
         """A handed-off job outlives the 180s turn; its answer must still land in history."""
         import asyncio

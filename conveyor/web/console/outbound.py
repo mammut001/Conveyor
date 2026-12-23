@@ -143,6 +143,11 @@ class WebOutbound:
         self._persist_turn(msg, text, kind="chat")
         return True
 
+    async def deliver_final(self, msg: InboundMessage, _placeholder_id: str, text: str) -> bool:
+        if not self.is_codex:
+            self._persist_turn(msg, text, kind="chat")
+        return True
+
     async def reply_with_buttons(self, msg: InboundMessage, text: str, _buttons: list[list[dict]]) -> str | None:
         return await self.reply(msg, text)
 
