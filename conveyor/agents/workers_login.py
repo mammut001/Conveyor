@@ -163,8 +163,13 @@ class WorkerLoginSession:
             self.cancelled = True
             self.state = "failed"
             self.message = "已取消"
-            fd = self.master_fd
-            self.master_fd = None
+            # Reader thread owns master_fd. Closing it here lets the number be
+            # reused under the reader's os.read.
+            fd = None
+            thread = self.thread
+            if thread is None or not thread.is_alive():
+                fd = self.master_fd
+                self.master_fd = None
             proc = self.proc
 
         if fd is not None:
@@ -231,6 +236,10 @@ def _reader_loop(session: WorkerLoginSession) -> None:
             try:
                 r, _, _ = select.select([master_fd], [], [], 0.2)
             except (OSError, ValueError):
+                break
+
+            # select can return after cancel. Do not read a number cancel released.
+            if session.cancelled:
                 break
 
             if not r:
@@ -453,14 +462,16 @@ def send_login_code(settings: Any, worker_id: str, session_id: str, code: str) -
     if session.state in ("done", "failed"):
         raise SessionInactiveError("session inactive")
 
+    write_error = None
     with session._lock:
         fd = session.master_fd
-
-    if fd is not None:
-        try:
-            os.write(fd, (valid_code + "\n").encode("utf-8"))
-        except OSError as exc:
-            logger.warning("Failed writing code to pty: %s", exc)
+        if fd is not None and not session.cancelled:
+            try:
+                os.write(fd, (valid_code + "\n").encode("utf-8"))
+            except OSError as exc:
+                write_error = exc
+    if write_error is not None:
+        logger.warning("Failed writing code to pty: %s", write_error)
 
     return session.to_dict()
 

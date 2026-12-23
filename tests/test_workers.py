@@ -981,6 +981,91 @@ class WorkersLoginUnitTests(unittest.TestCase):
                 mock_proc.terminate.assert_called()
                 os.close(test_pipe)
 
+    def test_cancel_does_not_let_reader_steal_reused_fd(self) -> None:
+        # cancel used to close master_fd after select had already reported data.
+        # The next socket with that number then lost its bytes to the old reader.
+        woke = threading.Event()
+        go = threading.Event()
+        real_select = workers_login.select.select
+
+        def wrapped_select(rlist, wlist, xlist, timeout=None):
+            ready = real_select(rlist, wlist, xlist, timeout)
+            if ready[0]:
+                woke.set()
+                go.wait(2.0)
+            return ready
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            s_master, s_slave = socket.socketpair()
+            master_fd = s_master.detach()
+            slave_fd = s_slave.detach()
+            test_pipe = os.dup(slave_fd)
+            left = right = None
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            mock_proc.wait.return_value = 0
+
+            try:
+                with patch("pty.openpty", return_value=(master_fd, slave_fd)), \
+                     patch("subprocess.Popen", return_value=mock_proc), \
+                     patch("conveyor.agents.workers.detect_worker", return_value={"installed": True, "version": "1.0", "path": "/bin/agy", "auth": "ok"}), \
+                     patch.object(workers_login, "select", SimpleNamespace(select=wrapped_select)):
+
+                    workers_login.start_login_session(settings, "agy")
+                    os.write(test_pipe, b"Visit https://example.test/login\n")
+                    self.assertTrue(woke.wait(timeout=2.0))
+
+                    original = os.fstat(master_fd)
+                    session = workers_login._active_sessions["agy"]
+                    cancel_res = session.cancel()
+                    self.assertEqual(cancel_res["state"], "failed")
+                    self.assertEqual(cancel_res["message"], "已取消")
+
+                    left, right = socket.socketpair()
+                    try:
+                        now = os.fstat(master_fd)
+                        closed_or_reused = (now.st_dev, now.st_ino) != (original.st_dev, original.st_ino)
+                    except OSError:
+                        closed_or_reused = True
+                    if closed_or_reused:
+                        # Reader still holds this number. Park the new read end on it.
+                        if left.fileno() == master_fd:
+                            left, right = right, left
+                        elif right.fileno() != master_fd:
+                            os.dup2(right.fileno(), master_fd)
+                            right.close()
+                            right = socket.socket(fileno=master_fd)
+
+                    payload = b"new-socket-payload"
+                    left.sendall(payload)
+                    go.set()
+                    session.thread.join(timeout=1.0)
+                    self.assertFalse(session.thread.is_alive())
+                    right.settimeout(0.2)
+                    try:
+                        got = right.recv(1024)
+                    except TimeoutError:
+                        got = b""
+                    self.assertEqual(got, payload)
+            finally:
+                go.set()
+                sess = workers_login._active_sessions.get("agy")
+                if sess is not None:
+                    sess.cancel()
+                for sock in (left, right):
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                try:
+                    os.close(test_pipe)
+                except OSError:
+                    pass
+                if sess is not None and sess.thread is not None:
+                    sess.thread.join(timeout=1.0)
+
     def test_login_exit_0_without_url_already_logged_in(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir))
