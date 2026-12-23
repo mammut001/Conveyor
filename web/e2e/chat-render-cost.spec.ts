@@ -304,6 +304,19 @@ async function readEvents(page: Page): Promise<RcEvents> {
   }))
 }
 
+// Sending flips `busy`, which re-renders the task_suggestion row. On a loaded machine that
+// commit can still land after resetEvents(), so wait for two equal reads before resetting.
+async function waitForRowEventsToSettle(page: Page) {
+  await expect(page.locator('.chat-thinking')).toBeVisible()
+  let previous = -1
+  let current = (await readEvents(page)).rows.length
+  while (current !== previous) {
+    previous = current
+    await page.waitForTimeout(150)
+    current = (await readEvents(page)).rows.length
+  }
+}
+
 test('typing, parent re-renders, and SSE deltas do not re-render existing rows', async ({ page }) => {
   const history = makeHistory()
   prepareSse()
@@ -359,6 +372,7 @@ test('typing, parent re-renders, and SSE deltas do not re-render existing rows',
   expect(events.rows.some(e => e.id === taskSuggestionId)).toBe(true)
 
   // 4. Live SSE delta updates: 0 list renders, 0 row renders (not even hist-1).
+  await waitForRowEventsToSettle(page)
   await resetEvents(page)
   activeSse!.write('delta', { text: '正在思考' })
   await expect(page.getByText('正在思考')).toBeVisible()
