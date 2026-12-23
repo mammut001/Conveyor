@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from conveyor.core.atomic_file import write_text_atomic
 from conveyor.core.config import Settings
 
 logger = logging.getLogger("conveyor.sentry")
@@ -133,18 +134,11 @@ class SentryState:
     def save(self, settings: Settings) -> None:
         path = settings.codex_memory_root / STATE_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
         try:
             data = asdict(self)
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path)
+            write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False))
         except Exception as exc:
             logger.error("Failed to save sentry state to %s: %s", path, exc)
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
 
     def is_effective_paused(self) -> bool:
         if not self.is_paused:
