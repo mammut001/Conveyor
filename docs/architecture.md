@@ -117,7 +117,7 @@ class OutboundPort(Protocol):
 
 ## 4. 命令表
 
-命令集中在 `handlers/commands.py` 的 `COMMAND_TABLE`，Telegram 和 Feishu 共用：
+命令表在 `handlers/commands.py` 的 `COMMAND_TABLE`，handler 在 `handlers/command_groups/`，Telegram 和 Feishu 共用：
 
 | 类别 | 命令 |
 |------|------|
@@ -134,7 +134,7 @@ class OutboundPort(Protocol):
 | **主机快照（READ）** | `/load` `/vps` `/htop` `/ps` `/disk` `/logs` `/service_status` `/git_status` |
 | **Agent 工具** | `/tools` `/diagnose [server\|bot\|logs\|quick]` `/restart telegram\|feishu\|maintain` `/audit_tools [n]` |
 
-加新命令 = 在 `COMMAND_TABLE` 加一行 + 写 handler；两侧 channel 同步。
+加新命令 = 在 `handlers/commands.py` 的 `COMMAND_TABLE` 加一行，并在 `handlers/command_groups/` 写 handler；两侧 channel 同步。
 
 Telegram 路由：`conveyor/entrypoints/bot.py` 为历史命令注册了显式 `CommandHandler`，之后挂一个
 generic `MessageHandler(filters.COMMAND, …)` fallback —— `COMMAND_TABLE`

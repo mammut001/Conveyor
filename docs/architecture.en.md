@@ -122,7 +122,7 @@ Design notes:
 
 ## 4. Command table
 
-Commands live in `handlers/commands.py` `COMMAND_TABLE` and are shared
+The command table is in `handlers/commands.py` `COMMAND_TABLE` and the handlers are in `handlers/command_groups/`. They are shared
 across Telegram and Feishu.
 
 | Category | Commands |
@@ -140,8 +140,8 @@ across Telegram and Feishu.
 | **Host ops (READ)** | `/load` `/vps` `/htop` `/ps` `/disk` `/logs` `/service_status` `/git_status` |
 | **Agent tools** | `/tools` `/diagnose [server\|bot\|logs\|quick]` `/restart telegram\|feishu\|maintain` `/audit_tools [n]` |
 
-Adding a new command = add a row to `COMMAND_TABLE` and write the
-handler. Both channels pick it up.
+Adding a new command = add a row to `COMMAND_TABLE` in `handlers/commands.py` and write the
+handler in `handlers/command_groups/`. Both channels pick it up.
 
 Telegram-only routing: `conveyor/entrypoints/bot.py` registers explicit `CommandHandler`
 entries for the legacy commands and a single generic
