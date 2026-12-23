@@ -10,6 +10,7 @@ from conveyor.agents.supervisor.merge.errors import _error
 from conveyor.core.redaction import redact_text
 
 GIT_TIMEOUT_SECONDS = 60.0
+GIT_TERMINATE_GRACE_SECONDS = 5.0
 GIT_TIMEOUT_CODE = "git_timeout"
 
 # ---------------------------------------------------------------------------
@@ -58,6 +59,41 @@ def _git_argv(path: str, args: list[str], *, config: tuple[str, ...] = ()) -> li
     return argv
 
 
+def _run_with_gentle_timeout(
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    timeout: float,
+    terminate_grace: float,
+) -> tuple[int, bytes, bytes]:
+    with subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            return proc.returncode, out, err
+        except subprocess.TimeoutExpired:
+            # Give git a chance to remove index.lock before falling back to SIGKILL.
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                proc.communicate(timeout=terminate_grace)
+            except subprocess.TimeoutExpired:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                proc.communicate()
+            raise
+
+
 def _git(
     settings: Any,
     path: str,
@@ -65,16 +101,25 @@ def _git(
     *,
     timeout: float = GIT_TIMEOUT_SECONDS,
     config: tuple[str, ...] = (),
+    terminate_grace: float = 0.0,
 ) -> tuple[int, str, str]:
     """Run one git command inside an already-validated worktree / main checkout."""
+    argv = _git_argv(path, args, config=config)
+    env = _git_env(settings)
     try:
-        proc = subprocess.run(
-            _git_argv(path, args, config=config),
-            capture_output=True,
-            env=_git_env(settings),
-            timeout=timeout,
-            check=False,
-        )
+        if terminate_grace > 0:
+            returncode, raw_out, raw_err = _run_with_gentle_timeout(
+                argv, env=env, timeout=timeout, terminate_grace=terminate_grace,
+            )
+        else:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                env=env,
+                timeout=timeout,
+                check=False,
+            )
+            returncode, raw_out, raw_err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:
         raise _error(
             HTTPStatus.GATEWAY_TIMEOUT,
@@ -91,7 +136,7 @@ def _git(
     def _decode(raw: bytes | None) -> str:
         return (raw or b"").decode("utf-8", "replace")
 
-    return proc.returncode, _decode(proc.stdout), _decode(proc.stderr)
+    return returncode, _decode(raw_out), _decode(raw_err)
 
 
 def _git_ok(settings: Any, path: str, args: list[str]) -> str:
