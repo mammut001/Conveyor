@@ -450,7 +450,9 @@ async def _spawn_cli(
                 f"timed out after {timeout_seconds}s during subprocess startup",
                 error_kind="executor_timeout",
             )
-        except OSError as exc:
+        # ValueError covers a NUL character in argv; UnicodeError (its subclass)
+        # covers a lone surrogate. Both mean the executor never started.
+        except (OSError, ValueError) as exc:
             _abort_launcher_gate(gate_w)
             gate_w = None
             if gate_r is not None:

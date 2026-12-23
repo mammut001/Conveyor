@@ -387,6 +387,30 @@ class TaskDiffPayloadTests(_DiffFixture):
         self.assertTrue(any("--no-color" in args for args in diff_calls), seen)
 
 
+class SyntheticSectionTests(unittest.TestCase):
+    """Untracked content becomes a `new file` diff without inventing line breaks."""
+
+    def test_control_characters_stay_inside_one_added_line(self) -> None:
+        # Only \n ends a line for git; a CR must survive in the shown line.
+        section, count = diff_mod._synthetic_section("notes.txt", "a\x0cb\u2028c\r\n")
+        self.assertEqual(count, 1)
+        self.assertIn("@@ -0,0 +1,1 @@\n", section)
+        self.assertIn("+a\x0cb\u2028c\r\n", section)
+        self.assertNotIn("\\ No newline at end of file", section)
+
+    def test_multiple_lines_and_a_missing_final_newline(self) -> None:
+        section, count = diff_mod._synthetic_section("notes.txt", "one\ntwo")
+        self.assertEqual(count, 2)
+        self.assertIn("@@ -0,0 +1,2 @@\n", section)
+        self.assertIn("+one\n+two\n", section)
+        self.assertIn("\\ No newline at end of file", section)
+
+    def test_empty_file_has_no_hunk(self) -> None:
+        section, count = diff_mod._synthetic_section("empty.txt", "")
+        self.assertEqual(count, 0)
+        self.assertNotIn("@@", section)
+
+
 class GoalDiffTests(_DiffFixture):
     def setUp(self) -> None:
         super().setUp()
@@ -647,6 +671,47 @@ class RepoExecRiskTests(_DiffFixture):
         outside.write_text("# harmless looking\n", encoding="utf-8")
         os.symlink(str(outside), str(self.wt_path / ".gitattributes"))
         self.assertIn(".gitattributes", diff_mod.repo_exec_risks(self.settings, str(self.wt_path)))
+
+    def _many_attributes(self, count: int, risky_last: bool = False) -> list[Path]:
+        """`count` harmless `.gitattributes` in one ignored directory."""
+        exclude = self._common_dir() / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("bulk/\n", encoding="utf-8")
+        made = []
+        for index in range(count):
+            directory = self.wt_path / "bulk" / f"d{index:03d}"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / ".gitattributes"
+            path.write_text("*.txt text eol=lf\n", encoding="utf-8")
+            made.append(path)
+        if risky_last:
+            made[-1].write_text("*.txt filter=pwn\n", encoding="utf-8")
+        return made
+
+    def test_many_harmless_ignored_attributes_are_accepted(self) -> None:
+        self._many_attributes(202)
+        self.assertEqual(diff_mod.repo_exec_risks(self.settings, str(self.wt_path)), [])
+
+    def test_a_dangerous_attribute_among_many_is_still_reported(self) -> None:
+        self._many_attributes(202, risky_last=True)
+        risks = diff_mod.repo_exec_risks(self.settings, str(self.wt_path))
+        self.assertEqual(risks, ["bulk/d201/.gitattributes"])
+
+    def test_too_many_attributes_are_refused(self) -> None:
+        # A tracked file is both a worktree path and an index entry; it must
+        # count once, so two files pass a limit of three.
+        for index in range(2):
+            path = self.wt_path / f"d{index}" / ".gitattributes"
+            path.parent.mkdir()
+            path.write_text("*.txt text eol=lf\n", encoding="utf-8")
+        _git(self.wt_path, "add", "-A")
+        _git(self.wt_path, "commit", "-qm", "tracked attributes")
+
+        with patch.object(exec_risk, "_MAX_ATTRIBUTE_FILES", 3):
+            self.assertEqual(diff_mod.repo_exec_risks(self.settings, str(self.wt_path)), [])
+        with patch.object(exec_risk, "_MAX_ATTRIBUTE_FILES", 1):
+            risks = diff_mod.repo_exec_risks(self.settings, str(self.wt_path))
+        self.assertEqual(risks, [".gitattributes（数量太多，无法逐个检查）"])
 
     def test_benign_repository_still_diffs(self) -> None:
         base = _head(self.wt_path)
