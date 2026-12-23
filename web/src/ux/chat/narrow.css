@@ -1,0 +1,143 @@
+/* ---------- Narrow screens ---------- */
+
+@media (max-width: 600px) {
+  .primary-interface .chat-conversation-picker { gap: 6px; }
+  .primary-interface .chat-picker { flex: 1 1 auto; max-width: none; }
+  .primary-interface .chat-picker-trigger { width: 100%; min-height: 40px; }
+  .primary-interface .chat-picker-trigger .chat-picker-chevron { margin-left: auto; }
+  .primary-interface .chat-new-button,
+  .primary-interface .chat-create-actions button,
+  .primary-interface .chat-picker-error button,
+  .primary-interface .chat-inline-error-actions button,
+  .primary-interface .chat-panel-container .action-row button { min-height: 40px; }
+  .primary-interface .chat-picker-option { min-height: 44px; }
+  .primary-interface .chat-create-popover { right: 0; left: auto; }
+
+  .primary-interface .chat-panel-container .event-stream { padding: 16px 12px; }
+  .primary-interface .chat-stream-content { gap: 16px; }
+  .primary-interface .chat-panel-container .transcript-message.role-user { max-width: 88%; }
+  .primary-interface .chat-panel-container .transcript-message.role-assistant > .chat-avatar { display: none; }
+  .primary-interface .chat-panel-container .chat-thinking > .chat-avatar { display: none; }
+  .primary-interface .chat-inline-error { flex-wrap: wrap; margin-left: 0; }
+  .primary-interface .chat-inline-error-actions { width: 100%; justify-content: flex-end; }
+  .primary-interface .copy-button { min-height: 32px; }
+
+  .primary-interface .chat-panel-container .composer.chat-composer { padding: 6px 12px 12px; }
+  .primary-interface .chat-discover-area.is-composer { padding: 6px 12px 2px; }
+  .primary-interface .chat-suggestion-chip { min-height: 36px; }
+  .primary-interface .chat-examples-link { min-height: 32px; }
+  .primary-interface .chat-panel-container .composer.chat-composer textarea { font-size: 16px; line-height: 24px; max-height: calc(24px * 6 + 8px); }
+  .primary-interface .chat-voice-button { width: 40px; height: 40px; }
+  .primary-interface .chat-send-button,
+  .primary-interface .chat-composer .chat-new-button { min-height: 40px; }
+  /* Free chat also puts 新会话 in this row; keep the hint on one line. */
+  .primary-interface .chat-composer-bar:has(.chat-new-button) .chat-hint-newline { display: none; }
+}
+
+/* Touch keyboards have no Shift + Enter. */
+@media (pointer: coarse) {
+  .primary-interface .chat-hint-newline { display: none; }
+}
+
+/* Phone layout (≤820px): the user bubble hugs the right edge and the composer is a plain row
+   pinned above the bottom bar by the shell. */
+@media (max-width: 820px) {
+  .primary-interface .mobile-ui .chat-panel-container .transcript-message.role-user {
+    max-width: 88%;
+    margin-left: auto;
+  }
+  .primary-interface .mobile-ui .chat-panel-container .composer.chat-composer { padding: 6px 12px 10px; }
+  .primary-interface .mobile-ui .chat-discover-area.is-composer { padding: 6px 12px 2px; }
+  .primary-interface .mobile-ui .chat-panel-container .event-stream { padding-bottom: 16px; }
+  /* The legacy ≤760px rule makes every table its own scroll box; Markdown tables already scroll
+     inside .formatted-table-scroll, so they stay real, full-width tables with a single scroll area. */
+  .primary-interface .mobile-ui .formatted-table-scroll > .formatted-table {
+    display: table;
+    max-width: none !important;
+    overflow: visible !important;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Replies drop the avatar on phones, so no avatar gutter. */
+  .primary-interface .mobile-ui .chat-panel-container .transcript-body { max-width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-interface .chat-thinking-dots i,
+  .primary-interface .chat-voice-dot { animation: none; opacity: .8; }
+}
+
+/* Character counter (shown near the 8,000 limit) and the "reply was interrupted" notice. */
+.primary-interface .chat-composer-count { margin: 0; color: #646b78; font-size: 12px; line-height: 1.4; text-align: right; font-variant-numeric: tabular-nums; }
+.primary-interface .chat-composer-count.is-limit { color: #b42318; font-weight: 600; }
+.primary-interface .chat-inline-notice { border-color: #e5e7eb; background: #f9fafb; }
+.primary-interface .chat-inline-notice .chat-inline-error-body p { color: #374151; }
+.primary-interface .chat-approval-card .chat-approval-detail { margin: 0 0 6px; }
+.primary-interface .chat-approval-card .chat-approval-detail summary { width: fit-content; color: #646b78; font-size: 12px; cursor: pointer; }
+.primary-interface .chat-approval-card .chat-approval-detail code,
+.primary-interface .chat-approval-card .chat-approval-detail p { color: #646b78; font-size: 12px; }
+.primary-interface .chat-failed-reply summary { width: fit-content; color: #646b78; font-size: 12px; cursor: pointer; }
+.primary-interface .chat-failed-reply code { display: block; color: #646b78; font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.primary-interface .chat-failed-reply .chat-open-settings-button,
+.primary-interface .chat-system-notice .chat-open-settings-button {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 1px solid #b45539;
+  border-radius: 7px;
+  background: #fff;
+  color: #a94c34;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary-interface .chat-failed-reply .chat-open-settings-button:hover,
+.primary-interface .chat-system-notice .chat-open-settings-button:hover { border-color: #a94c34; background: #fdf3f0; }
+/* A system-style notice (理解指令 is down): one muted gray line, no avatar or footer.
+ * The lasting reminder is the amber top status, so this line stays quiet. */
+.primary-interface .chat-system-notice { margin: 2px 0; }
+.primary-interface .chat-system-notice .transcript-content {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #f3f4f6;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.primary-interface .chat-system-notice .chat-open-settings-button {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #a94c34;
+  font-weight: 500;
+  text-decoration: underline;
+}
+.primary-interface .chat-system-notice .chat-open-settings-button:hover { background: none; color: #7f3420; }
+.primary-interface .chat-system-notice .transcript-content p { margin: 0; }
+
+/* Phones and touch screens: the small chat controls get a 40px tap target, and the composer folds into one compact row when there is no keyboard hint. */
+@media (max-width: 600px), (pointer: coarse) {
+  .primary-interface .chat-panel-container .chat-copy-button { min-height: 40px; min-width: 40px; }
+  .primary-interface .chat-panel-container .chat-jump-latest { min-height: 40px; }
+}
+@media (max-width: 600px) and (pointer: coarse) {
+  .primary-interface .chat-composer-hint:empty { display: none; }
+  .primary-interface .chat-composer-box:not(:has(.chat-new-button)):not(:has(.chat-composer-count)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 6px 8px;
+    padding: 6px 8px 6px 12px;
+  }
+  .primary-interface .chat-composer-box:not(:has(.chat-new-button)):not(:has(.chat-composer-count)) .chat-composer-bar {
+    justify-content: flex-end;
+  }
+}

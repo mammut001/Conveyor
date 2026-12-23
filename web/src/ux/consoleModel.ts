@@ -105,7 +105,6 @@ export type SavedProvider = {
   provider_id: string; provider_name: string; base_url: string; wire_api: 'responses' | 'chat'; env_key: string
   api_key_configured: boolean; api_key_hint: string; model: string; active: boolean
 }
-export const statusOrder = ['running', 'queued', 'interrupted', 'failed', 'cancelled', 'completed']
 
 // zh-CN times: 刚刚 / 5 分钟前 / 今天 14:05 / 昨天 14:05 / 11月3日 14:05 / 2025年11月3日 14:05
 export function formatTime(value?: string) {
