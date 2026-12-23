@@ -255,7 +255,23 @@ class SessionViewsMixin:
         return channel, operator_id, source_chat_id
 
     def archive_session(self, session_id: str) -> bool:
-        return get_transcript_store(self.settings).archive_session(session_id)
+        store = get_transcript_store(self.settings)
+        return store.archive_session(session_id) or self._hide_job_only(session_id, archive=True)
 
     def delete_session(self, session_id: str) -> bool:
-        return get_transcript_store(self.settings).delete_session(session_id)
+        store = get_transcript_store(self.settings)
+        return store.delete_session(session_id) or self._hide_job_only(session_id, archive=False)
+
+    def _hide_job_only(self, session_id: str, *, archive: bool) -> bool:
+        """Hide a job-only conversation that a newer job brought back into the list."""
+        for session in self.list_sessions(limit=200, with_refinements=False):
+            if session["id"] != session_id:
+                continue
+            return get_transcript_store(self.settings).hide_job_only_session(
+                session_id,
+                channel=str(session.get("channel") or ""),
+                operator_id=str(session.get("operator_id") or ""),
+                source_chat_id=str(session.get("source_chat_id") or ""),
+                archive=archive,
+            )
+        return False

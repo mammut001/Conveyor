@@ -559,6 +559,37 @@ class TranscriptStore(TranscriptSearchMixin):
         finally:
             conn.close()
 
+    def hide_job_only_session(
+        self, session_id: str, *, channel: str, operator_id: str, source_chat_id: str, archive: bool,
+    ) -> bool:
+        """Hide a conversation that only the queue lists, with no transcript row.
+
+        Used after a job brought it back: its row was deleted or archived before,
+        so the hide is written now, and the job is older than it.
+        """
+        conn = self._connect()
+        try:
+            with conn:
+                now = _utc_now()
+                if archive:
+                    conn.execute("DELETE FROM deleted_sessions WHERE id = ?", (session_id,))
+                    conn.execute(
+                        """INSERT INTO sessions
+                           (id, channel, operator_id, source_chat_id, title, created_at, updated_at, archived, archived_at)
+                           VALUES (?, ?, ?, ?, 'Session', ?, ?, 1, ?)
+                           ON CONFLICT(id) DO UPDATE SET archived = 1, archived_at = excluded.archived_at""",
+                        (session_id, channel, operator_id, source_chat_id, now, now, now),
+                    )
+                else:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO deleted_sessions
+                           (id, channel, operator_id, source_chat_id, deleted_at) VALUES (?, ?, ?, ?, ?)""",
+                        (session_id, channel, operator_id, source_chat_id, now),
+                    )
+                return True
+        finally:
+            conn.close()
+
     def hidden_sessions(self) -> tuple[dict[str, float | None], dict[tuple[str, str, str], float | None]]:
         """When each archived or deleted conversation was hidden, in epoch seconds.
 

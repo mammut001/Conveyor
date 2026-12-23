@@ -232,6 +232,58 @@ class WebSessionTests(unittest.TestCase):
             self.assertTrue(control.archive_session(session_id))
             self.assertEqual(control.list_sessions(), [])
 
+    def test_conversation_brought_back_by_new_job_can_be_deleted_and_archived_again(self):
+        # After a delete, a /run from the same chat lists the conversation from
+        # the queue alone. Its transcript row is gone, so the owner must still be
+        # able to hide it again.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            store = get_transcript_store(settings)
+            control = WebControl(settings, runner, queue)
+
+            def add_job(job_id, chat_id):
+                now = datetime.now(timezone.utc).isoformat()
+                connection = queue._get_conn()
+                try:
+                    with connection:
+                        connection.execute(
+                            """INSERT INTO queued_jobs
+                               (id, operator_id, channel, chat_id, mode, prompt, state,
+                                created_at, updated_at, position, metadata_json)
+                               VALUES (?, 'operator', 'telegram', ?, 'run', 'deploy now',
+                                       'running', ?, ?, 0, '{}')""",
+                            (job_id, chat_id, now, now),
+                        )
+                finally:
+                    connection.close()
+
+            session_id = session_identity("telegram", "5", "operator")
+            store.append_turn(
+                session_id, "hello", "world", channel="telegram",
+                operator_id="operator", source_chat_id="5",
+            )
+            self.assertTrue(control.delete_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+
+            add_job("q-new", "5")
+            self.assertEqual([item["id"] for item in control.list_sessions()], [session_id])
+            self.assertTrue(control.delete_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+
+            add_job("q-newer", "5")
+            self.assertEqual([item["id"] for item in control.list_sessions()], [session_id])
+            self.assertTrue(control.archive_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+
     def test_deleted_supervisor_worktree_session_is_not_recreated_by_read_poll(self) -> None:
         # The worktree listing calls insert_session_if_absent on every poll. A
         # deleted conversation must stay deleted instead of coming back empty.
