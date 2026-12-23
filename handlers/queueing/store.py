@@ -129,6 +129,12 @@ class QueueStoreMixin:
                 "CREATE INDEX IF NOT EXISTS idx_queued_jobs_chat "
                 "ON queued_jobs(chat_id, channel, operator_id)"
             )
+            # Newest-500 reads (list_jobs, job_snapshot) order by created_at DESC.
+            # A plain DESC index keeps ties in the same order as the table scan.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_queued_jobs_created "
+                "ON queued_jobs(created_at DESC)"
+            )
 
     def _next_id(self, conn: sqlite3.Connection) -> str:
         row = conn.execute("SELECT value FROM queue_metadata WHERE key = 'counter'").fetchone()

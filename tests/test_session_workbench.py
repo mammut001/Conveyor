@@ -170,6 +170,112 @@ class SessionWorkbenchTests(unittest.TestCase):
         ids = [item["id"] for item in self.control.list_sessions()]
         self.assertEqual(ids.count(task_session), 1)
 
+    def test_active_session_ids_lists_only_open_chains(self):
+        self.assertEqual(self.store.active_session_ids(), set())
+        self.make_active()
+        closed = self.store.bind_new(
+            session_id=self.telegram_session, channel="telegram", operator_id="alice",
+            source_chat_id="same", worktree_path=Path(self.temp.name) / "private" / "tg",
+            runtime_job_id="runtime-tg", queue_job_id="tg-1",
+        )
+        self.store.mark_stale(closed["id"], "closed")
+        self.assertEqual(self.store.active_session_ids(), {self.web_session})
+
+    def test_list_sessions_resolves_refinement_keys_only_for_active_chains(self):
+        store = get_transcript_store(self.settings)
+        idle = session_identity("web", "idle", "alice")
+        wildcard = session_identity("web", "100%", "alice")
+        exact = session_identity("web", "1000", "alice")
+        for key, chat in ((idle, "idle"), (wildcard, "100%"), (exact, "1000")):
+            store.append_turn(
+                key, "hi", "ok", channel="web", operator_id="alice", source_chat_id=chat,
+            )
+        store.ensure_session("bare-session")
+        scoped = self.web_session + ":conversation:cid1"
+        scoped_chain = self.store.bind_new(
+            session_id=scoped, channel="web", operator_id="alice", source_chat_id="same",
+            worktree_path=Path(self.temp.name) / "private" / "scoped",
+            runtime_job_id="runtime-scoped", queue_job_id="web-scoped",
+        )
+        exact_chain = self.store.bind_new(
+            session_id=exact, channel="web", operator_id="alice", source_chat_id="1000",
+            worktree_path=Path(self.temp.name) / "private" / "exact",
+            runtime_job_id="runtime-exact", queue_job_id="web-exact",
+        )
+        stale = self.store.bind_new(
+            session_id=idle, channel="web", operator_id="alice", source_chat_id="idle",
+            worktree_path=Path(self.temp.name) / "private" / "idle",
+            runtime_job_id="runtime-idle", queue_job_id="web-idle",
+        )
+        self.store.mark_stale(stale["id"], "closed")
+        calls = []
+        original = self.control._refinement_key
+
+        def wrapped(session):
+            calls.append((session.get("channel"), session.get("source_chat_id"), session.get("id")))
+            if session.get("channel") == "web" and session.get("source_chat_id") == "same":
+                return scoped
+            return original(session)
+
+        self.control._refinement_key = wrapped
+        try:
+            sessions = {item["id"]: item for item in self.control.list_sessions()}
+        finally:
+            del self.control._refinement_key
+        # "100%" must not match the "1000" chain the way a SQL LIKE would.
+        self.assertEqual(
+            {(channel, chat) for channel, chat, _session_id in calls},
+            {("web", "same"), ("web", "1000")},
+        )
+        self.assertEqual(sessions[self.web_session]["active_refinement"]["chain_id"], scoped_chain["id"])
+        self.assertEqual(sessions[exact]["active_refinement"]["chain_id"], exact_chain["id"])
+        for key in (self.telegram_session, idle, wildcard, "bare-session"):
+            self.assertIn("active_refinement", sessions[key])
+            self.assertIsNone(sessions[key]["active_refinement"])
+
+    def test_job_only_refinement_key_is_resolved_once_inside_lookup_cache(self):
+        from contextlib import contextmanager
+        from unittest import mock
+        from conveyor.agents import agents as agents_mod
+
+        self.insert_job_in("task-9", "web", "task-only", "2099-01-01T00:00:00+00:00")
+        task = session_identity("web", "task-only", "alice")
+        active = self.store.bind_new(
+            session_id=task, channel="web", operator_id="alice", source_chat_id="task-only",
+            worktree_path=Path(self.temp.name) / "private" / "task",
+            runtime_job_id="runtime-task", queue_job_id="task-9",
+        )
+        state = {"inside": False}
+        real_cache = agents_mod.lookup_cache
+
+        @contextmanager
+        def spy():
+            with real_cache():
+                state["inside"] = True
+                try:
+                    yield
+                finally:
+                    state["inside"] = False
+
+        calls = []
+        original = self.control._refinement_key
+
+        def wrapped(session):
+            calls.append(state["inside"])
+            return original(session)
+
+        self.control._refinement_key = wrapped
+        try:
+            with mock.patch.object(agents_mod, "lookup_cache", spy):
+                sessions = {item["id"]: item for item in self.control.list_sessions()}
+        finally:
+            del self.control._refinement_key
+        self.assertEqual(calls, [True])
+        self.assertEqual(sessions[task]["active_refinement"]["chain_id"], active["id"])
+        self.assertIsNone(sessions[self.web_session]["active_refinement"])
+        self.assertIn("active_refinement", sessions[self.telegram_session])
+        self.assertIsNone(sessions[self.telegram_session]["active_refinement"])
+
 
 if __name__ == "__main__":
     unittest.main()
