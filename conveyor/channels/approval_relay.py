@@ -77,13 +77,7 @@ def _dispatch_notification(fn: Callable[..., None], *args: Any, **kwargs: Any) -
     _notify_executor.submit(_run)
 
 
-
-
-
-
 _rate_limiter = NotificationRateLimiter()
-
-
 
 
 _notifier_factory: Callable[[str, Any], ApprovalNotifier | None] | None = None
@@ -639,7 +633,5 @@ def get_relay_row(settings: Any, token: str) -> dict[str, Any] | None:
     except Exception:
         logger.debug("Failed to get relay row %s", token, exc_info=True)
         return None
-
-
 
 
