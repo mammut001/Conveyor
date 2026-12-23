@@ -527,9 +527,22 @@ def _added_paths(settings: Any, scope: dict[str, Any], target_branch: str) -> se
     return added
 
 
-def _clashing_untracked(untracked: list[str], added: set[str]) -> list[str]:
-    """Added paths that would overwrite an untracked path of the main checkout."""
-    return list(dict.fromkeys(entry for entry in untracked if entry in added))
+def _clashing_untracked(main_path: str, untracked: list[str], added: set[str]) -> list[str]:
+    """Added paths that would overwrite an untracked path of the main checkout.
+
+    git reports a nested repository as one `dir/` entry, so a `dir/` entry clashes
+    only with added paths under it that exist in the main checkout.
+    """
+    clashing: list[str] = []
+    for entry in untracked:
+        if entry.endswith("/"):
+            clashing.extend(sorted(
+                p for p in added
+                if p.startswith(entry) and os.path.lexists(os.path.join(main_path, p))
+            ))
+        elif entry in added:
+            clashing.append(entry)
+    return list(dict.fromkeys(clashing))
 
 
 def _untracked_overwrite_blockers(
@@ -544,7 +557,8 @@ def _untracked_overwrite_blockers(
     added = _added_paths(settings, scope, target_branch)
     if not added:
         return []
-    clashing = _clashing_untracked(_untracked_paths(settings, str(scope["main_path"])), added)
+    main_path = str(scope["main_path"])
+    clashing = _clashing_untracked(main_path, _untracked_paths(settings, main_path), added)
     if not clashing:
         return []
     shown = "、".join(clashing[:UNTRACKED_OVERWRITE_LIMIT])

@@ -805,7 +805,9 @@ class MergeUntrackedObstacleTests(_MergeFixture):
         owner_file = owner_dir / "mine.txt"
         owner_file.write_text("owner's notes\n", encoding="utf-8")
 
-        self.assertEqual(merge_mod._clashing_untracked(["docs/"], {"docs/new.md"}), [])
+        self.assertEqual(
+            merge_mod._clashing_untracked(str(self.repo_dir), ["docs/"], {"docs/new.md"}), [],
+        )
         payload = self._preview()
         self.assertTrue(payload["can_merge"], payload)
         self.assertEqual(payload["blockers"], [])
@@ -814,6 +816,37 @@ class MergeUntrackedObstacleTests(_MergeFixture):
         self.assertTrue(result["merged"])
         self.assertEqual((owner_dir / "new.md").read_text(encoding="utf-8"), "from branch\n")
         self.assertEqual(owner_file.read_text(encoding="utf-8"), "owner's notes\n")
+
+    def test_same_name_file_inside_untracked_nested_repo_blocks(self) -> None:
+        """git lists a nested repository as `vendor/lib/`; the owner's a.py still clashes."""
+        (self.wt_path / "vendor" / "lib").mkdir(parents=True)
+        (self.wt_path / "vendor" / "lib" / "a.py").write_text("from branch\n", encoding="utf-8")
+        self._worktree_change_committed()
+        nested = self.repo_dir / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        owner_file = nested / "a.py"
+        owner_file.write_text("owner's clone\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual([b["code"] for b in payload["blockers"]], ["target_untracked_files"])
+        self.assertIn("vendor/lib/a.py", payload["blockers"][0]["message"])
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_nested_repo_without_the_added_file_does_not_block(self) -> None:
+        (self.wt_path / "vendor" / "lib").mkdir(parents=True)
+        (self.wt_path / "vendor" / "lib" / "a.py").write_text("from branch\n", encoding="utf-8")
+        self._worktree_change_committed()
+        nested = self.repo_dir / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        (nested / "b.py").write_text("owner's file\n", encoding="utf-8")
+
+        payload = self._preview()
+        self.assertTrue(payload["can_merge"], payload)
+        self.assertEqual(payload["blockers"], [])
 
     def test_a_failure_that_is_not_a_conflict_reports_the_merge_code(self) -> None:
         """git refused for its own reason (a stale index.lock): say what it said."""
@@ -1118,7 +1151,73 @@ class MergeGitHardeningTests(_MergeFixture):
                 ("terminate", None),
                 ("communicate", 5.0),
                 ("kill", None),
-                ("communicate", None),
+                ("communicate", git_mod.GIT_PIPE_DRAIN_SECONDS),
+            ],
+        )
+
+    def test_git_gentle_timeout_returns_when_a_child_holds_the_pipes(self) -> None:
+        """A child of git that keeps stdout open must not hold the merge locks."""
+        from conveyor.agents.supervisor.merge import git as git_mod
+
+        class _Pipe:
+            def __init__(self, events: list[tuple[str, Any]], name: str) -> None:
+                self._events = events
+                self._name = name
+
+            def close(self) -> None:
+                self._events.append(("close", self._name))
+
+        class _HeldPipesProc:
+            def __init__(self) -> None:
+                self.events: list[tuple[str, Any]] = []
+                self.returncode = None
+                self.stdout = _Pipe(self.events, "stdout")
+                self.stderr = _Pipe(self.events, "stderr")
+
+            def __enter__(self) -> _HeldPipesProc:
+                return self
+
+            def __exit__(self, *_exc: Any) -> None:
+                return None
+
+            def poll(self) -> int | None:
+                return None
+
+            def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+                self.events.append(("communicate", timeout))
+                if timeout is None:
+                    raise AssertionError("waited without a bound for the held pipes")
+                raise subprocess.TimeoutExpired("git", timeout)
+
+            def terminate(self) -> None:
+                self.events.append(("terminate", None))
+
+            def kill(self) -> None:
+                self.events.append(("kill", None))
+                self.returncode = -9
+
+            def wait(self) -> int:
+                self.events.append(("wait", None))
+                return self.returncode
+
+        proc = _HeldPipesProc()
+        with patch.object(git_mod.subprocess, "Popen", return_value=proc):
+            with self.assertRaises(merge_mod.SupervisorMergeError) as ctx:
+                git_mod._git(
+                    self.settings, str(self.repo_dir), ["merge"], terminate_grace=5.0,
+                )
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertEqual(
+            proc.events,
+            [
+                ("communicate", 60.0),
+                ("terminate", None),
+                ("communicate", 5.0),
+                ("kill", None),
+                ("communicate", git_mod.GIT_PIPE_DRAIN_SECONDS),
+                ("close", "stdout"),
+                ("close", "stderr"),
+                ("wait", None),
             ],
         )
 

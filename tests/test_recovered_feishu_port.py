@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import http.client
 import json
 import os
 import subprocess
@@ -170,6 +171,63 @@ class RecoveredFeishuPortTests(unittest.TestCase):
             return _HttpAnswer({"code": 0, "data": {"message_id": "om_card_retry"}})
 
         with patch.object(feishu_text_api.urllib.request, "urlopen", flaky_http), \
+             patch.object(feishu_text_api.time, "sleep"):
+            self.assertEqual(asyncio.run(port.send_card(_MSG, card)), "om_card_retry")
+        self.assertEqual([body["msg_type"] for _url, body in posts], ["interactive", "interactive"])
+        self.assertEqual(posts[0][1]["uuid"], posts[1][1]["uuid"])
+
+    def test_dropped_card_connection_retries_card_not_text(self) -> None:
+        """A connection Feishu closes after accepting the card must not become a text copy."""
+        settings = SimpleNamespace(lark_app_id="cli_test", lark_app_secret="sec_test")
+        card = {"header": {"title": {"content": "完成"}},
+                "elements": [{"tag": "markdown", "content": "任务已完成"}]}
+        cases = [
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            ConnectionResetError(104, "Connection reset by peer"),
+            http.client.IncompleteRead(b"{"),
+        ]
+        for err in cases:
+            with self.subTest(err=type(err).__name__):
+                feishu_live.set_channel(None)
+                port = RecoveredOutboundPort("feishu", "oc_chat", settings)
+                posts: list[tuple[str, dict]] = []
+
+                def flaky_http(request, timeout=None, err=err):
+                    if request.full_url == feishu_text_api.TOKEN_URL:
+                        return _HttpAnswer({"code": 0, "tenant_access_token": "t-token"})
+                    body = json.loads(request.data.decode("utf-8"))
+                    posts.append((request.full_url, body))
+                    if len(posts) == 1:
+                        raise err
+                    return _HttpAnswer({"code": 0, "data": {"message_id": "om_card_retry"}})
+
+                with patch.object(feishu_text_api.urllib.request, "urlopen", flaky_http), \
+                     patch.object(feishu_text_api.time, "sleep"):
+                    self.assertEqual(asyncio.run(port.send_card(_MSG, card)), "om_card_retry")
+                self.assertEqual([body["msg_type"] for _url, body in posts], ["interactive", "interactive"])
+                self.assertEqual(posts[0][1]["uuid"], posts[1][1]["uuid"])
+
+    def test_unreadable_card_answer_retries_card_with_same_uuid(self) -> None:
+        settings = SimpleNamespace(lark_app_id="cli_test", lark_app_secret="sec_test")
+        port = RecoveredOutboundPort("feishu", "oc_chat", settings)
+        card = {"header": {"title": {"content": "完成"}},
+                "elements": [{"tag": "markdown", "content": "任务已完成"}]}
+        posts: list[tuple[str, dict]] = []
+
+        class _GarbledAnswer(_HttpAnswer):
+            def __init__(self) -> None:
+                self._body = b"<html>502 Bad Gateway</html>"
+
+        def garbled_then_ok(request, timeout=None):
+            if request.full_url == feishu_text_api.TOKEN_URL:
+                return _HttpAnswer({"code": 0, "tenant_access_token": "t-token"})
+            body = json.loads(request.data.decode("utf-8"))
+            posts.append((request.full_url, body))
+            if len(posts) == 1:
+                return _GarbledAnswer()
+            return _HttpAnswer({"code": 0, "data": {"message_id": "om_card_retry"}})
+
+        with patch.object(feishu_text_api.urllib.request, "urlopen", garbled_then_ok), \
              patch.object(feishu_text_api.time, "sleep"):
             self.assertEqual(asyncio.run(port.send_card(_MSG, card)), "om_card_retry")
         self.assertEqual([body["msg_type"] for _url, body in posts], ["interactive", "interactive"])

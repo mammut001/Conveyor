@@ -8,6 +8,7 @@ split at 3500 characters, and three attempts for the errors the SDK retries.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import time
@@ -92,7 +93,9 @@ def _post_with_retry(url: str, body: dict, token: str, kind: str) -> dict | None
     for attempt in range(MAX_ATTEMPTS):
         try:
             answer = _post_json(url, body, token)
-        except (urllib.error.URLError, TimeoutError) as exc:
+        # A dropped connection or unreadable body may still have been accepted:
+        # retry with the same uuid, which Feishu uses to drop the repeat.
+        except (OSError, http.client.HTTPException, ValueError) as exc:
             if attempt == MAX_ATTEMPTS - 1:
                 logger.warning("Feishu %s failed: %s", kind, type(exc).__name__)
                 return None
