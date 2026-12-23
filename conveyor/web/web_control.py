@@ -98,8 +98,8 @@ class WebControl:
         item = self.queue.job_snapshot(job_id)
         if item is None:
             return None
-        events = get_event_store(self.settings).list(job_id, limit=2_000)
-        item["latest_event"] = events[-1].to_dict() if events else None
+        event = get_event_store(self.settings).latest_for_jobs([job_id]).get(job_id)
+        item["latest_event"] = event.to_dict() if event else None
         item["changed_files"] = self._changed_files(item)
         runtime = self._runtime_metadata(item)
         if runtime:
