@@ -45,6 +45,7 @@ from conveyor.agents.workers_state import (
     get_state_path,
     load_workers_state,
     save_workers_state,
+    workers_state_lock,
 )
 
 logger = logging.getLogger("conveyor.workers")
@@ -65,6 +66,8 @@ _detection_generation: int = 0
 _detection_lock = threading.Lock()
 # Cache publish only. clear_detection_cache must not wait out the CLI probes.
 _detection_cache_lock = threading.Lock()
+# True while a stale-cache background refresh runs. Guarded by _detection_cache_lock.
+_detection_refreshing = False
 
 
 def _fresh_detections(now: float) -> dict[str, dict[str, Any]] | None:
@@ -110,7 +113,43 @@ def detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
         return results
 
 
-async def async_detect_all_workers(force: bool = False) -> dict[str, dict[str, Any]]:
+def detections_cached() -> bool:
+    with _detection_cache_lock:
+        return bool(_detection_cache)
+
+
+def _refresh_detections() -> None:
+    global _detection_refreshing
+    try:
+        detect_all_workers()
+    except Exception:
+        logger.debug("background worker detection failed", exc_info=True)
+    finally:
+        with _detection_cache_lock:
+            _detection_refreshing = False
+
+
+def _stale_detections(now: float) -> dict[str, dict[str, Any]] | None:
+    """The cache at any age, or None when empty. Starts one refresh once it is past 60 s."""
+    global _detection_refreshing
+    with _detection_cache_lock:
+        if not _detection_cache:
+            return None
+        cached = _detection_cache
+        start = now - _detection_cached_at >= 60.0 and not _detection_refreshing
+        if start:
+            _detection_refreshing = True
+    if start:
+        # A daemon thread, not an asyncio task: asyncio.run would cancel the task.
+        threading.Thread(target=_refresh_detections, name="worker-detect-refresh", daemon=True).start()
+    return cached
+
+
+async def async_detect_all_workers(force: bool = False, *, stale_ok: bool = False) -> dict[str, dict[str, Any]]:
+    if stale_ok and not force:
+        cached = _stale_detections(time.time())
+        if cached is not None:
+            return cached
     return await asyncio.to_thread(detect_all_workers, force)
 
 
@@ -130,22 +169,24 @@ def mark_cooling(
 ) -> None:
     if reset_seconds is None or reset_seconds <= 0:
         reset_seconds = DEFAULT_COOLING_SECONDS
-    state = load_workers_state(settings)
-    cooling = state.setdefault("cooling", {})
-    reset_at = int(time.time() + reset_seconds)
-    cooling[worker_id] = {
-        "reset_at": reset_at,
-        "reason": reason or "quota cooling",
-    }
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        cooling = state.setdefault("cooling", {})
+        reset_at = int(time.time() + reset_seconds)
+        cooling[worker_id] = {
+            "reset_at": reset_at,
+            "reason": reason or "quota cooling",
+        }
+        save_workers_state(settings, state)
 
 
 def reset_quota(settings: Any, worker_id: str) -> None:
-    state = load_workers_state(settings)
-    cooling = state.get("cooling", {})
-    if worker_id in cooling:
-        del cooling[worker_id]
-        save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        cooling = state.get("cooling", {})
+        if worker_id in cooling:
+            del cooling[worker_id]
+            save_workers_state(settings, state)
 
 
 def clear_worker_checks(settings: Any) -> None:
@@ -154,11 +195,12 @@ def clear_worker_checks(settings: Any) -> None:
     只有 Pi 的测试结果依赖 模型设置（别的执行者用自己的登录态），
     所以只清掉 "pi" 那一条。
     """
-    state = load_workers_state(settings)
-    if "pi" not in (state.get("last_check") or {}):
-        return
-    state["last_check"].pop("pi", None)
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        if "pi" not in (state.get("last_check") or {}):
+            return
+        state["last_check"].pop("pi", None)
+        save_workers_state(settings, state)
 
 
 def _pi_provider_info(settings: Any) -> dict[str, Any]:
@@ -275,8 +317,13 @@ def get_workers_payload(settings: Any, force_detect: bool = False) -> dict[str, 
     return _assemble_workers_payload(settings, detections)
 
 
-async def async_get_workers_payload(settings: Any, force_detect: bool = False) -> dict[str, Any]:
-    detections = await async_detect_all_workers(force=force_detect)
+async def async_get_workers_payload(
+    settings: Any, force_detect: bool = False, *, stale_ok: bool = False,
+) -> dict[str, Any]:
+    if stale_ok:
+        detections = await async_detect_all_workers(force=force_detect, stale_ok=True)
+    else:
+        detections = await async_detect_all_workers(force=force_detect)
     return _assemble_workers_payload(settings, detections)
 
 
@@ -366,18 +413,19 @@ def _switch_reason(prev: dict[str, Any] | None, picked: dict[str, Any], now: flo
 
 
 def record_switch(settings: Any, from_id: str | None, to_id: str, reason: str, detail: str) -> None:
-    state = load_workers_state(settings)
-    log = state.setdefault("switch_log", [])
-    log.append({
-        "at": int(time.time()),
-        "from": from_id,
-        "to": to_id,
-        "reason": reason if reason in SWITCH_REASONS else "unavailable",
-        "detail": detail,
-    })
-    state["switch_log"] = log[-SWITCH_LOG_LIMIT:]
-    state["last_picked"] = to_id
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        log = state.setdefault("switch_log", [])
+        log.append({
+            "at": int(time.time()),
+            "from": from_id,
+            "to": to_id,
+            "reason": reason if reason in SWITCH_REASONS else "unavailable",
+            "detail": detail,
+        })
+        state["switch_log"] = log[-SWITCH_LOG_LIMIT:]
+        state["last_picked"] = to_id
+        save_workers_state(settings, state)
 
 
 def pick_worker(
@@ -398,11 +446,12 @@ def pick_worker(
         return picked
 
     try:
-        previous_id = load_workers_state(settings).get("last_picked")
-        if previous_id != picked["id"]:
-            prev = next((w for w in workers_list if w["id"] == previous_id), None)
-            reason, detail = _switch_reason(prev, picked, now)
-            record_switch(settings, previous_id, picked["id"], reason, detail)
+        with workers_state_lock(settings):
+            previous_id = load_workers_state(settings).get("last_picked")
+            if previous_id != picked["id"]:
+                prev = next((w for w in workers_list if w["id"] == previous_id), None)
+                reason, detail = _switch_reason(prev, picked, now)
+                record_switch(settings, previous_id, picked["id"], reason, detail)
     except Exception as exc:
         logger.warning("Failed recording worker switch: %s", exc)
     return picked
@@ -429,9 +478,10 @@ def set_worker_threshold(settings: Any, worker_id: str, value: Any) -> dict[str,
         raise ValueError(f"unknown worker '{worker_id}'")
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
         raise BadThresholdError("threshold must be an integer between 1 and 100")
-    state = load_workers_state(settings)
-    state.setdefault("thresholds", {})[worker_id] = value
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        state.setdefault("thresholds", {})[worker_id] = value
+        save_workers_state(settings, state)
     return get_workers_payload(settings)
 
 
@@ -445,10 +495,11 @@ def update_order_and_enabled(
     order: list[str],
     enabled: list[str],
 ) -> dict[str, Any]:
-    state = load_workers_state(settings)
-    state["order"] = list(order)
-    state["enabled"] = list(enabled)
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        state["order"] = list(order)
+        state["enabled"] = list(enabled)
+        save_workers_state(settings, state)
     return get_workers_payload(settings)
 
 
@@ -554,14 +605,24 @@ def set_worker_model(settings: Any, worker_id: str, model_id: str | None) -> dic
         if model_id not in valid_ids:
             raise UnknownModelError(f"unknown model '{model_id}'")
 
-    state = load_workers_state(settings)
-    models_dict = state.setdefault("models", {})
-    if model_id is None:
-        models_dict.pop(worker_id, None)
-    else:
-        models_dict[worker_id] = model_id
-    save_workers_state(settings, state)
+    with workers_state_lock(settings):
+        state = load_workers_state(settings)
+        models_dict = state.setdefault("models", {})
+        if model_id is None:
+            models_dict.pop(worker_id, None)
+        else:
+            models_dict[worker_id] = model_id
+        save_workers_state(settings, state)
     return get_workers_payload(settings)
+
+
+def _decode_output(value: Any) -> str:
+    """TimeoutExpired keeps bytes even with text=True, so normalise before joining."""
+    if not value:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
 
 
 def install_worker(settings: Any, worker_id: str) -> dict[str, Any]:
@@ -598,7 +659,7 @@ def install_worker(settings: Any, worker_id: str) -> dict[str, Any]:
             "output": output[-4000:],
         }
     except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or "") + (exc.stderr or "") + "\nCommand timed out after 300s"
+        output = _decode_output(exc.stdout) + _decode_output(exc.stderr) + "\nCommand timed out after 300s"
         return {
             "ok": False,
             "output": output[-4000:],

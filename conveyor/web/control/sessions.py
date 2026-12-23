@@ -99,7 +99,8 @@ class SessionViewsMixin:
         return list(grouped.values())
 
     def list_sessions(self, limit: int = 50, *, with_refinements: bool = True) -> list[dict[str, Any]]:
-        transcript_sessions = get_transcript_store(self.settings).list_sessions(limit)
+        store = get_transcript_store(self.settings)
+        transcript_sessions = store.list_sessions(limit)
         # Callers that skip refinements read state, counts, and activity only.
         jobs = self.queue.list_jobs(500, brief=not with_refinements)
         if transcript_sessions:
@@ -123,13 +124,18 @@ class SessionViewsMixin:
 
         # Job-only sessions (task runs whose transcript was never written, or
         # installs without a transcript yet) are listed too. A session that has
-        # both a transcript row and jobs is already in the list, once.
+        # both a transcript row and jobs is already in the list, once. A
+        # conversation the owner archived or deleted must not come back this
+        # way: its jobs still show in the job list, but not as a session.
         known_ids = {str(session.get("id") or "") for session in transcript_sessions}
         known_identities = {self._identity_of(session) for session in transcript_sessions}
+        hidden_ids, hidden_identities = store.hidden_sessions()
         job_only = [
             session for session in self._grouped_job_sessions(jobs)
             if session["id"] not in known_ids
             and self._identity_of(session) not in known_identities
+            and session["id"] not in hidden_ids
+            and self._identity_of(session) not in hidden_identities
         ]
         # Callers that never read active_refinement (list_agents) skip this.
         # Only chats with an active chain need a key: resolving every row

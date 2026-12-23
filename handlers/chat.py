@@ -24,6 +24,7 @@ injected text cannot make the bot start an agent job on its own.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Literal
@@ -115,7 +116,7 @@ async def _executor_can_run(settings: "Settings | None") -> bool:
     try:
         from conveyor.agents import workers
 
-        payload = await workers.async_get_workers_payload(settings)
+        payload = await workers.async_get_workers_payload(settings, stale_ok=True)
     except Exception:
         return False
     if not payload.get("enabled"):
@@ -126,6 +127,15 @@ async def _executor_can_run(settings: "Settings | None") -> bool:
         and (worker.get("quota") or {}).get("state") != "cooling"
         for worker in payload.get("workers") or []
     )
+
+
+_pending_hints: set["asyncio.Task[str]"] = set()
+
+
+def _hint_done(task: "asyncio.Task[str]") -> None:
+    _pending_hints.discard(task)
+    if not task.cancelled():
+        task.exception()  # consume it so nothing is logged as never retrieved
 
 
 async def deep_hint(channel: str, settings: "Settings | None") -> str:
@@ -332,6 +342,16 @@ async def ask_chat(
 
     placeholder = await port.reply(msg, "💭 …")
 
+    # A cold process probes every CLI. Start it now so it overlaps the model call.
+    # An early return leaves it running (it never raises) and warms the cache.
+    deep_task: asyncio.Task[str] | None = None
+    if settings is not None and is_time_sensitive(question) and not evidence:
+        from conveyor.agents import workers
+        if not workers.detections_cached():
+            deep_task = asyncio.ensure_future(deep_hint(msg.channel, settings))
+            _pending_hints.add(deep_task)
+            deep_task.add_done_callback(_hint_done)
+
     tool_messages: list[dict] = []
     if use_tools:
         from handlers.chat_tools import run_tool_loop
@@ -468,7 +488,14 @@ async def ask_chat(
     )
     # Only ask whether an executor can run when a note is actually going to be added.
     needs_deep = checked.confidence == "low" or unverified
-    deep = await deep_hint(msg.channel, settings) if needs_deep else ""
+    if deep_task is not None:
+        if needs_deep:
+            deep = await deep_task
+        else:
+            deep_task.cancel()
+            deep = ""
+    else:
+        deep = await deep_hint(msg.channel, settings) if needs_deep else ""
     final = finalize(checked, time_sensitive_unverified=unverified, deep=deep)
     delivered = bool(placeholder) and await _deliver_final(port, msg, placeholder, final)
     if not delivered:

@@ -158,11 +158,15 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
             if hit and hit[0] > now:
                 return [dict(entry) for entry in hit[1]]
         import subprocess
-        result = subprocess.run(
-            ["git", "status", "--short"], cwd=worktree,
-            capture_output=True, text=True, timeout=5, check=False,
-            env=__import__("conveyor.core.subprocess_env", fromlist=["*"]).utility_env(self.settings),
-        )
+        try:
+            result = subprocess.run(
+                ["git", "status", "--short"], cwd=worktree,
+                capture_output=True, text=True, timeout=5, check=False,
+                env=__import__("conveyor.core.subprocess_env", fromlist=["*"]).utility_env(self.settings),
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            # A slow or vanished worktree must not fail the whole job list.
+            return []
         files = []
         for line in result.stdout.splitlines()[:200]:
             if len(line) >= 4:

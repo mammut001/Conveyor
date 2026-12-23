@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from conveyor.core.redaction import redact_text, truncate
 from security.secrets import is_sensitive_key
@@ -187,6 +187,13 @@ class TranscriptStore:
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                         ON sessions(archived, updated_at DESC);
 
+                    CREATE TABLE IF NOT EXISTS deleted_sessions (
+                        id TEXT PRIMARY KEY,
+                        channel TEXT,
+                        operator_id TEXT,
+                        source_chat_id TEXT
+                    );
+
                     CREATE TABLE IF NOT EXISTS session_messages (
                         id TEXT PRIMARY KEY,
                         session_id TEXT NOT NULL,
@@ -332,6 +339,9 @@ class TranscriptStore:
                              updated_at = excluded.updated_at""",
                         (session_id, channel, operator_id, source_chat_id, safe_title, now, now),
                     )
+                    # Real activity revives a deleted conversation; a read-only
+                    # poll (insert_if_absent) must not.
+                    conn.execute("DELETE FROM deleted_sessions WHERE id = ?", (session_id,))
                 else:
                     conn.execute(
                         """INSERT INTO sessions
@@ -548,6 +558,10 @@ class TranscriptStore:
         conn = self._connect()
         try:
             with conn:
+                row = conn.execute(
+                    "SELECT channel, operator_id, source_chat_id FROM sessions WHERE id = ?",
+                    (session_id,),
+                ).fetchone()
                 conn.execute("DELETE FROM session_messages WHERE session_id = ?", (session_id,))
                 if self._fts_available and _FTS5_AVAILABLE:
                     try:
@@ -556,7 +570,41 @@ class TranscriptStore:
                     except sqlite3.OperationalError:
                         pass
                 cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+                if cursor.rowcount > 0:
+                    # The id stays on record so its jobs cannot rebuild the row.
+                    conn.execute(
+                        """INSERT OR REPLACE INTO deleted_sessions
+                           (id, channel, operator_id, source_chat_id) VALUES (?, ?, ?, ?)""",
+                        (
+                            session_id,
+                            row["channel"] if row else None,
+                            row["operator_id"] if row else None,
+                            row["source_chat_id"] if row else None,
+                        ),
+                    )
                 return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+    def hidden_sessions(self) -> tuple[set[str], set[tuple[str, str, str]]]:
+        """Ids and (channel, operator, chat) identities of archived and deleted sessions.
+
+        Job-only rows are rebuilt from the queue, so they must not be listed
+        once the owner archived or deleted the conversation.
+        """
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """SELECT id, channel, operator_id, source_chat_id FROM sessions WHERE archived != 0
+                   UNION ALL
+                   SELECT id, channel, operator_id, source_chat_id FROM deleted_sessions"""
+            ).fetchall()
+            ids = {str(row["id"]) for row in rows}
+            identities = {
+                (str(row["channel"] or ""), str(row["operator_id"] or ""), str(row["source_chat_id"] or ""))
+                for row in rows
+            }
+            return ids, identities
         finally:
             conn.close()
 
@@ -627,11 +675,39 @@ class TranscriptStore:
         candidates: dict[str, tuple[sqlite3.Row, float]] = {}
         fetch_cap = max(60, capped_limit * 6)
         conn = self._connect()
+
+        def read_pages(sql: str, params: list[Any], accept: Callable[[sqlite3.Row], None]) -> None:
+            """Page through rows until enough survive the filters.
+
+            A single capped read lets hidden rows (archived, supervisor
+            worktrees, other channels or operators) push matching ones out.
+            """
+            offset = 0
+            while len(candidates) < fetch_cap:
+                rows = conn.execute(sql, [*params, fetch_cap, offset]).fetchall()
+                for row in rows:
+                    accept(row)
+                if len(rows) < fetch_cap:
+                    return
+                offset += fetch_cap
+
         try:
             if use_fts:
                 try:
                     fts_expr = " OR ".join('"' + tok.replace('"', '""') + '"' for tok in fts_tokens[:16])
-                    rows = conn.execute(
+
+                    def accept_fts(r: sqlite3.Row) -> None:
+                        if not self._session_matches_filters(
+                            r,
+                            channel=channel,
+                            include_archived=include_archived,
+                            operator_id=operator_id,
+                        ):
+                            return
+                        raw_bm25 = float(r["raw_bm25"] or 0.0)
+                        candidates[str(r["message_id"])] = (r, max(0.001, -raw_bm25))
+
+                    read_pages(
                         """SELECT m.id AS message_id,
                                   m.session_id AS session_id,
                                   m.role AS role,
@@ -648,18 +724,10 @@ class TranscriptStore:
                            LEFT JOIN sessions s ON s.id = m.session_id
                            WHERE session_messages_fts MATCH ?
                            ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC
-                           LIMIT ?""",
-                        (fts_expr, fetch_cap),
-                    ).fetchall()
-                    for r in rows:
-                        if self._session_matches_filters(
-                            r,
-                            channel=channel,
-                            include_archived=include_archived,
-                            operator_id=operator_id,
-                        ):
-                            raw_bm25 = float(r["raw_bm25"] or 0.0)
-                            candidates[str(r["message_id"])] = (r, max(0.001, -raw_bm25))
+                           LIMIT ? OFFSET ?""",
+                        [fts_expr],
+                        accept_fts,
+                    )
                 except sqlite3.OperationalError:
                     use_fts = False
 
@@ -667,7 +735,17 @@ class TranscriptStore:
                 like_tokens = ws_tokens or [needle]
                 predicates = " OR ".join("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'" for _ in like_tokens)
                 like_args = [f"%{_escape_like(t)}%" for t in like_tokens]
-                rows = conn.execute(
+
+                def accept_like(r: sqlite3.Row) -> None:
+                    if self._session_matches_filters(
+                        r,
+                        channel=channel,
+                        include_archived=include_archived,
+                        operator_id=operator_id,
+                    ):
+                        candidates.setdefault(str(r["message_id"]), (r, 0.0))
+
+                read_pages(
                     f"""SELECT m.id AS message_id,
                                m.session_id AS session_id,
                                m.role AS role,
@@ -682,23 +760,30 @@ class TranscriptStore:
                         LEFT JOIN sessions s ON s.id = m.session_id
                         WHERE ({predicates})
                         ORDER BY m.created_at DESC, m.id DESC
-                        LIMIT ?""",
-                    [*like_args, fetch_cap],
-                ).fetchall()
-                for r in rows:
-                    if self._session_matches_filters(
-                        r,
-                        channel=channel,
-                        include_archived=include_archived,
-                        operator_id=operator_id,
-                    ):
-                        candidates.setdefault(str(r["message_id"]), (r, 0.0))
+                        LIMIT ? OFFSET ?""",
+                    like_args,
+                    accept_like,
+                )
 
                 if not candidates and has_cjk and extra_terms:
                     cjk_terms = extra_terms[:12]
                     predicates = " OR ".join("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'" for _ in cjk_terms)
                     like_args = [f"%{_escape_like(t)}%" for t in cjk_terms]
-                    rows = conn.execute(
+                    min_hits = 1 if len(cjk_terms) == 1 else 2
+
+                    def accept_cjk(r: sqlite3.Row) -> None:
+                        if not self._session_matches_filters(
+                            r,
+                            channel=channel,
+                            include_archived=include_archived,
+                            operator_id=operator_id,
+                        ):
+                            return
+                        low_text = str(r["content"] or "").lower()
+                        if sum(1 for t in cjk_terms if t.lower() in low_text) >= min_hits:
+                            candidates.setdefault(str(r["message_id"]), (r, 0.0))
+
+                    read_pages(
                         f"""SELECT m.id AS message_id,
                                    m.session_id AS session_id,
                                    m.role AS role,
@@ -713,21 +798,10 @@ class TranscriptStore:
                             LEFT JOIN sessions s ON s.id = m.session_id
                             WHERE ({predicates})
                             ORDER BY m.created_at DESC, m.id DESC
-                            LIMIT ?""",
-                        [*like_args, fetch_cap],
-                    ).fetchall()
-                    min_hits = 1 if len(cjk_terms) == 1 else 2
-                    for r in rows:
-                        if not self._session_matches_filters(
-                            r,
-                            channel=channel,
-                            include_archived=include_archived,
-                            operator_id=operator_id,
-                        ):
-                            continue
-                        low_text = str(r["content"] or "").lower()
-                        if sum(1 for t in cjk_terms if t.lower() in low_text) >= min_hits:
-                            candidates.setdefault(str(r["message_id"]), (r, 0.0))
+                            LIMIT ? OFFSET ?""",
+                        like_args,
+                        accept_cjk,
+                    )
         finally:
             conn.close()
 

@@ -394,6 +394,16 @@ def _int_env(name: str, default: int | None = None) -> int:
         raise RuntimeError(f"{name} must be an integer") from exc
 
 
+def _float_env(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a number") from exc
+
+
 def _progress_mode_env(name: str, default: str) -> str:
     """Read CONVEYOR_PROGRESS_MODE. Unknown values fall back to
     ``default`` with a logged warning; this is intentionally lenient
@@ -911,9 +921,9 @@ def _load_codex_fields(env_file: str | Path = ".env") -> dict:
             "CONVEYOR_TEAMMATE_ENABLED", "true"
         ).strip().lower() in ("true", "1", "yes", "on"),
         "sentry_interval_seconds": max(30, min(86400, _int_env("CONVEYOR_SENTRY_INTERVAL_SECONDS", 300))),
-        "sentry_disk_threshold_pct": float(os.getenv("CONVEYOR_SENTRY_DISK_THRESHOLD_PCT", "90.0")),
-        "sentry_disk_threshold_gb": float(os.getenv("CONVEYOR_SENTRY_DISK_THRESHOLD_GB", "3.0")),
-        "sentry_load_threshold_ratio": float(os.getenv("CONVEYOR_SENTRY_LOAD_THRESHOLD_RATIO", "2.0")),
+        "sentry_disk_threshold_pct": _float_env("CONVEYOR_SENTRY_DISK_THRESHOLD_PCT", 90.0),
+        "sentry_disk_threshold_gb": _float_env("CONVEYOR_SENTRY_DISK_THRESHOLD_GB", 3.0),
+        "sentry_load_threshold_ratio": _float_env("CONVEYOR_SENTRY_LOAD_THRESHOLD_RATIO", 2.0),
         "sentry_cooldown_seconds": max(60, min(86400 * 7, _int_env("CONVEYOR_SENTRY_COOLDOWN_SECONDS", 7200))),
         "sentry_error_burst_threshold": max(1, min(100, _int_env("CONVEYOR_SENTRY_ERROR_BURST_THRESHOLD", 5))),
         "sentry_monitored_services": tuple(
