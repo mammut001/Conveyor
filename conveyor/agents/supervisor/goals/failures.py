@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from conveyor.agents import agent_supervisor as ags
@@ -66,8 +67,13 @@ _RUNTIME_ERROR_MARKERS = (
     "output byte limit",
     "analysis failed:",
     "cannot resolve",
-    "lock",
+    "database is locked",
+    "index.lock",
+    "lock file",
+    "could not lock",
 )
+# Word-bounded so `locked by` does not match inside `blocked by review`.
+_LOCKED_BY_RE = re.compile(r"\blocked by\b")
 _NON_RUNTIME_SUPERVISOR_MARKERS = (
     "changed during",
     "mutated worktree",
@@ -77,6 +83,12 @@ _NON_RUNTIME_SUPERVISOR_MARKERS = (
     "invalid model",
     "cannot be configured with write",
 )
+
+
+def _has_runtime_marker(text: str) -> bool:
+    if any(tok in text for tok in _RUNTIME_ERROR_MARKERS):
+        return True
+    return bool(_LOCKED_BY_RE.search(text))
 
 
 def _execution_is_infra_failure(execution: dict[str, Any]) -> bool:
@@ -101,7 +113,7 @@ def _execution_is_infra_failure(execution: dict[str, Any]) -> bool:
     if status == "failed" and subtype in _INFRA_EXECUTION_SUBTYPES:
         return True
     err = str(execution.get("error") or "").strip().lower()
-    if status == "failed" and err and any(tok in err for tok in _RUNTIME_ERROR_MARKERS):
+    if status == "failed" and err and _has_runtime_marker(err):
         return True
     return False
 
@@ -184,10 +196,10 @@ def _is_infrastructure_failure(
     if stage == "supervisor_error":
         if any(tok in task_error for tok in _NON_RUNTIME_SUPERVISOR_MARKERS):
             return False
-        return any(tok in task_error for tok in _RUNTIME_ERROR_MARKERS) or "worktree" in task_error
+        return _has_runtime_marker(task_error) or "worktree" in task_error
 
     if stage in ("analysis", "implementation"):
-        return any(tok in task_error for tok in _RUNTIME_ERROR_MARKERS)
+        return _has_runtime_marker(task_error)
 
     return False
 

@@ -729,6 +729,146 @@ class MergeExecutionTests(_MergeFixture):
         self.assertIsNot(first, merge_mod._repo_merge_lock("repo-b"))
 
 
+class MergeUntrackedObstacleTests(_MergeFixture):
+    """An untracked file the merge would overwrite is a blocker, not a conflict."""
+
+    def _assert_main_untouched(self, head_before: str, untracked: Path) -> None:
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(
+            _git(self.repo_dir, "status", "--porcelain", "--untracked-files=no").strip(), ""
+        )
+        self.assertTrue(untracked.exists(), "the owner's file must still be there")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_preview_blocks_an_untracked_file_and_the_merge_says_why(self) -> None:
+        self._worktree_change_committed()
+        owner_file = self.repo_dir / "calc.py"
+        owner_file.write_text("owner's own notes\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual(
+            [b["code"] for b in payload["blockers"]], ["target_untracked_files"]
+        )
+        self.assertIn("calc.py", payload["blockers"][0]["message"])
+
+        # Bypassing the preview check: git refuses, and the answer says so
+        # instead of claiming a conflict the executor could resolve.
+        with patch.object(merge_mod, "_untracked_overwrite_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "target_untracked_files")
+        self.assertIn("calc.py", exc.to_payload().get("error", ""))
+        self.assertIn("已经撤销", exc.to_payload().get("error", ""))
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_clash_inside_a_new_untracked_directory_is_seen(self) -> None:
+        (self.wt_path / "pkg").mkdir()
+        (self.wt_path / "pkg" / "mod.py").write_text("value = 1\n", encoding="utf-8")
+        self._worktree_change_committed()
+        owner_dir = self.repo_dir / "pkg"
+        owner_dir.mkdir()
+        owner_file = owner_dir / "mod.py"
+        owner_file.write_text("owner's version\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        # git prints the whole new directory as `pkg/`: the added path inside
+        # it is what clashes, and it is what the message must name.
+        self.assertEqual(
+            [p for p in merge_mod._untracked_paths(self.settings, str(self.repo_dir))],
+            ["pkg/"],
+        )
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual(
+            [b["code"] for b in payload["blockers"]], ["target_untracked_files"]
+        )
+        self.assertIn("pkg/mod.py", payload["blockers"][0]["message"])
+
+        with patch.object(merge_mod, "_untracked_overwrite_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+        self.assertEqual(ctx.exception.to_payload().get("code"), "target_untracked_files")
+        self.assertIn("pkg/mod.py", ctx.exception.to_payload().get("error", ""))
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_a_failure_that_is_not_a_conflict_reports_the_merge_code(self) -> None:
+        """git refused for its own reason (a stale index.lock): say what it said."""
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        lock = self.repo_dir / ".git" / "index.lock"
+        lock.write_text("stale\n", encoding="utf-8")
+        try:
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+        finally:
+            lock.unlink()
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "merge_failed")
+        error = exc.to_payload().get("error", "")
+        self.assertIn("合并失败", error)
+        self.assertIn("已经撤销", error)
+        # git's own first line, redacted and capped.
+        self.assertIn("index.lock", error)
+        self.assertLessEqual(len(error), 300)
+        self.assertNotIn("冲突", error)
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_timeout_during_merge_leaves_no_merge_head(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        real_git = merge_mod._git
+
+        def _timeout_on_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args:
+                # A real merge that then times out: MERGE_HEAD is left behind.
+                real_git(
+                    settings, path,
+                    ["merge", "--no-ff", "--no-commit", "-m", "timed out", "refs/heads/goal-calc"],
+                )
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_on_merge):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+
+    def test_a_merge_already_in_progress_is_not_aborted(self) -> None:
+        self._worktree_change_committed()
+        _git(self.repo_dir, "merge", "--no-ff", "--no-commit", "-m", "owner's merge", "goal-calc")
+        self.assertTrue((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        head_before = _head(self.repo_dir)
+
+        # The blocker gate would stop this earlier; reach the merge itself to
+        # prove it leaves a merge it did not start alone.
+        with patch.object(merge_mod, "_collect_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "target_dirty")
+        self.assertIn("还没结束的合并", ctx.exception.to_payload().get("error", ""))
+        # The owner's own merge is still exactly where they left it.
+        self.assertTrue((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+
+
 class MergeBodyValidationTests(_MergeFixture):
     def test_confirm_is_required(self) -> None:
         for body in ({}, {"confirm": False}, {"confirm": "true"}, {"message": "x"}):

@@ -45,6 +45,24 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def parse_stored_time(value: Any) -> float | None:
+    """Epoch seconds for a stored ISO timestamp, or None.
+
+    Timestamps are written with and without a timezone suffix, so they are
+    parsed rather than compared as strings.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
 def session_identity(channel: str, chat_id: str, operator_id: str) -> str:
     """Return a stable identity without allowing cross-channel collisions."""
     if not channel or not chat_id or not operator_id:
@@ -122,7 +140,8 @@ class TranscriptStore(TranscriptSearchMixin):
                         title TEXT NOT NULL,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
-                        archived INTEGER NOT NULL DEFAULT 0
+                        archived INTEGER NOT NULL DEFAULT 0,
+                        archived_at TEXT
                     );
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                         ON sessions(archived, updated_at DESC);
@@ -131,7 +150,8 @@ class TranscriptStore(TranscriptSearchMixin):
                         id TEXT PRIMARY KEY,
                         channel TEXT,
                         operator_id TEXT,
-                        source_chat_id TEXT
+                        source_chat_id TEXT,
+                        deleted_at TEXT
                     );
 
                     CREATE TABLE IF NOT EXISTS session_messages (
@@ -151,6 +171,12 @@ class TranscriptStore(TranscriptSearchMixin):
                         ON session_messages(job_id, created_at);
                     """
                 )
+                # The sessions table shipped without this column.
+                session_cols = {
+                    str(row["name"]) for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+                }
+                if "archived_at" not in session_cols:
+                    conn.execute("ALTER TABLE sessions ADD COLUMN archived_at TEXT")
             if not _FTS5_AVAILABLE or not self._fts_available:
                 self._fts_available = False
                 return
@@ -253,7 +279,7 @@ class TranscriptStore(TranscriptSearchMixin):
         touch: bool = True,
         create_only: bool = False,
         insert_if_absent: bool = False,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         if not session_id:
             raise ValueError("session_id is required")
         now = _utc_now()
@@ -276,13 +302,16 @@ class TranscriptStore(TranscriptSearchMixin):
                              operator_id = COALESCE(excluded.operator_id, sessions.operator_id),
                              source_chat_id = COALESCE(excluded.source_chat_id, sessions.source_chat_id),
                              archived = 0,
+                             archived_at = NULL,
                              updated_at = excluded.updated_at""",
                         (session_id, channel, operator_id, source_chat_id, safe_title, now, now),
                     )
                     # Real activity revives a deleted conversation; a read-only
                     # poll (insert_if_absent) must not.
                     conn.execute("DELETE FROM deleted_sessions WHERE id = ?", (session_id,))
-                else:
+                elif not conn.execute(
+                    "SELECT 1 FROM deleted_sessions WHERE id = ?", (session_id,)
+                ).fetchone():
                     conn.execute(
                         """INSERT INTO sessions
                            (id, channel, operator_id, source_chat_id, title, created_at, updated_at, archived)
@@ -291,7 +320,7 @@ class TranscriptStore(TranscriptSearchMixin):
                         (session_id, channel, operator_id, source_chat_id, safe_title, now, now),
                     )
             row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            return dict(row)
+            return dict(row) if row is not None else None
         finally:
             conn.close()
 
@@ -303,7 +332,7 @@ class TranscriptStore(TranscriptSearchMixin):
         operator_id: str | None = None,
         source_chat_id: str | None = None,
         title: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         return self.ensure_session(
             session_id,
             channel=channel,
@@ -323,7 +352,7 @@ class TranscriptStore(TranscriptSearchMixin):
         operator_id: str | None = None,
         source_chat_id: str | None = None,
         title: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         return self.insert_session_if_absent(
             session_id,
             channel=channel,
@@ -489,7 +518,10 @@ class TranscriptStore(TranscriptSearchMixin):
         conn = self._connect()
         try:
             with conn:
-                cursor = conn.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
+                cursor = conn.execute(
+                    "UPDATE sessions SET archived = 1, archived_at = ? WHERE id = ?",
+                    (_utc_now(), session_id),
+                )
                 return cursor.rowcount > 0
         finally:
             conn.close()
@@ -514,36 +546,48 @@ class TranscriptStore(TranscriptSearchMixin):
                     # The id stays on record so its jobs cannot rebuild the row.
                     conn.execute(
                         """INSERT OR REPLACE INTO deleted_sessions
-                           (id, channel, operator_id, source_chat_id) VALUES (?, ?, ?, ?)""",
+                           (id, channel, operator_id, source_chat_id, deleted_at) VALUES (?, ?, ?, ?, ?)""",
                         (
                             session_id,
                             row["channel"] if row else None,
                             row["operator_id"] if row else None,
                             row["source_chat_id"] if row else None,
+                            _utc_now(),
                         ),
                     )
                 return cursor.rowcount > 0
         finally:
             conn.close()
 
-    def hidden_sessions(self) -> tuple[set[str], set[tuple[str, str, str]]]:
-        """Ids and (channel, operator, chat) identities of archived and deleted sessions.
+    def hidden_sessions(self) -> tuple[dict[str, float | None], dict[tuple[str, str, str], float | None]]:
+        """When each archived or deleted conversation was hidden, in epoch seconds.
 
         Job-only rows are rebuilt from the queue, so they must not be listed
-        once the owner archived or deleted the conversation.
+        once the owner archived or deleted the conversation. The newest job
+        decides: a job newer than the hide (a fresh /run from the same chat)
+        is listed again, because the transcript is only written when it ends.
+        An archived row's hide time is its last activity.
         """
         conn = self._connect()
         try:
             rows = conn.execute(
-                """SELECT id, channel, operator_id, source_chat_id FROM sessions WHERE archived != 0
+                """SELECT id, channel, operator_id, source_chat_id,
+                          COALESCE(archived_at, updated_at) AS hidden_at
+                   FROM sessions WHERE archived != 0
                    UNION ALL
-                   SELECT id, channel, operator_id, source_chat_id FROM deleted_sessions"""
+                   SELECT id, channel, operator_id, source_chat_id, deleted_at AS hidden_at
+                   FROM deleted_sessions"""
             ).fetchall()
-            ids = {str(row["id"]) for row in rows}
-            identities = {
-                (str(row["channel"] or ""), str(row["operator_id"] or ""), str(row["source_chat_id"] or ""))
-                for row in rows
-            }
+            ids: dict[str, float | None] = {}
+            identities: dict[tuple[str, str, str], float | None] = {}
+            for row in rows:
+                hidden_at = parse_stored_time(row["hidden_at"])
+                ids[str(row["id"])] = hidden_at
+                identities[(
+                    str(row["channel"] or ""),
+                    str(row["operator_id"] or ""),
+                    str(row["source_chat_id"] or ""),
+                )] = hidden_at
             return ids, identities
         finally:
             conn.close()

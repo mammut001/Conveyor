@@ -184,6 +184,87 @@ class WebSessionTests(unittest.TestCase):
             self.assertFalse(control.delete_session(deleted_id))
             self.assertEqual({item["id"] for item in control.list_sessions()}, set())
 
+    def test_new_job_after_archiving_reveals_the_conversation_again(self):
+        # A chat has one stable session id, and its transcript is only written
+        # when a job ends. Archiving in the sidebar must not hide the /run the
+        # owner sends next while it is queued or running.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            store = get_transcript_store(settings)
+            session_id = session_identity("telegram", "42", "operator")
+            store.append_turn(
+                session_id, "hello", "world", channel="telegram",
+                operator_id="operator", source_chat_id="42",
+            )
+            control = WebControl(settings, runner, queue)
+            self.assertTrue(control.archive_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+
+            now = datetime.now(timezone.utc).isoformat()
+            connection = queue._get_conn()
+            try:
+                with connection:
+                    connection.execute(
+                        """INSERT INTO queued_jobs
+                           (id, operator_id, channel, chat_id, mode, prompt, state,
+                            created_at, updated_at, position, metadata_json)
+                           VALUES ('q-new', 'operator', 'telegram', '42', 'run', 'deploy now',
+                                   'running', ?, ?, 0, '{}')""",
+                        (now, now),
+                    )
+            finally:
+                connection.close()
+
+            sessions = {item["id"]: item for item in control.list_sessions()}
+            self.assertIn(session_id, sessions)
+            self.assertEqual(sessions[session_id]["latest_job"]["state"], "running")
+
+            # A job older than the archive stays hidden.
+            self.assertTrue(control.archive_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+
+    def test_deleted_supervisor_worktree_session_is_not_recreated_by_read_poll(self) -> None:
+        # The worktree listing calls insert_session_if_absent on every poll. A
+        # deleted conversation must stay deleted instead of coming back empty.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                codex_memory_root=root,
+                codex_task_root=root / "tasks",
+                conveyor_max_pending_jobs=10,
+                conveyor_event_retention_per_job=100,
+            )
+            runner = SimpleNamespace(current_job=None)
+            queue = JobQueue()
+            queue.configure(settings, runner, recover=False)
+            store = get_transcript_store(settings)
+            session_id = session_identity("web", "supwt-1", "web-console")
+            store.append_turn(
+                session_id, "hello", "world", channel="web",
+                operator_id="web-console", source_chat_id="supwt-1",
+            )
+            control = WebControl(settings, runner, queue)
+            self.assertTrue(control.delete_session(session_id))
+
+            self.assertIsNone(
+                store.insert_session_if_absent(
+                    session_id, channel="web", operator_id="web-console",
+                    source_chat_id="supwt-1", title="Code · repo (main)",
+                )
+            )
+            self.assertIsNone(store.get_session(session_id))
+            self.assertEqual(control.list_sessions(), [])
+            self.assertIn(session_id, store.hidden_sessions()[0])
+
     def test_session_that_only_ever_had_jobs_still_shows(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

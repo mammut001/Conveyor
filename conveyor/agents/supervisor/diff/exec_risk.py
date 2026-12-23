@@ -56,7 +56,7 @@ _BUILTIN_ATTRIBUTE_DRIVERS = {
     }),
 }
 _MAX_ATTRIBUTE_SCAN_BYTES = 256 * 1024
-_MAX_ATTRIBUTE_FILES = 200
+_MAX_ATTRIBUTE_FILES = 2000
 
 
 def value_runs_commands(value: Any) -> bool:
@@ -254,7 +254,9 @@ def _checkout_attribute_risks(
         paths.append(".gitattributes")
     paths = list(dict.fromkeys(paths))
 
-    if len(paths) + len(index_entries) > _MAX_ATTRIBUTE_FILES:
+    # Count each file once (a tracked file is both a path and an index entry);
+    # ignored directories are included on purpose.
+    if len(set(paths) | {rel for rel, _mode, _sha in index_entries}) > _MAX_ATTRIBUTE_FILES:
         return [f"{label_prefix}.gitattributes（数量太多，无法逐个检查）"]
 
     risks: list[str] = []
