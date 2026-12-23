@@ -1,0 +1,273 @@
+/* ---- Dialogs: agent editor and model settings ---------------------------------------- */
+/* Above the sticky top bar, the phone bottom bar and the drawers. */
+.primary-interface .settings-backdrop { z-index: 1100; background: rgba(17, 24, 39, .32); }
+.primary-interface .settings-sheet.agent-dialog,
+.primary-interface .settings-sheet.provider-settings {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 48px rgba(17, 24, 39, .16);
+  color: #1f2328;
+}
+.primary-interface .settings-sheet.agent-dialog { width: min(560px, 100%); }
+.primary-interface .settings-sheet.provider-settings { width: min(680px, 100%); }
+.primary-interface .settings-sheet.provider-settings:focus { outline: none; }
+
+.primary-interface .agent-dialog > header,
+.primary-interface .provider-settings > header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.primary-interface .agent-dialog > header > div,
+.primary-interface .provider-settings > header > div { flex: 1 1 auto; min-width: 0; }
+.primary-interface .agent-dialog > header h2,
+.primary-interface .provider-settings > header h2 {
+  margin: 0;
+  overflow: hidden;
+  color: #1f2328;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-dialog > header p,
+.primary-interface .provider-settings > header p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 13px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-dialog > header .close-button,
+.primary-interface .provider-settings > header .close-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #646b78;
+  font-size: 22px;
+  line-height: 1;
+}
+.primary-interface .agent-dialog > header .close-button:hover,
+.primary-interface .provider-settings > header .close-button:hover { background: #f9fafb; color: #1f2328; }
+
+.primary-interface .agent-dialog form,
+.primary-interface .provider-settings form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+.primary-interface .settings-sheet .sheet-body {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: 18px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 20px;
+  overscroll-behavior: contain;
+}
+.primary-interface .provider-settings .form-grid { gap: 16px; }
+.provider-settings .provider-advanced { margin: 0; }
+.provider-settings .provider-advanced > summary { width: fit-content; color: #475467; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
+.provider-settings .provider-advanced-grid { margin-top: 14px; }
+/* 技术设置: the two machine names (服务商代号 / 密钥名称) live one level deeper (QA N26). */
+.provider-settings .provider-tech { margin: 0 0 14px; }
+.provider-settings .provider-tech > summary { width: fit-content; color: #475467; font-size: 12px; font-weight: 600; cursor: pointer; user-select: none; }
+.provider-settings .provider-tech-note { margin: 8px 0 0; color: #646b78; font-size: 12px; line-height: 1.5; }
+.provider-settings .provider-tech-grid { margin-top: 10px; }
+.provider-settings .provider-fetch-tech { margin-top: 4px; }
+
+.primary-interface .settings-sheet .dialog-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.primary-interface .settings-sheet .dialog-field > label,
+.primary-interface .settings-sheet .dialog-field > .dialog-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: #1f2328;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.primary-interface .settings-sheet .field-optional { color: #646b78; font-size: 12px; font-weight: 400; }
+.primary-interface .settings-sheet .dialog-field input,
+.primary-interface .settings-sheet .dialog-field textarea,
+.primary-interface .settings-sheet .dialog-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  outline: none;
+  background: #fff;
+  box-shadow: none;
+  color: #1f2328;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.primary-interface .settings-sheet .dialog-field textarea { min-height: 116px; resize: vertical; line-height: 1.6; }
+.primary-interface .settings-sheet .dialog-field input::placeholder,
+.primary-interface .settings-sheet .dialog-field textarea::placeholder { color: #9ca3af; }
+.primary-interface .settings-sheet .dialog-field input:focus,
+.primary-interface .settings-sheet .dialog-field textarea:focus,
+.primary-interface .settings-sheet .dialog-field select:focus { border-color: #b45539; box-shadow: 0 0 0 3px rgba(189, 92, 64, .15); }
+.primary-interface .settings-sheet .dialog-field.has-error input,
+.primary-interface .settings-sheet .dialog-field.has-error textarea,
+.primary-interface .settings-sheet .dialog-field.has-error select { border-color: #b42318; }
+.primary-interface .settings-sheet .dialog-field.has-error input:focus,
+.primary-interface .settings-sheet .dialog-field.has-error textarea:focus,
+.primary-interface .settings-sheet .dialog-field.has-error select:focus { box-shadow: 0 0 0 3px rgba(180, 35, 24, .14); }
+.primary-interface .settings-sheet .dialog-field .mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.primary-interface .settings-sheet .field-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.primary-interface .settings-sheet .field-error { margin: 0; color: #b42318; font-size: 12px; font-weight: 500; line-height: 1.5; }
+.primary-interface .settings-sheet .field-count { flex: none; font-variant-numeric: tabular-nums; }
+.primary-interface .settings-sheet .dialog-error {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #f4c7c3;
+  border-radius: 8px;
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.primary-interface .settings-sheet footer .dialog-error { flex: 1 1 100%; }
+.primary-interface .settings-sheet .dialog-error small { color: #646b78; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+
+.primary-interface .agent-dialog .agent-colors { display: flex; flex-wrap: wrap; gap: 10px; padding: 2px 0; }
+.primary-interface .agent-dialog .agent-colors button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #d0d5dd;
+  cursor: pointer;
+}
+.primary-interface .agent-dialog .agent-colors button.selected { box-shadow: 0 0 0 2px #1f2328; }
+.primary-interface .agent-dialog .agent-colors button:focus-visible { outline: 3px solid rgba(189, 92, 64, .4); outline-offset: 3px; }
+
+/* Footer: always visible under the scrolling fields. */
+.primary-interface .agent-dialog footer,
+.primary-interface .provider-settings footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 20px;
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+}
+.primary-interface .agent-dialog footer > span:empty { flex: 1 1 auto; }
+.primary-interface .settings-sheet footer button {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.primary-interface .settings-sheet footer button:hover:not(:disabled) { background: #f9fafb; }
+.primary-interface .settings-sheet footer button:disabled { opacity: .6; cursor: default; }
+.primary-interface .settings-sheet footer .primary { border-color: #b45539; background: #b45539; color: #fff; }
+.primary-interface .settings-sheet footer .primary:hover:not(:disabled) { border-color: #a94c34; background: #a94c34; }
+.primary-interface .settings-sheet footer .danger { border-color: #f4c7c3; color: #b42318; }
+.primary-interface .settings-sheet footer .danger:hover:not(:disabled) { border-color: #b42318; background: #fef3f2; }
+.primary-interface .settings-sheet footer .danger-solid { border-color: #b42318; background: #b42318; color: #fff; }
+.primary-interface .settings-sheet footer .danger-solid:hover:not(:disabled) { border-color: #912018; background: #912018; }
+
+.primary-interface .agent-dialog footer.agent-archive-confirm {
+  display: grid;
+  justify-content: stretch;
+  gap: 10px;
+  border-top-color: #f4c7c3;
+  background: #fef3f2;
+}
+.primary-interface .agent-dialog .agent-archive-confirm p { display: grid; gap: 4px; margin: 0; color: #1f2328; font-size: 13px; line-height: 1.6; }
+.primary-interface .agent-dialog .agent-archive-confirm p strong { color: #b42318; font-size: 14px; }
+.primary-interface .agent-dialog .agent-archive-confirm p span { flex: none; }
+.primary-interface .agent-dialog .agent-archive-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Model settings specifics. */
+.primary-interface .provider-settings .config-note {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.primary-interface .provider-settings .config-note > * { text-wrap: pretty; }
+.primary-interface .provider-settings .config-note strong { color: #1f2328; font-size: 13px; font-weight: 600; }
+.primary-interface .provider-settings .config-note small { color: #646b78; font-size: 12px; }
+.primary-interface .provider-settings .config-note code { font-size: 12px; }
+.primary-interface .provider-settings .save-status { flex: 1 1 auto; margin-right: auto; color: #15803d; font-size: 13px; font-weight: 500; opacity: 0; }
+.primary-interface .provider-settings .save-status.visible { opacity: 1; }
+.primary-interface .provider-settings .settings-loading { padding: 48px 20px; color: #646b78; font-size: 14px; text-align: center; }
+.primary-interface .provider-settings .settings-load-error {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 40px 20px 44px;
+  color: #646b78;
+  font-size: 13px;
+  text-align: center;
+}
+.primary-interface .provider-settings .settings-load-error strong { color: #1f2328; font-size: 15px; font-weight: 600; }
+.primary-interface .provider-settings .settings-load-error button {
+  min-height: 36px;
+  margin-top: 4px;
+  padding: 0 18px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  cursor: pointer;
+}
