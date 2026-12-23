@@ -19,9 +19,11 @@ Exit code: 0 if all pass, 1 otherwise.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import sys
 import tempfile
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -64,10 +66,12 @@ def _make_daily_worktree(settings: Settings, day: date) -> Path:
     return wt
 
 
-def _make_legacy_worktree(settings: Settings, name: str) -> Path:
+def _make_legacy_worktree(settings: Settings, name: str, *, age_seconds: float = 48 * 3600) -> Path:
     """Create a non-day- worktree dir (e.g. legacy wt-<job_id> or stray)."""
     wt = settings.codex_task_root / "worktrees" / name
     wt.mkdir(parents=True, exist_ok=True)
+    ts = time.time() - age_seconds
+    os.utime(wt, (ts, ts))
     return wt
 
 
