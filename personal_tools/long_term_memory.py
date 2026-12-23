@@ -10,6 +10,7 @@ queryable via memory.list / memory.search. Forget deletes the row.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -829,7 +830,9 @@ async def session_search(
         return ToolResult(False, "请输入要搜索的过去对话关键词。")
     from conveyor.core.transcript_store import get_transcript_store
     allowed_ops = _allowed_session_operators(settings, operator_id)
-    hits = get_transcript_store(settings).search(
+    # The scan can take seconds on a large history; keep the event loop free.
+    hits = await asyncio.to_thread(
+        get_transcript_store(settings).search,
         q_str,
         limit=lim,
         operator_id=allowed_ops,

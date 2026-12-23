@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from conveyor.core.transcript_store import get_transcript_store, session_identity
+from conveyor.core.transcript_store import get_transcript_store, parse_stored_time, session_identity
 from conveyor.core.refinement_store import RefinementStore
 
 
@@ -130,12 +130,29 @@ class SessionViewsMixin:
         known_ids = {str(session.get("id") or "") for session in transcript_sessions}
         known_identities = {self._identity_of(session) for session in transcript_sessions}
         hidden_ids, hidden_identities = store.hidden_sessions()
+
+        def hidden_after(session: dict[str, Any]) -> bool:
+            """True when the conversation was hidden at or after its newest job.
+
+            The transcript is written when a job ends, so a /run queued after
+            the archive or delete is only visible through the queue. Such a job
+            is newer than the hide and keeps the session listed.
+            """
+            for table, key in ((hidden_ids, session["id"]), (hidden_identities, self._identity_of(session))):
+                if key not in table:
+                    continue
+                hidden_at = table[key]
+                if hidden_at is None:
+                    return True
+                newest = parse_stored_time(session.get("created_at"))
+                return newest is None or newest <= hidden_at
+            return False
+
         job_only = [
             session for session in self._grouped_job_sessions(jobs)
             if session["id"] not in known_ids
             and self._identity_of(session) not in known_identities
-            and session["id"] not in hidden_ids
-            and self._identity_of(session) not in hidden_identities
+            and not hidden_after(session)
         ]
         # Callers that never read active_refinement (list_agents) skip this.
         # Only chats with an active chain need a key: resolving every row

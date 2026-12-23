@@ -30,6 +30,9 @@ _MAX_TASK_SUGGESTION_CONTEXT = 1_800
 _TASK_SUGGESTION_LONG_FIELDS = frozenset({"goal", "acceptance_criteria", "prompt"})
 _BACKFILL_CHUNK_SIZE = 200
 _SNIPPET_MAX_CHARS = 200
+# Rows one search statement may read; keeps a mostly-filtered search bounded.
+_MAX_SEARCH_SCAN_ROWS = 20_000
+_SEARCH_SCAN_BATCH = 500
 _FTS5_AVAILABLE: bool = True
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
 
@@ -103,6 +106,24 @@ def _make_snippet(content: str, query: str, terms: list[str], max_chars: int = _
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_stored_time(value: Any) -> float | None:
+    """Epoch seconds for a stored ISO timestamp, or None.
+
+    Timestamps are written with and without a timezone suffix, so they are
+    parsed rather than compared as strings.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
 
 
 def session_identity(channel: str, chat_id: str, operator_id: str) -> str:
@@ -182,7 +203,8 @@ class TranscriptStore:
                         title TEXT NOT NULL,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
-                        archived INTEGER NOT NULL DEFAULT 0
+                        archived INTEGER NOT NULL DEFAULT 0,
+                        archived_at TEXT
                     );
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                         ON sessions(archived, updated_at DESC);
@@ -191,7 +213,8 @@ class TranscriptStore:
                         id TEXT PRIMARY KEY,
                         channel TEXT,
                         operator_id TEXT,
-                        source_chat_id TEXT
+                        source_chat_id TEXT,
+                        deleted_at TEXT
                     );
 
                     CREATE TABLE IF NOT EXISTS session_messages (
@@ -211,6 +234,12 @@ class TranscriptStore:
                         ON session_messages(job_id, created_at);
                     """
                 )
+                # The sessions table shipped without this column.
+                session_cols = {
+                    str(row["name"]) for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+                }
+                if "archived_at" not in session_cols:
+                    conn.execute("ALTER TABLE sessions ADD COLUMN archived_at TEXT")
             if not _FTS5_AVAILABLE or not self._fts_available:
                 self._fts_available = False
                 return
@@ -313,7 +342,7 @@ class TranscriptStore:
         touch: bool = True,
         create_only: bool = False,
         insert_if_absent: bool = False,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         if not session_id:
             raise ValueError("session_id is required")
         now = _utc_now()
@@ -332,13 +361,16 @@ class TranscriptStore:
                              operator_id = COALESCE(excluded.operator_id, sessions.operator_id),
                              source_chat_id = COALESCE(excluded.source_chat_id, sessions.source_chat_id),
                              archived = 0,
+                             archived_at = NULL,
                              updated_at = excluded.updated_at""",
                         (session_id, channel, operator_id, source_chat_id, safe_title, now, now),
                     )
                     # Real activity revives a deleted conversation; a read-only
                     # poll (insert_if_absent) must not.
                     conn.execute("DELETE FROM deleted_sessions WHERE id = ?", (session_id,))
-                else:
+                elif not conn.execute(
+                    "SELECT 1 FROM deleted_sessions WHERE id = ?", (session_id,)
+                ).fetchone():
                     conn.execute(
                         """INSERT INTO sessions
                            (id, channel, operator_id, source_chat_id, title, created_at, updated_at, archived)
@@ -347,7 +379,7 @@ class TranscriptStore:
                         (session_id, channel, operator_id, source_chat_id, safe_title, now, now),
                     )
             row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            return dict(row)
+            return dict(row) if row is not None else None
         finally:
             conn.close()
 
@@ -359,7 +391,7 @@ class TranscriptStore:
         operator_id: str | None = None,
         source_chat_id: str | None = None,
         title: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         return self.ensure_session(
             session_id,
             channel=channel,
@@ -379,7 +411,7 @@ class TranscriptStore:
         operator_id: str | None = None,
         source_chat_id: str | None = None,
         title: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         return self.insert_session_if_absent(
             session_id,
             channel=channel,
@@ -545,7 +577,10 @@ class TranscriptStore:
         conn = self._connect()
         try:
             with conn:
-                cursor = conn.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (session_id,))
+                cursor = conn.execute(
+                    "UPDATE sessions SET archived = 1, archived_at = ? WHERE id = ?",
+                    (_utc_now(), session_id),
+                )
                 return cursor.rowcount > 0
         finally:
             conn.close()
@@ -570,36 +605,48 @@ class TranscriptStore:
                     # The id stays on record so its jobs cannot rebuild the row.
                     conn.execute(
                         """INSERT OR REPLACE INTO deleted_sessions
-                           (id, channel, operator_id, source_chat_id) VALUES (?, ?, ?, ?)""",
+                           (id, channel, operator_id, source_chat_id, deleted_at) VALUES (?, ?, ?, ?, ?)""",
                         (
                             session_id,
                             row["channel"] if row else None,
                             row["operator_id"] if row else None,
                             row["source_chat_id"] if row else None,
+                            _utc_now(),
                         ),
                     )
                 return cursor.rowcount > 0
         finally:
             conn.close()
 
-    def hidden_sessions(self) -> tuple[set[str], set[tuple[str, str, str]]]:
-        """Ids and (channel, operator, chat) identities of archived and deleted sessions.
+    def hidden_sessions(self) -> tuple[dict[str, float | None], dict[tuple[str, str, str], float | None]]:
+        """When each archived or deleted conversation was hidden, in epoch seconds.
 
         Job-only rows are rebuilt from the queue, so they must not be listed
-        once the owner archived or deleted the conversation.
+        once the owner archived or deleted the conversation. The newest job
+        decides: a job newer than the hide (a fresh /run from the same chat)
+        is listed again, because the transcript is only written when it ends.
+        An archived row's hide time is its last activity.
         """
         conn = self._connect()
         try:
             rows = conn.execute(
-                """SELECT id, channel, operator_id, source_chat_id FROM sessions WHERE archived != 0
+                """SELECT id, channel, operator_id, source_chat_id,
+                          COALESCE(archived_at, updated_at) AS hidden_at
+                   FROM sessions WHERE archived != 0
                    UNION ALL
-                   SELECT id, channel, operator_id, source_chat_id FROM deleted_sessions"""
+                   SELECT id, channel, operator_id, source_chat_id, deleted_at AS hidden_at
+                   FROM deleted_sessions"""
             ).fetchall()
-            ids = {str(row["id"]) for row in rows}
-            identities = {
-                (str(row["channel"] or ""), str(row["operator_id"] or ""), str(row["source_chat_id"] or ""))
-                for row in rows
-            }
+            ids: dict[str, float | None] = {}
+            identities: dict[tuple[str, str, str], float | None] = {}
+            for row in rows:
+                hidden_at = parse_stored_time(row["hidden_at"])
+                ids[str(row["id"])] = hidden_at
+                identities[(
+                    str(row["channel"] or ""),
+                    str(row["operator_id"] or ""),
+                    str(row["source_chat_id"] or ""),
+                )] = hidden_at
             return ids, identities
         finally:
             conn.close()
@@ -647,6 +694,68 @@ class TranscriptStore:
             return row_op == operator_id
         return row_op in operator_id
 
+    @staticmethod
+    def _supwt_sql(alias_s: str, alias_m: str) -> str:
+        """SQL form of _is_supervisor_worktree_session, prefix tests included.
+
+        substr rather than LIKE: LIKE folds ASCII case, and this must not
+        exclude a row the Python filter accepts.
+        """
+        return (
+            f"(substr({alias_m}.session_id, 1, 6) = 'supwt-'"
+            f" OR instr({alias_m}.session_id, ':supwt-') > 0"
+            f" OR substr(COALESCE({alias_s}.source_chat_id, ''), 1, 6) = 'supwt-'"
+            f" OR substr(COALESCE({alias_s}.channel, ''), 1, 5) = 'supwt'"
+            f" OR COALESCE({alias_s}.channel, '') = 'supervisor')"
+        )
+
+    @staticmethod
+    def _search_where_sql(
+        channel: str | None,
+        include_archived: bool,
+        operator_id: str | set[str | None] | tuple[str | None, ...] | frozenset[str | None] | None,
+    ) -> tuple[str, list[Any]]:
+        """WHERE terms that mirror _session_matches_filters for the plain cases.
+
+        The Python filter still runs on every row; these only keep hidden rows
+        from being scanned. Rows whose session row is missing (LEFT JOIN) keep
+        their channel and operator in the session id, so they are never
+        excluded here.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        # Every comparison below is case sensitive, like the Python filter.
+        if not include_archived:
+            clauses.append("COALESCE(s.archived, 0) = 0")
+        req_channel = (channel or "").strip() or None
+        wants_supwt = bool(req_channel and (req_channel.startswith("supwt") or req_channel == "supervisor"))
+        if not wants_supwt:
+            clauses.append(f"NOT {TranscriptStore._supwt_sql('s', 'm')}")
+            if req_channel is not None:
+                clauses.append(
+                    "(s.channel = ? OR (s.channel IS NULL AND substr(m.session_id, 1, ?) = ?))"
+                )
+                params.extend([req_channel, len(req_channel) + 1, f"{req_channel}:"])
+        else:
+            clauses.append(TranscriptStore._supwt_sql("s", "m"))
+            if req_channel not in ("supwt", "supwt-", "supervisor"):
+                clauses.append(
+                    "(s.channel = ? OR s.source_chat_id = ? OR m.session_id = ?"
+                    " OR substr(m.session_id, -? ) = ?)"
+                )
+                params.extend([req_channel, req_channel, req_channel, len(req_channel) + 1, f":{req_channel}"])
+        if operator_id is not None:
+            # A None in the set accepts rows without an operator, so no row can be dropped here.
+            ops = [operator_id] if isinstance(operator_id, str) else list(operator_id)
+            known_ops = [op for op in ops if op is not None]
+            if len(known_ops) == len(ops) and known_ops:
+                placeholders = ",".join("?" for _ in known_ops)
+                clauses.append(
+                    f"(s.operator_id IN ({placeholders}) OR s.operator_id IS NULL OR s.operator_id = '')"
+                )
+                params.extend(known_ops)
+        return (" AND ".join(clauses) if clauses else "1=1"), params
+
     def search(
         self,
         query: str,
@@ -670,22 +779,29 @@ class TranscriptStore:
 
         candidates: dict[str, tuple[sqlite3.Row, float]] = {}
         fetch_cap = max(60, capped_limit * 6)
+        where_sql, where_params = self._search_where_sql(channel, include_archived, operator_id)
         conn = self._connect()
 
-        def read_pages(sql: str, params: list[Any], accept: Callable[[sqlite3.Row], None]) -> None:
-            """Page through rows until enough survive the filters.
+        def read_rows(sql: str, params: list[Any], accept: Callable[[sqlite3.Row], None]) -> None:
+            """Read one ordered scan until enough rows survive the filters.
 
-            A single capped read lets hidden rows (archived, supervisor
-            worktrees, other channels or operators) push matching ones out.
+            The statement runs once and is iterated: paging it with a growing
+            OFFSET re-ran the whole match, join and sort per page, which grows
+            quadratically with the number of matching rows. Rejected rows still
+            count against the scan cap so a nearly all-hidden table stays bounded.
             """
-            offset = 0
-            while len(candidates) < fetch_cap:
-                rows = conn.execute(sql, [*params, fetch_cap, offset]).fetchall()
-                for row in rows:
-                    accept(row)
-                if len(rows) < fetch_cap:
-                    return
-                offset += fetch_cap
+            cursor = conn.execute(sql, params)
+            examined = 0
+            try:
+                while len(candidates) < fetch_cap and examined < _MAX_SEARCH_SCAN_ROWS:
+                    rows = cursor.fetchmany(min(_SEARCH_SCAN_BATCH, _MAX_SEARCH_SCAN_ROWS - examined))
+                    if not rows:
+                        return
+                    examined += len(rows)
+                    for row in rows:
+                        accept(row)
+            finally:
+                cursor.close()
 
         try:
             if use_fts:
@@ -703,8 +819,8 @@ class TranscriptStore:
                         raw_bm25 = float(r["raw_bm25"] or 0.0)
                         candidates[str(r["message_id"])] = (r, max(0.001, -raw_bm25))
 
-                    read_pages(
-                        """SELECT m.id AS message_id,
+                    read_rows(
+                        f"""SELECT m.id AS message_id,
                                   m.session_id AS session_id,
                                   m.role AS role,
                                   m.content AS content,
@@ -718,10 +834,9 @@ class TranscriptStore:
                            FROM session_messages_fts f
                            JOIN session_messages m ON m.rowid = f.rowid
                            LEFT JOIN sessions s ON s.id = m.session_id
-                           WHERE session_messages_fts MATCH ?
-                           ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC
-                           LIMIT ? OFFSET ?""",
-                        [fts_expr],
+                           WHERE session_messages_fts MATCH ? AND {where_sql}
+                           ORDER BY bm25(session_messages_fts) ASC, m.created_at DESC""",
+                        [fts_expr, *where_params],
                         accept_fts,
                     )
                 except sqlite3.OperationalError:
@@ -741,7 +856,7 @@ class TranscriptStore:
                     ):
                         candidates.setdefault(str(r["message_id"]), (r, 0.0))
 
-                read_pages(
+                read_rows(
                     f"""SELECT m.id AS message_id,
                                m.session_id AS session_id,
                                m.role AS role,
@@ -754,10 +869,9 @@ class TranscriptStore:
                                s.source_chat_id AS source_chat_id
                         FROM session_messages m
                         LEFT JOIN sessions s ON s.id = m.session_id
-                        WHERE ({predicates})
-                        ORDER BY m.created_at DESC, m.id DESC
-                        LIMIT ? OFFSET ?""",
-                    like_args,
+                        WHERE ({predicates}) AND {where_sql}
+                        ORDER BY m.created_at DESC, m.id DESC""",
+                    [*like_args, *where_params],
                     accept_like,
                 )
 
@@ -779,7 +893,7 @@ class TranscriptStore:
                         if sum(1 for t in cjk_terms if t.lower() in low_text) >= min_hits:
                             candidates.setdefault(str(r["message_id"]), (r, 0.0))
 
-                    read_pages(
+                    read_rows(
                         f"""SELECT m.id AS message_id,
                                    m.session_id AS session_id,
                                    m.role AS role,
@@ -792,10 +906,9 @@ class TranscriptStore:
                                    s.source_chat_id AS source_chat_id
                             FROM session_messages m
                             LEFT JOIN sessions s ON s.id = m.session_id
-                            WHERE ({predicates})
-                            ORDER BY m.created_at DESC, m.id DESC
-                            LIMIT ? OFFSET ?""",
-                        like_args,
+                            WHERE ({predicates}) AND {where_sql}
+                            ORDER BY m.created_at DESC, m.id DESC""",
+                        [*like_args, *where_params],
                         accept_cjk,
                     )
         finally:
