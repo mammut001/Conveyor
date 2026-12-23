@@ -10,6 +10,31 @@ from conveyor.agents import agent_mailbox_db as db
 MAX_CONCURRENT_PER_OPERATOR = 2
 
 
+def claimable_agents(settings, operator, now=None) -> set[str]:
+    """Agents with a claimable task or a row that claim()'s expire step closes."""
+    current = time.time() if now is None else now
+    with db.read_only(settings) as conn:
+        if conn is None or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_mailbox'"
+        ).fetchone() is None:
+            return set()
+        rows = conn.execute(
+            """SELECT DISTINCT to_agent FROM agent_mailbox
+               WHERE operator=?
+               AND status IN ('queued','failed','leased')
+               AND (
+                   (kind='task' AND depth=0 AND deadline>?
+                    AND attempts<max_attempts
+                    AND (status IN ('queued','failed')
+                         OR (status='leased' AND lease_expires_at<=?)))
+                   OR deadline<=?
+                   OR (status='leased' AND lease_expires_at<=?
+                       AND attempts>=max_attempts)
+               )""",
+            (operator, current, current, current, current)).fetchall()
+        return {row["to_agent"] for row in rows}
+
+
 def claim(settings, target, *, now=None):
     current = time.time() if now is None else now
     with db.transaction(settings) as conn:

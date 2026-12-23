@@ -1,6 +1,7 @@
 """personal_tools/registry.py — personal tool registry and execution."""
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
 from conveyor.core.config import Settings
@@ -41,6 +42,7 @@ PersonalExecutor = Callable[..., Awaitable[ToolResult]]
 
 PERSONAL_TOOL_REGISTRY: dict[str, PersonalToolSpec] = {}
 _PERSONAL_EXECUTORS: dict[str, PersonalExecutor] = {}
+_BLOCKING_TOOLS: set[str] = set()
 
 
 def _register(
@@ -50,6 +52,7 @@ def _register(
     executor: PersonalExecutor,
     *,
     keywords: tuple[str, ...] = (),
+    blocking: bool = False,
 ) -> None:
     PERSONAL_TOOL_REGISTRY[name] = PersonalToolSpec(
         name=name,
@@ -58,6 +61,8 @@ def _register(
         keywords=keywords,
     )
     _PERSONAL_EXECUTORS[name] = executor
+    if blocking:
+        _BLOCKING_TOOLS.add(name)
 
 
 def register_personal_tools() -> None:
@@ -120,6 +125,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         gmail_tools.gmail_status_adapter,
         keywords=("gmail", "邮箱状态"),
+        blocking=True,
     )
     _register(
         "gmail.recent",
@@ -127,6 +133,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         gmail_tools.gmail_recent_adapter,
         keywords=("邮件", "email"),
+        blocking=True,
     )
     _register(
         "gmail.search",
@@ -134,6 +141,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         gmail_tools.gmail_search_adapter,
         keywords=("搜索邮件",),
+        blocking=True,
     )
     _register(
         "gmail.read",
@@ -141,6 +149,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         gmail_tools.gmail_read_adapter,
         keywords=("读取邮件",),
+        blocking=True,
     )
     _register(
         "email.send",
@@ -148,6 +157,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE,
         email_tools.email_send_adapter,
         keywords=("发邮件", "send email"),
+        blocking=True,
     )
     # Google OAuth (P3.4)
     _register(
@@ -156,6 +166,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         oauth_tools.google_status_adapter,
         keywords=("google", "oauth"),
+        blocking=True,
     )
     _register(
         "google.auth",
@@ -163,6 +174,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE,
         oauth_tools.google_auth_adapter,
         keywords=("授权", "auth"),
+        blocking=True,
     )
     _register(
         "google.revoke",
@@ -170,6 +182,7 @@ def register_personal_tools() -> None:
         DangerLevel.DESTRUCTIVE,
         oauth_tools.google_revoke_adapter,
         keywords=("撤销授权",),
+        blocking=True,
     )
     # Google Calendar (P3.4)
     _register(
@@ -178,6 +191,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_status_adapter,
         keywords=("日历", "calendar"),
+        blocking=True,
     )
     _register(
         "calendar.today",
@@ -185,6 +199,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_today_adapter,
         keywords=("今天", "today"),
+        blocking=True,
     )
     _register(
         "calendar.tomorrow",
@@ -192,6 +207,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_tomorrow_adapter,
         keywords=("明天", "tomorrow"),
+        blocking=True,
     )
     _register(
         "calendar.week",
@@ -199,6 +215,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_week_adapter,
         keywords=("本周", "week"),
+        blocking=True,
     )
     _register(
         "calendar.search",
@@ -206,6 +223,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_search_adapter,
         keywords=("搜索日程",),
+        blocking=True,
     )
     _register(
         "calendar.freebusy",
@@ -213,6 +231,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         calendar_tools.calendar_freebusy_adapter,
         keywords=("忙闲", "freebusy"),
+        blocking=True,
     )
     _register(
         "calendar.create",
@@ -220,6 +239,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE,
         calendar_tools.calendar_create_adapter,
         keywords=("创建日程", "新建日程"),
+        blocking=True,
     )
     # Google Contacts (P3.4)
     _register(
@@ -228,6 +248,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         contacts_tools.contacts_search_adapter,
         keywords=("联系人", "contacts"),
+        blocking=True,
     )
     # Daily Briefing (P3.5)
     _register(
@@ -236,6 +257,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         briefing_tools.briefing_status_adapter,
         keywords=("briefing", "简报"),
+        blocking=True,
     )
     _register(
         "briefing.today",
@@ -243,6 +265,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         briefing_tools.briefing_today_adapter,
         keywords=("今日简报",),
+        blocking=True,
     )
     _register(
         "briefing.tomorrow",
@@ -250,6 +273,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         briefing_tools.briefing_tomorrow_adapter,
         keywords=("明日简报",),
+        blocking=True,
     )
     _register(
         "briefing.enable",
@@ -257,6 +281,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE_SAFE,
         briefing_tools.briefing_enable_adapter,
         keywords=("启用简报",),
+        blocking=True,
     )
     _register(
         "briefing.disable",
@@ -264,6 +289,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE,
         briefing_tools.briefing_disable_adapter,
         keywords=("禁用简报",),
+        blocking=True,
     )
     _register(
         "briefing.probe",
@@ -271,6 +297,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         briefing_tools.briefing_probe_adapter,
         keywords=("简报探针",),
+        blocking=True,
     )
     # GitHub tools (P3.6)
     _register(
@@ -279,6 +306,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         github_tools.github_status_adapter,
         keywords=("github",),
+        blocking=True,
     )
     _register(
         "github.issues",
@@ -286,12 +314,14 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         github_tools.github_issues_adapter,
         keywords=("issue",),
+        blocking=True,
     )
     _register(
         "github.issue",
         "查看 Issue 详情",
         DangerLevel.READ,
         github_tools.github_issue_adapter,
+        blocking=True,
     )
     _register(
         "github.prs",
@@ -299,12 +329,14 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         github_tools.github_prs_adapter,
         keywords=("pr", "pull request"),
+        blocking=True,
     )
     _register(
         "github.pr",
         "查看 PR 详情",
         DangerLevel.READ,
         github_tools.github_pr_adapter,
+        blocking=True,
     )
     _register(
         "github.ci",
@@ -312,6 +344,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         github_tools.github_ci_adapter,
         keywords=("ci", "构建"),
+        blocking=True,
     )
     _register(
         "github.create_issue",
@@ -319,6 +352,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE_SAFE,
         github_tools.github_create_issue_adapter,
         keywords=("创建 issue",),
+        blocking=True,
     )
     _register(
         "github.comment",
@@ -326,6 +360,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE,
         github_tools.github_comment_adapter,
         keywords=("评论",),
+        blocking=True,
     )
     # Planner profiles (P3.7)
     _register(
@@ -460,6 +495,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_status_adapter,
         keywords=("setup", "配置"),
+        blocking=True,
     )
     _register(
         "setup.check",
@@ -467,6 +503,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_check_adapter,
         keywords=("检查",),
+        blocking=True,
     )
     _register(
         "setup.project",
@@ -474,6 +511,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_project_adapter,
         keywords=("项目配置",),
+        blocking=True,
     )
     _register(
         "setup.gmail",
@@ -481,6 +519,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_gmail_adapter,
         keywords=("gmail配置",),
+        blocking=True,
     )
     _register(
         "setup.google",
@@ -488,6 +527,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_google_adapter,
         keywords=("google配置",),
+        blocking=True,
     )
     _register(
         "setup.github",
@@ -495,6 +535,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         setup_tools.setup_github_adapter,
         keywords=("github配置",),
+        blocking=True,
     )
     # Project Import/Export (P3.11)
     _register(
@@ -558,6 +599,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         web_fetch_tools.web_fetch_adapter,
         keywords=("网页", "fetch"),
+        blocking=True,
     )
     _register(
         "web.text",
@@ -565,6 +607,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         web_fetch_tools.web_text_adapter,
         keywords=("网页文本",),
+        blocking=True,
     )
     _register(
         "web.headers",
@@ -572,6 +615,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         web_fetch_tools.web_headers_adapter,
         keywords=("headers",),
+        blocking=True,
     )
     # Web Search (P4.1 Phase B)
     _register(
@@ -580,6 +624,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         web_search_tools.web_search_adapter,
         keywords=("搜索", "search"),
+        blocking=True,
     )
     # Research (P4.1 Phase C)
     _register(
@@ -588,6 +633,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         research_tools.research_adapter,
         keywords=("研究", "research"),
+        blocking=True,
     )
     _register(
         "research.project",
@@ -595,6 +641,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         research_tools.project_research_adapter,
         keywords=("项目研究",),
+        blocking=True,
     )
     # File Search (P4.2)
     _register(
@@ -603,6 +650,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         file_search_tools.files_list_roots_adapter,
         keywords=("搜索根目录", "文件根目录"),
+        blocking=True,
     )
     _register(
         "files.search",
@@ -610,6 +658,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         file_search_tools.files_search_adapter,
         keywords=("搜索文件", "文件搜索"),
+        blocking=True,
     )
     _register(
         "files.read",
@@ -617,6 +666,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         file_search_tools.files_read_adapter,
         keywords=("读取文件",),
+        blocking=True,
     )
     # Knowledge Base (P4.2)
     _register(
@@ -625,6 +675,7 @@ def register_personal_tools() -> None:
         DangerLevel.WRITE_SAFE,
         kb_tools.kb_index_adapter,
         keywords=("索引", "index"),
+        blocking=True,
     )
     _register(
         "kb.status",
@@ -632,6 +683,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         kb_tools.kb_status_adapter,
         keywords=("知识库状态",),
+        blocking=True,
     )
     _register(
         "kb.search",
@@ -639,6 +691,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         kb_tools.kb_search_adapter,
         keywords=("知识库搜索", "搜索知识库"),
+        blocking=True,
     )
     _register(
         "kb.collect_facts",
@@ -646,6 +699,7 @@ def register_personal_tools() -> None:
         DangerLevel.READ,
         kb_tools.kb_collect_facts_adapter,
         keywords=("收集证据", "文档证据", "事实收集"),
+        blocking=True,
     )
     # Queue status (P4.3.1)
     _register(
@@ -832,6 +886,62 @@ def requires_personal_confirmation(name: str) -> bool:
     return spec.danger in (DangerLevel.WRITE, DangerLevel.DESTRUCTIVE)
 
 
+def _consume_task_exception(task: asyncio.Task[ToolResult]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def _await_and_audit(
+    task: asyncio.Task[ToolResult],
+    settings: Settings,
+    spec: PersonalToolSpec,
+    tool_name: str,
+    arg: str,
+    *,
+    operator_id: str,
+    channel: str,
+    chat_id: str,
+) -> None:
+    # A write already started in the worker thread cannot be stopped mid-call,
+    # so wait for it and record the outcome before letting cancellation exit.
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            break
+    if task.cancelled():
+        return
+    from handlers.tools.audit import audit_tool_event
+
+    exc = task.exception()
+    if exc is not None:
+        audit_tool_event(
+            settings,
+            operator_id=operator_id,
+            chat_id=chat_id,
+            channel=channel,
+            tool_name=tool_name,
+            arg=arg,
+            danger=spec.danger.value,
+            action="executed",
+            error_preview=str(exc),
+        )
+        return
+    audit_tool_event(
+        settings,
+        operator_id=operator_id,
+        chat_id=chat_id,
+        channel=channel,
+        tool_name=tool_name,
+        arg=arg,
+        danger=spec.danger.value,
+        action="executed",
+        result_preview=task.result().text,
+    )
+
+
 async def execute_personal_tool(
     settings: Settings,
     tool_name: str,
@@ -842,18 +952,44 @@ async def execute_personal_tool(
     chat_id: str = "",
 ) -> str:
     register_personal_tools()
-    if get_personal_tool(tool_name) is None:
+    spec = get_personal_tool(tool_name)
+    if spec is None:
         return f"未知个人工具: {tool_name}"
     executor = _PERSONAL_EXECUTORS.get(tool_name)
     if executor is None:
         return f"未知个人工具: {tool_name}"
     try:
-        result: ToolResult = await executor(
-            settings, arg,
-            operator_id=operator_id,
-            channel=channel,
-            chat_id=chat_id,
-        )
+        if tool_name in _BLOCKING_TOOLS:
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    lambda: asyncio.run(
+                        executor(
+                            settings, arg,
+                            operator_id=operator_id,
+                            channel=channel,
+                            chat_id=chat_id,
+                        )
+                    )
+                )
+            )
+            try:
+                result: ToolResult = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if spec.danger != DangerLevel.READ:
+                    await _await_and_audit(
+                        task, settings, spec, tool_name, arg,
+                        operator_id=operator_id, channel=channel, chat_id=chat_id,
+                    )
+                else:
+                    task.add_done_callback(_consume_task_exception)
+                raise
+        else:
+            result = await executor(
+                settings, arg,
+                operator_id=operator_id,
+                channel=channel,
+                chat_id=chat_id,
+            )
     except Exception as exc:
         return f"个人工具 {tool_name} 执行失败: {type(exc).__name__}"
     return result.text

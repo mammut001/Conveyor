@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import sqlite3
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from personal_tools.base import ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
+_INDEX_LOCK = threading.Lock()
 
 
 def _get_kb_root(settings: Settings) -> Path:
@@ -133,88 +135,91 @@ def index_files(
     extensions = set(settings.file_search_extensions.split(","))
     max_bytes = settings.file_search_max_file_bytes
     
-    conn = _init_db(db_path)
     indexed = 0
     skipped = 0
     errors = 0
     
-    for root in allowed_roots:
-        if not root.exists():
-            continue
-        
-        for path in root.rglob("*"):
-            if not path.is_file():
-                continue
+    with _INDEX_LOCK:
+        conn = _init_db(db_path)
+        try:
+            for root in allowed_roots:
+                if not root.exists():
+                    continue
+                
+                for path in root.rglob("*"):
+                    if not path.is_file():
+                        continue
+                    
+                    # Check extension
+                    if path.suffix not in extensions:
+                        continue
+                    
+                    # Check blocked patterns
+                    rel_path = str(path.relative_to(root))
+                    if _is_blocked_pattern(rel_path):
+                        continue
+                    
+                    # Check binary
+                    if _is_binary_file(path):
+                        continue
+                    
+                    # Check size
+                    try:
+                        size = path.stat().st_size
+                        mtime = path.stat().st_mtime
+                    except OSError:
+                        continue
+                    
+                    if size > max_bytes:
+                        continue
+                    
+                    # Compute hash
+                    sha256 = _compute_sha256(path)
+                    if not sha256:
+                        errors += 1
+                        continue
+                    
+                    # Check if already indexed with same hash
+                    row = conn.execute(
+                        "SELECT sha256 FROM indexed_files WHERE path = ?",
+                        (str(path),)
+                    ).fetchone()
+                    
+                    if row and row[0] == sha256:
+                        skipped += 1
+                        continue
+                    
+                    # Read and index file
+                    try:
+                        content = path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        errors += 1
+                        continue
+                    
+                    # Update indexed_files
+                    conn.execute("""
+                        INSERT OR REPLACE INTO indexed_files (path, root, size, mtime, sha256, ext, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (str(path), str(root), size, mtime, sha256, path.suffix, mtime))
+                    
+                    file_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    
+                    # Delete old chunks
+                    conn.execute("DELETE FROM file_chunks WHERE file_path = ?", (str(path),))
+                    
+                    # Insert new chunks
+                    chunks = _chunk_text(content)
+                    for i, chunk in enumerate(chunks):
+                        conn.execute(
+                            "INSERT INTO file_chunks (file_path, chunk_index, text) VALUES (?, ?, ?)",
+                            (str(path), i, chunk)
+                        )
+                    
+                    indexed += 1
             
-            # Check extension
-            if path.suffix not in extensions:
-                continue
-            
-            # Check blocked patterns
-            rel_path = str(path.relative_to(root))
-            if _is_blocked_pattern(rel_path):
-                continue
-            
-            # Check binary
-            if _is_binary_file(path):
-                continue
-            
-            # Check size
-            try:
-                size = path.stat().st_size
-                mtime = path.stat().st_mtime
-            except OSError:
-                continue
-            
-            if size > max_bytes:
-                continue
-            
-            # Compute hash
-            sha256 = _compute_sha256(path)
-            if not sha256:
-                errors += 1
-                continue
-            
-            # Check if already indexed with same hash
-            row = conn.execute(
-                "SELECT sha256 FROM indexed_files WHERE path = ?",
-                (str(path),)
-            ).fetchone()
-            
-            if row and row[0] == sha256:
-                skipped += 1
-                continue
-            
-            # Read and index file
-            try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                errors += 1
-                continue
-            
-            # Update indexed_files
-            conn.execute("""
-                INSERT OR REPLACE INTO indexed_files (path, root, size, mtime, sha256, ext, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (str(path), str(root), size, mtime, sha256, path.suffix, mtime))
-            
-            file_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-            
-            # Delete old chunks
-            conn.execute("DELETE FROM file_chunks WHERE file_path = ?", (str(path),))
-            
-            # Insert new chunks
-            chunks = _chunk_text(content)
-            for i, chunk in enumerate(chunks):
-                conn.execute(
-                    "INSERT INTO file_chunks (file_path, chunk_index, text) VALUES (?, ?, ?)",
-                    (str(path), i, chunk)
-                )
-            
-            indexed += 1
-    
-    conn.commit()
-    conn.close()
+            conn.commit()
+        finally:
+            conn.close()
     
     return ToolResult(
         ok=True,
