@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from conveyor.core.config import Settings
-from handlers.tools.registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 from personal_tools.base import PersonalToolSpec, ToolResult
 from conveyor.automation import overnight_chat
 from personal_tools import notes as notes_tools
@@ -862,3 +862,6 @@ async def execute_personal_tool(
 def personal_tool_danger(name: str) -> str:
     spec = get_personal_tool(name)
     return spec.danger.value if spec else "unknown"
+
+
+register_personal_tools()
