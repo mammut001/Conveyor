@@ -130,6 +130,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
 
 async def approve_and_submit(settings,arg,*,operator_id):
     """Only handlers.tools.runner.execute_confirmed calls this from human approval."""
+    from conveyor.core.action_result import ActionResult
     try:
         _ensure()
         from conveyor.browser.browser_g3_kill import refusal
@@ -171,9 +172,12 @@ async def approve_and_submit(settings,arg,*,operator_id):
                     "needs_reconciliation" if dispatched else "denied")
             raise
         advance(settings,token,"dispatched","done")
-        return f"G3 submit completed (HTTP {status}); one request only; preview {expected_hash}"
+        return ActionResult(
+            f"G3 submit completed (HTTP {status}); one request only; preview {expected_hash}",
+            ok=True,
+        )
     except ExternalPolicyDenied as exc:
-        return f"browser denied: {exc}"
+        return ActionResult(f"browser denied: {exc}", ok=False)
     except Exception:
         from conveyor.browser.workflow_browser_g3_store import state
         try:
@@ -182,5 +186,5 @@ async def approve_and_submit(settings,arg,*,operator_id):
             current = "unavailable"
         # Never claim an uncertain remote commit if nothing was dispatched.
         if current in ("dispatched", "needs_reconciliation"):
-            return "browser submit uncertain: needs_reconciliation; do not retry"
-        return "browser denied: g3_verification_unavailable"
+            return ActionResult("browser submit uncertain: needs_reconciliation; do not retry", ok=False)
+        return ActionResult("browser denied: g3_verification_unavailable", ok=False)

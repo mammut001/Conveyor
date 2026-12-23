@@ -1,8 +1,33 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import type { ComponentProps } from 'react'
 import { formatTime, stateLabel } from './consoleModel'
 import type { ComputerStatus } from './consoleModel'
 
-export { ProviderSettings } from './provider/ProviderSettings'
+const LazyProviderSettings = lazy(() => import('./provider/ProviderSettings').then(m => ({ default: m.ProviderSettings })))
+
+let settingsPrefetched = false
+export function prefetchProviderSettings() {
+  if (settingsPrefetched || typeof window === 'undefined') return
+  settingsPrefetched = true
+  // Keep this import separate so a failed prefetch does not prevent lazy() from retrying on open.
+  void import('./provider/ProviderSettings').catch(() => {})
+}
+
+export function ProviderSettings(props: ComponentProps<typeof LazyProviderSettings>) {
+  return (
+    <Suspense
+      fallback={
+        <div className="settings-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) props.onClose() }}>
+          <div className="settings-sheet provider-settings">
+            <div className="settings-loading" role="status">加载中…</div>
+          </div>
+        </div>
+      }
+    >
+      <LazyProviderSettings {...props} />
+    </Suspense>
+  )
+}
 
 export function StatusBadge({ state }: { state: string }) { return <span className={`status-badge ${state}`}><i />{stateLabel(state)}</span> }
 export function Empty({ text }: { text: string }) { return <div className="empty">{text}</div> }

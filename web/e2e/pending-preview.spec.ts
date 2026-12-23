@@ -523,3 +523,115 @@ test('a link to a history row opens 历史 once, and closing it stays closed', a
   await expect.poll(() => polls()).toBeGreaterThan(pollsBefore)
   await expect(history).not.toHaveJSProperty('open', true)
 })
+
+test('blocked rejects and unexecuted approvals report what really happened', async ({ page }) => {
+  const responses: Record<string, Record<string, unknown>> = {
+    'rej-elsewhere': {
+      id: 'rej-elsewhere', kind: 'tool', status: 'already_decided', executed: false,
+      result: '该审批已在其他端处理（已批准），本次操作未执行。',
+    },
+    'rej-unavailable': {
+      id: 'rej-unavailable', kind: 'tool', status: 'unavailable', executed: false,
+      result: '审批状态暂时不可验证，操作已阻止。请稍后重试。',
+    },
+    'rej-ok': {
+      id: 'rej-ok', kind: 'tool', status: 'rejected', executed: true,
+      result: '已取消: notes.add (a)',
+    },
+    'job-dirty': {
+      id: 'job-dirty', kind: 'job', status: 'accepted', executed: false,
+      result: 'Main workspace has uncommitted changes. I will not apply over a dirty repo.',
+    },
+    'job-ok': {
+      id: 'job-ok', kind: 'job', status: 'accepted', executed: true,
+      result: 'Applied job-ok.',
+    },
+    'draft-missing': {
+      id: 'draft-missing', kind: 'tool', status: 'unavailable', executed: false,
+      result: 'Outbound draft unavailable; send blocked',
+    },
+    'old-rej-elsewhere': {
+      id: 'old-rej-elsewhere', kind: 'tool', status: 'rejected',
+      result: '该审批已在其他端处理（已批准），本次操作未执行。',
+    },
+    'old-rej-unavailable': {
+      id: 'old-rej-unavailable', kind: 'tool', status: 'rejected',
+      result: '审批状态暂时不可验证，操作已阻止。请稍后重试。',
+    },
+    'old-rej-missing': {
+      id: 'old-rej-missing', kind: 'tool', status: 'rejected',
+      result: '没有待确认的操作。',
+    },
+    'inbox-job-dirty': {
+      id: 'inbox-job-dirty', kind: 'job', status: 'accepted', executed: false,
+      result: 'Main workspace has uncommitted changes.',
+    },
+  }
+  await install(page, [
+    approval('rej-elsewhere', { summary: '拒绝竞态一' }),
+    approval('rej-unavailable', { summary: '拒绝不可验证' }),
+    approval('rej-ok', { summary: '正常拒绝' }),
+    approval('job-dirty', { kind: 'job', source: 'job', action: 'apply', job_id: 'j1', summary: '应用脏仓库' }),
+    approval('job-ok', { kind: 'job', source: 'job', action: 'apply', job_id: 'j2', summary: '应用成功' }),
+    approval('draft-missing', { summary: '草稿缺失' }),
+    approval('old-rej-elsewhere', { summary: '旧服务拒绝竞态' }),
+    approval('old-rej-unavailable', { summary: '旧服务拒绝不可验证' }),
+    approval('old-rej-missing', { summary: '旧服务无操作' }),
+  ], {
+    inbox: [
+      {
+        id: 77, routine_id: 1, routine_name: '脏仓库任务', status: 'approval_pending',
+        approval: { id: 'inbox-job-dirty', status: 'pending' },
+        started_at: '2026-12-01T06:00:00Z', finished_at: '2026-12-01T06:00:00Z',
+      },
+    ],
+    onPost: async (path, _body, route) => {
+      const match = /^\/api\/(?:approval-inbox|approvals)\/([^/]+)\/(?:approve|reject)$/.exec(path)
+      if (!match) return false
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(responses[match[1]]),
+      })
+      return true
+    },
+  })
+  await page.goto('/#pending')
+
+  // Blocked rejects where the row stays pending must remain open with buttons and show the reason.
+  for (const id of ['rej-unavailable', 'old-rej-unavailable']) {
+    const row = page.locator(`#pwa-review-${id}`)
+    await row.getByRole('button', { name: '拒绝', exact: true }).click()
+    await expect(row.locator('.pending-row-error')).toContainText('审批状态暂时不可验证，操作已阻止。请稍后重试。')
+    await expect(row).toHaveAttribute('data-open', 'true')
+    await expect(row.getByRole('button', { name: '批准', exact: true })).toBeEnabled()
+  }
+
+  const draftMissing = page.locator('#pwa-review-draft-missing')
+  await draftMissing.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(draftMissing.locator('.pending-row-error')).toContainText('Outbound draft unavailable; send blocked')
+  await expect(draftMissing).toHaveAttribute('data-open', 'true')
+
+  for (const id of ['rej-elsewhere', 'rej-ok', 'old-rej-elsewhere', 'old-rej-missing']) {
+    const row = page.locator(`#pwa-review-${id}`)
+    await row.getByRole('button', { name: '拒绝', exact: true }).click()
+    await expect(row).toHaveAttribute('data-open', 'false')
+  }
+  for (const id of ['job-dirty', 'job-ok']) {
+    const row = page.locator(`#pwa-review-${id}`)
+    await row.getByRole('button', { name: '批准', exact: true }).click()
+    await expect(row).toHaveAttribute('data-open', 'false')
+  }
+  const inboxRow = page.locator('#pending-inbox-77')
+  await inboxRow.getByRole('button', { name: '批准', exact: true }).click()
+  await expect(inboxRow).toHaveAttribute('data-open', 'false')
+
+  await page.locator('details.pending-history > summary').click()
+  await expect(page.locator('#pwa-review-rej-elsewhere .pending-outcome')).toHaveText('该审批已在其他端处理（已批准），本次操作未执行。')
+  await expect(page.locator('#pwa-review-rej-ok .pending-outcome')).toHaveText('已拒绝')
+  await expect(page.locator('#pwa-review-job-dirty .pending-outcome')).toHaveText('已批准，但没有执行：Main workspace has uncommitted changes. I will not apply over a dirty repo.')
+  await expect(page.locator('#pwa-review-job-ok .pending-outcome')).toHaveText('已批准')
+  await expect(page.locator('#pwa-review-old-rej-elsewhere .pending-outcome')).toHaveText('该审批已在其他端处理（已批准），本次操作未执行。')
+  await expect(page.locator('#pwa-review-old-rej-missing .pending-outcome')).toHaveText('已过期')
+  await expect(page.locator('#pending-inbox-77 .pending-outcome')).toHaveText('已批准，但没有执行：Main workspace has uncommitted changes.')
+})

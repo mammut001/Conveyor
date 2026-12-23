@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from conveyor.agents.agent_events import emit_event
+from conveyor.core.action_result import action_ok
 from conveyor.core.redaction import redact_text, truncate
 
 
@@ -135,7 +136,7 @@ class ApprovalsMixin:
                 return None
             if row["status"] != "pending" or float(row["expires_at"]) < time.time():
                 connection.rollback()
-                return {"id": approval_id, "status": "expired"}
+                return {"id": approval_id, "status": "expired", "executed": False}
             job_id = str(row["job_id"])
             action = str(row["action"])
             status = "accepted" if approve else "rejected"
@@ -154,27 +155,39 @@ class ApprovalsMixin:
             "approval_id": approval_id, "action": action,
         })
         result = "Rejected by operator."
+        executed = not approve
         if approve:
             job = self.get_job(job_id)
             if job is None:
                 result = "Job no longer exists."
+                executed = False
             else:
                 worktree = self._worktree(job)
                 emit_event(self.settings, f"{action}.started", job_id, {})
                 if action == "apply":
-                    result = await self.runner.apply_job(job_id, worktree)
+                    raw_result = await self.runner.apply_job(job_id, worktree)
                     kind = "apply.completed"
                 else:
-                    result = await self.runner.discard_job(job_id, worktree)
+                    raw_result = await self.runner.discard_job(job_id, worktree)
                     kind = "discard.completed"
+                executed = action_ok(raw_result)
+                result = str(raw_result)
                 emit_event(self.settings, kind, job_id, {"result": result})
+        safe_result = truncate(redact_text(result), 4_000)
         connection = self._connect()
         try:
             with connection:
                 connection.execute(
                     "UPDATE web_approvals SET result = ? WHERE id = ?",
-                    (truncate(redact_text(result), 4_000), approval_id),
+                    (safe_result, approval_id),
                 )
         finally:
             connection.close()
-        return {"id": approval_id, "job_id": job_id, "action": action, "status": status, "result": result}
+        return {
+            "id": approval_id,
+            "job_id": job_id,
+            "action": action,
+            "status": status,
+            "result": safe_result,
+            "executed": executed,
+        }

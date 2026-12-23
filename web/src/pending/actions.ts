@@ -10,7 +10,11 @@ export type ApprovalDecideInput = {
   g3_screenshot?: string
 }
 
-export type Posted = { ok: boolean; status: number; data: { error?: string; status?: string; result?: string } }
+export type Posted = {
+  ok: boolean
+  status: number
+  data: { error?: string; status?: string; result?: string; executed?: boolean }
+}
 
 async function postJson(token: string, path: string, body: unknown): Promise<Posted> {
   const res = await fetch(path, {

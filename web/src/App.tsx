@@ -10,6 +10,7 @@ import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessio
 import { describeFailure } from './ux/failureText'
 import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
+import { prefetchProviderSettings } from './ux/lateConsole'
 import { recentProjectName as deriveRecentProjectName, type SupervisorGoalHint, type SupervisorRepoHint } from './ux/supervisorHints'
 import { useOnboarding } from './ux/useOnboarding'
 import { useBadgePolls } from './ux/useBadgePolls'
@@ -744,6 +745,17 @@ export default function App() {
     // The draft stays until the server accepts it, so a rejected token can be corrected in place.
     setToken(value)
   }
+
+  // Once the shell mounts, prefetch model settings when idle so opening feels immediate.
+  useEffect(() => {
+    if (!authenticated) return
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(() => prefetchProviderSettings())
+      return () => { window.cancelIdleCallback?.(id) }
+    }
+    const timer = window.setTimeout(prefetchProviderSettings, 200)
+    return () => { window.clearTimeout(timer) }
+  }, [authenticated])
 
   const {
     modelConfigured, workersEnabled, builtinPiInstalled, chosenExecutorCheck,

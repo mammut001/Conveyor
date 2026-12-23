@@ -190,18 +190,18 @@ def _audit_rejected(settings: Settings, action: PendingToolAction, msg: InboundM
     )
 
 
-async def _relay_gate(
+async def _relay_gate_verdict(
     settings: Settings,
     action: PendingToolAction,
     msg: InboundMessage,
     port: OutboundPort,
     approve: bool,
-) -> bool:
+) -> tuple[str, str]:
     """First-decision-wins check against the shared approval relay.
 
-    Returns True when the local resolution may proceed. When another surface
-    already decided differently (or the shared row expired/finished), the
-    local pending action is dropped and the operator is told why.
+    Returns ``("ok", "")`` when the local resolution may proceed. Otherwise
+    returns ``(status, reason)`` where ``status`` is ``"unavailable"`` (local
+    action stays pending), ``"expired"``, or ``"already_decided"`` (dropped).
     """
     try:
         from conveyor.channels import approval_relay
@@ -210,12 +210,13 @@ async def _relay_gate(
         logger.exception("approval relay gate unavailable; blocking local action")
         verdict = "unavailable"
     if verdict == "ok":
-        return True
+        return "ok", ""
     if verdict == "unavailable":
         # Keep the local action pending so a recovered relay can decide it.
         # In particular, never bypass a shared approval DB outage.
-        await port.reply(msg, "审批状态暂时不可验证，操作已阻止。请稍后重试。")
-        return False
+        text = "审批状态暂时不可验证，操作已阻止。请稍后重试。"
+        await port.reply(msg, text)
+        return "unavailable", text
     pop_pending(action.token)
     label = {
         "approved": "已批准",
@@ -225,5 +226,17 @@ async def _relay_gate(
         "failed": "执行失败",
         "cancelled": "已取消",
     }.get(verdict, verdict)
-    await port.reply(msg, f"该审批已在其他端处理（{label}），本次操作未执行。")
-    return False
+    text = f"该审批已在其他端处理（{label}），本次操作未执行。"
+    await port.reply(msg, text)
+    return ("expired" if verdict == "expired" else "already_decided"), text
+
+
+async def _relay_gate(
+    settings: Settings,
+    action: PendingToolAction,
+    msg: InboundMessage,
+    port: OutboundPort,
+    approve: bool,
+) -> bool:
+    status, _ = await _relay_gate_verdict(settings, action, msg, port, approve)
+    return status == "ok"

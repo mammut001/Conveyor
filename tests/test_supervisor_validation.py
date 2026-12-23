@@ -130,6 +130,9 @@ class _FakeHandler:
     def _json(self, status: Any, payload: dict[str, Any]) -> None:
         self.response = (int(status), payload)
 
+    def _json_poll(self, status: Any, payload: dict[str, Any]) -> None:
+        self._json(status, payload)
+
 
 # ---------------------------------------------------------------------------
 # detect_candidates
