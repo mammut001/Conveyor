@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 
 from conveyor.agents import agent_context as ac
+from conveyor.core.env_flags import env_flag
 from agent_coordination import agent_delegation
 
 log = logging.getLogger("main_router")
@@ -63,8 +63,7 @@ class Decision:
 def enabled(settings):
     from conveyor.agents.agent_security import killed
     return (not killed(settings) and agent_delegation.enabled(settings) and
-            os.environ.get("CONVEYOR_MAIN_ROUTER", "").lower()
-            in ("1", "true", "yes", "on"))
+            env_flag("CONVEYOR_MAIN_ROUTER"))
 
 
 def spec(settings):

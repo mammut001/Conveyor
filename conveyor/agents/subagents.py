@@ -20,6 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from handlers.tools.registry import DangerLevel, ToolSpec
+from conveyor.core.env_flags import is_true
 from conveyor.core.redaction import redact_text
 from runner.chat_client import complete_chat, config_from_settings
 
@@ -36,7 +37,7 @@ _TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted", "ap
 def enabled(settings: Any) -> bool:
     # Recheck the environment at each step so a live emergency disable fails shut.
     value = os.environ.get("CONVEYOR_SUBAGENTS")
-    allowed = (str(value).strip().lower() in ("1", "true", "yes", "on")
+    allowed = (is_true(value)
                if value is not None else bool(getattr(settings, "background_subagents_enabled", False)))
     return allowed and bool(getattr(settings, "chat_tools_enabled", False)) and not _KILLED
 

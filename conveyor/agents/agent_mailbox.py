@@ -5,13 +5,13 @@ All operations demand a currently bound, revalidated AgentContext.
 """
 from __future__ import annotations
 
-import os
 import re
 import time
 from uuid import uuid4
 
 from conveyor.agents import agent_context
 from conveyor.agents import agent_mailbox_db as db
+from conveyor.core.env_flags import env_flag
 
 MAX_BODY_BYTES = 8192
 MAX_DEPTH = 1
@@ -32,8 +32,7 @@ class MailboxConflict(ValueError):
 def enabled(settings) -> bool:
     from conveyor.agents.agent_security import killed
     return (not killed(settings) and agent_context.enabled(settings) and
-            os.environ.get("CONVEYOR_AGENT_MAILBOX", "").lower()
-            in ("1", "true", "yes", "on"))
+            env_flag("CONVEYOR_AGENT_MAILBOX"))
 
 
 def _require(settings, actor: agent_context.AgentContext):

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from conveyor.agents import agent_context
 from conveyor.agents import agent_security
+from conveyor.core.env_flags import env_flag
 
 log = logging.getLogger("agent_result_outbox")
 MAX_ATTEMPTS = 5
@@ -46,10 +47,8 @@ _INDEX = "CREATE INDEX IF NOT EXISTS idx_agent_result_ready ON agent_result_noti
 
 def configured(settings):
     """Ignore kill only for keeping a paused sender alive across unkill."""
-    import os
     return (agent_context.enabled(settings)
-            and os.environ.get("CONVEYOR_AGENT_CHANNEL_ROUTING", "").lower()
-                in ("1", "true", "yes", "on")
+            and env_flag("CONVEYOR_AGENT_CHANNEL_ROUTING")
             and agent_security.delegation_configured(settings))
 
 

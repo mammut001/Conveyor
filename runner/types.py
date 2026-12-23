@@ -20,6 +20,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
+from conveyor.core.env_flags import env_flag
 from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
@@ -143,9 +144,7 @@ def sandbox_network_enabled() -> bool:
     Codex turns network off in workspace-write unless the config key is set,
     and jobs need it for package installs and web fetches.
     """
-    return os.getenv("CONVEYOR_CODEX_SANDBOX_NETWORK", "true").strip().lower() in (
-        "true", "1", "yes", "on",
-    )
+    return env_flag("CONVEYOR_CODEX_SANDBOX_NETWORK", True)
 
 
 class JobMode(str, Enum):
