@@ -92,6 +92,8 @@ STATUS_LABELS = {
     "denied": "已拒绝",
     "expired": "批准已过期",
     "cancelled": "已取消",
+    "interrupted": "已中断",
+    "missed": "已错过",
 }
 
 
@@ -391,57 +393,88 @@ async def run_single_routine(
     return run_record
 
 
+def _claim_routine(settings: Any, routine_id: int, now: datetime | None) -> dict[str, Any] | None:
+    """Claim one routine if it is still enabled and due; return its row, or None if not."""
+    claim_dt = now or datetime.now(timezone.utc)
+    claim_iso = claim_dt.isoformat()
+    tz_name = getattr(settings, "user_timezone", "America/Toronto")
+
+    conn = _connect(settings)
+    try:
+        with conn:
+            row = conn.execute("SELECT * FROM routines WHERE id = ?", (routine_id,)).fetchone()
+            if row is None or not row["enabled"] or not row["next_run_at"] or row["next_run_at"] > claim_iso:
+                return None
+            new_next = next_fire(row["schedule_cron"], claim_dt, tz_name).isoformat()
+            cur = conn.execute(
+                """
+                UPDATE routines
+                SET next_run_at = ?, updated_at = ?, running_since = ?
+                WHERE id = ? AND next_run_at = ? AND enabled = 1
+                """,
+                (new_next, claim_iso, claim_iso, routine_id, row["next_run_at"]),
+            )
+            return _row_to_routine(row) if cur.rowcount == 1 else None
+    finally:
+        conn.close()
+
+
+def _clear_running_since(settings: Any, routine_id: int) -> None:
+    conn = _connect(settings)
+    try:
+        with conn:
+            conn.execute("UPDATE routines SET running_since = NULL WHERE id = ?", (routine_id,))
+    finally:
+        conn.close()
+
+
 async def run_due_routines(
     settings: Any,
     runner: Any,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Atomically claim due routines and run each sequentially."""
+    """Run due routines one after another, claiming each just before its run.
+
+    A routine paused or deleted while an earlier one ran is skipped. If this
+    task is cancelled mid-run, running_since stays set so the next start can
+    report that run as interrupted.
+    """
     init_db(settings)
-    now_dt = now or datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
-    tz_name = getattr(settings, "user_timezone", "America/Toronto")
+    due_iso = (now or datetime.now(timezone.utc)).isoformat()
 
     conn = _connect(settings)
-    claimed_routines: list[dict[str, Any]] = []
     try:
-        due_rows = conn.execute(
-            """
-            SELECT * FROM routines
-            WHERE enabled = 1
-              AND next_run_at IS NOT NULL
-              AND next_run_at <= ?
-            ORDER BY next_run_at ASC
-            """,
-            (now_iso,),
-        ).fetchall()
-
-        for row in due_rows:
-            r_id = row["id"]
-            cron = row["schedule_cron"]
-            old_next = row["next_run_at"]
-            new_next = next_fire(cron, now_dt, tz_name).isoformat()
-            with conn:
-                cur = conn.execute(
-                    """
-                    UPDATE routines
-                    SET next_run_at = ?, updated_at = ?
-                    WHERE id = ? AND next_run_at = ? AND enabled = 1
-                    """,
-                    (new_next, now_iso, r_id, old_next),
-                )
-                if cur.rowcount == 1:
-                    claimed_routines.append(_row_to_routine(row))
+        due_ids = [
+            row["id"]
+            for row in conn.execute(
+                """
+                SELECT id FROM routines
+                WHERE enabled = 1
+                  AND next_run_at IS NOT NULL
+                  AND next_run_at <= ?
+                ORDER BY next_run_at ASC
+                """,
+                (due_iso,),
+            ).fetchall()
+        ]
     finally:
         conn.close()
 
     results: list[dict[str, Any]] = []
-    for routine in claimed_routines:
+    for routine_id in due_ids:
+        routine = _claim_routine(settings, routine_id, now)
+        if routine is None:
+            continue
         try:
             record = await run_single_routine(settings, runner, routine)
-            results.append(record)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("Failed running claimed routine #%s", routine.get("id"))
+            logger.exception("Failed running claimed routine #%s", routine_id)
+            record = None
+        _clear_running_since(settings, routine_id)
+        if record is not None:
+            results.append(record)
 
     return results
 

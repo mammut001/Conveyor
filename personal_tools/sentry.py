@@ -228,7 +228,7 @@ def send_owner_telegram(settings: Settings, text: str, *, label: str = "") -> bo
             logger.info("Delivered message to Telegram user %s%s", chat_id, _label_suffix(label))
             return True
         except Exception as exc:
-            if attempt == 0 and _is_transient_send_error(exc):
+            if attempt == 0 and is_transient_send_error(exc):
                 logger.warning("Telegram send failed (%s); retrying once", exc)
                 time.sleep(_TELEGRAM_RETRY_SECONDS)
                 continue
@@ -240,13 +240,16 @@ def send_owner_telegram(settings: Settings, text: str, *, label: str = "") -> bo
 _TELEGRAM_RETRY_SECONDS = 3.0
 
 
-def _is_transient_send_error(exc: BaseException) -> bool:
+def is_transient_send_error(exc: BaseException) -> bool:
     """A 5xx/429 answer or a network failure: worth one more try."""
     import urllib.error
 
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code >= 500 or exc.code == 429
     return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+_is_transient_send_error = is_transient_send_error
 
 
 def send_owner_feishu(settings: Settings, text: str, *, label: str = "") -> bool:

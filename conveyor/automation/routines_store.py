@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -10,6 +11,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from conveyor.automation.routines_cron import next_fire, validate_cron
+
+logger = logging.getLogger("conveyor.routines")
 
 DB_FILENAME = "routines.db"
 MAX_ROUTINES = 50
@@ -120,6 +123,9 @@ def init_db(settings: Any) -> None:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(routine_runs)").fetchall()}
             if "trigger" not in cols:
                 conn.execute("ALTER TABLE routine_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'schedule'")
+            routine_cols = {r[1] for r in conn.execute("PRAGMA table_info(routines)").fetchall()}
+            if "running_since" not in routine_cols:
+                conn.execute("ALTER TABLE routines ADD COLUMN running_since TEXT")
 
             # Backfill runs decided before run status tracked the decision.
             for decision, run_status in APPROVAL_RUN_STATUS.items():
@@ -365,17 +371,32 @@ def _run_status_for_decision(decision: str) -> str:
     return APPROVAL_RUN_STATUS.get(decision, "approval_pending")
 
 
+INTERRUPTED_OUTPUT = "服务重启时中断，这次没有完成。可以手动再运行一次。"
+
+
 def init_routine_schedules(settings: Any, now: datetime | None = None) -> None:
-    """Initialize missing next_run_at and skip missed runs older than 10 minutes."""
+    """Record runs cut short or missed while the service was down, then move next_run_at forward.
+
+    Interrupted runs are recorded, never repeated: the routine may already have sent something.
+    """
     init_db(settings)
     now_dt = now or datetime.now(timezone.utc)
     now_iso = now_dt.isoformat()
     cutoff_iso = (now_dt - timedelta(minutes=10)).isoformat()
     tz_name = getattr(settings, "user_timezone", "America/Toronto")
 
+    # (routine_id, started_at, status, output). Recorded after this connection
+    # closes: record_run opens its own connection and would wait on our lock.
+    records: list[tuple[int, str, str, str]] = []
     conn = _connect(settings)
     try:
         with conn:
+            for r in conn.execute(
+                "SELECT id, running_since FROM routines WHERE running_since IS NOT NULL"
+            ).fetchall():
+                records.append((r["id"], r["running_since"], "interrupted", INTERRUPTED_OUTPUT))
+            conn.execute("UPDATE routines SET running_since = NULL WHERE running_since IS NOT NULL")
+
             rows = conn.execute(
                 """
                 SELECT id, schedule_cron, next_run_at
@@ -388,6 +409,9 @@ def init_routine_schedules(settings: Any, now: datetime | None = None) -> None:
                 cron = r["schedule_cron"]
                 curr_next = r["next_run_at"]
                 if not curr_next or curr_next < cutoff_iso:
+                    if curr_next:
+                        missed_output = f"服务当时没有运行，错过了 {format_local(settings, curr_next)} 的这次任务。"
+                        records.append((r_id, now_iso, "missed", missed_output))
                     new_next = next_fire(cron, now_dt, tz_name).isoformat()
                     conn.execute(
                         "UPDATE routines SET next_run_at = ?, updated_at = ? WHERE id = ?",
@@ -395,6 +419,22 @@ def init_routine_schedules(settings: Any, now: datetime | None = None) -> None:
                     )
     finally:
         conn.close()
+
+    from conveyor.automation.routines_runs import record_run
+
+    for routine_id, started_at, status, output in records:
+        try:
+            record_run(
+                settings,
+                routine_id=routine_id,
+                started_at=started_at,
+                finished_at=now_iso,
+                status=status,
+                output=output,
+            )
+        except Exception:
+            # The routine was deleted after it was read above.
+            logger.exception("Could not record %s run for routine #%s", status, routine_id)
 
 
 def request_run_now(settings: Any, routine_id: int, now: datetime | None = None) -> dict[str, Any] | None:

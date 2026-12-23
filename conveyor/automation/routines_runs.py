@@ -10,6 +10,8 @@ from conveyor.core.redaction import redact_text, truncate
 
 MAX_RUNS_PER_ROUTINE = 20
 MAX_CONSECUTIVE_FAILURES = 3
+# Inbox-only records: they are not runs, so last_run_at and failures stay as they were.
+INBOX_ONLY_STATUSES = ("interrupted", "missed")
 
 
 def record_run(
@@ -58,7 +60,7 @@ def record_run(
                 "SELECT consecutive_failures, enabled FROM routines WHERE id = ?",
                 (routine_id,),
             ).fetchone()
-            if row:
+            if row and status not in INBOX_ONLY_STATUSES:
                 failures = row["consecutive_failures"]
                 enabled = row["enabled"]
                 if status == "error":

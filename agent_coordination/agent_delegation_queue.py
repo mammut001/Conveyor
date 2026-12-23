@@ -148,6 +148,17 @@ def complete(settings, target, record, worker_id, body):
         return True
 
 
+def still_leased(settings, record, worker_id) -> bool:
+    """Whether this worker still holds the lease; a stop may have closed it."""
+    with db.read_only(settings) as conn:
+        if conn is None:
+            return False
+        return conn.execute(
+            """SELECT 1 FROM agent_mailbox WHERE id=? AND kind='task'
+               AND status='leased' AND lease_owner=?""",
+            (record["id"], worker_id)).fetchone() is not None
+
+
 def reject_revoked(settings, record, worker_id):
     """Archive/revoke after claim: close the lease without needing old context."""
     with db.transaction(settings) as conn:
