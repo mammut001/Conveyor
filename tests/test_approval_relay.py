@@ -732,6 +732,49 @@ class TestApprovalRelayEndToEndHandoff(unittest.TestCase):
         row = approval_relay.get_relay_row(self.settings, action.token)
         self.assertEqual(row["status"], "done")
 
+    def test_one_failing_row_does_not_stop_or_retry_the_others(self):
+        first = create_pending("notes.add", "one", "tg_user", "chat-a", "telegram")
+        second = create_pending("notes.add", "two", "tg_user", "chat-b", "telegram")
+        for action in (first, second):
+            approval_relay.publish(
+                self.settings, action, summary="Add note", danger="write", source="chat",
+            )
+            self.assertEqual(
+                approval_relay.decide(
+                    self.settings, action.token, approve=True, via="web", decided_by="web_admin",
+                ),
+                "won",
+            )
+
+        class FlakyPort(MockOutbound):
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def reply(self, msg: InboundMessage, text: str) -> str | None:
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("send failed")
+                return await super().reply(msg, text)
+
+        port = FlakyPort()
+        consumer = approval_relay.RelayConsumer(
+            self.settings,
+            channel="telegram",
+            port_factory=lambda _cid: port,
+        )
+        with patch("handlers.tools.runner.run_tool", new_callable=AsyncMock) as mock_tool:
+            mock_tool.return_value = "saved"
+            with self.assertLogs("conveyor.approval_relay", level="ERROR") as logs:
+                claimed_count = asyncio.run(consumer.poll_once())
+            self.assertEqual(claimed_count, 2)
+            self.assertEqual(mock_tool.await_count, 2)
+            ran = {call.args[2] for call in mock_tool.await_args_list}
+            self.assertEqual(ran, {"one", "two"})
+            self.assertTrue(any("not retrying" in line for line in logs.output))
+            self.assertEqual(asyncio.run(consumer.poll_once()), 0)
+            self.assertEqual(mock_tool.await_count, 2)
+
 
 class TestApprovalRelayFakeBotScript(unittest.TestCase):
     def setUp(self):

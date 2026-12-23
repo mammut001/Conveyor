@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import dataclasses
 from conveyor.core.config import Settings, load_settings
+from conveyor.web.web_control import WebControl
 from handlers.intent import route_intent
 from personal_tools.registry import execute_personal_tool, get_personal_tool
 from personal_tools.sentry import (
@@ -30,6 +35,9 @@ from personal_tools.sentry import (
     is_sentry_due,
     run_sentry_patrol,
     run_teammate_command,
+    send_owner_feishu,
+    teammate_check_tool,
+    teammate_daily_pulse,
     teammate_status_text,
 )
 
@@ -156,7 +164,7 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(17.63, 12.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)) as mock_run:
             alerts = check_cpu_and_load(self.settings)
 
@@ -184,8 +192,8 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(13.15, 10.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=fake_program), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=fake_program), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn("占用最多：node（ghrunner，297%）、python（ubuntu，14%）。", alerts[0].summary)
@@ -203,8 +211,8 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(9.0, 8.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=lambda pid: names.get(pid, "")), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=lambda pid: names.get(pid, "")), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn(
@@ -212,8 +220,8 @@ class TestSentryEngine(unittest.TestCase):
             alerts[0].summary,
         )
         with patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=None), \
-             patch("personal_tools.sentry._program_name", side_effect=lambda pid: names.get(pid, "")), \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=None), \
+             patch("personal_tools.sentry_checks._program_name", side_effect=lambda pid: names.get(pid, "")), \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             from personal_tools.sentry import _top_cpu_processes
             groups = {name for name, _user, _cpu in _top_cpu_processes(limit=5)}
@@ -223,7 +231,7 @@ class TestSentryEngine(unittest.TestCase):
 
     def test_program_name_prefers_exe_and_handles_rewritten_cmdlines(self):
         import tempfile
-        from personal_tools import sentry as sentry_mod
+        from personal_tools import sentry_checks as sentry_mod
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "41").mkdir()
@@ -251,7 +259,7 @@ class TestSentryEngine(unittest.TestCase):
         with patch("os.getloadavg", return_value=(9.0, 8.0, 8.0)), \
              patch("os.cpu_count", return_value=4), \
              patch("sys.platform", "linux"), \
-             patch("personal_tools.sentry._sample_cpu_percent", return_value=sample) as sampler, \
+             patch("personal_tools.sentry_checks._sample_cpu_percent", return_value=sample) as sampler, \
              patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_stdout)):
             alerts = check_cpu_and_load(self.settings)
         self.assertIn("占用最多：node（ghrunner，95%）、firefox（ubuntu，0%）。", alerts[0].summary)
@@ -259,7 +267,7 @@ class TestSentryEngine(unittest.TestCase):
 
     def test_sample_cpu_percent_reads_proc_stat_deltas(self):
         import tempfile
-        from personal_tools import sentry as sentry_mod
+        from personal_tools import sentry_checks as sentry_mod
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "self").mkdir()
@@ -704,6 +712,38 @@ class TestSentryEngine(unittest.TestCase):
         check_res = run_teammate_command(self.settings, "check")
         self.assertIn("实时系统巡检完成", check_res)
 
+    def test_teammate_check_tool_does_not_block_heartbeat(self):
+        """A patched checker sleeping 0.3s must leave the event loop free."""
+
+        async def scenario():
+            beats = 0
+            started = asyncio.Event()
+
+            async def heartbeat():
+                nonlocal beats
+                started.set()
+                while True:
+                    beats += 1
+                    await asyncio.sleep(0.05)
+
+            def slow_checker(*_args, **_kwargs):
+                time.sleep(0.3)
+                return [], []
+
+            pulse = asyncio.create_task(heartbeat())
+            await started.wait()
+            before = beats
+            with patch("personal_tools.sentry.run_sentry_patrol", side_effect=slow_checker):
+                result = await teammate_check_tool(self.settings, "")
+            during = beats - before
+            pulse.cancel()
+            await asyncio.gather(pulse, return_exceptions=True)
+            self.assertGreaterEqual(during, 3)
+            self.assertTrue(result.ok)
+            self.assertIn("实时系统巡检完成", result.text)
+
+        asyncio.run(scenario())
+
     def test_check_and_status_list_alerts_in_chinese(self):
         alert = SentryAlert(
             source="host.disk", severity="warning", title="磁盘空间偏低 (/)",
@@ -764,6 +804,261 @@ class TestSentryEngine(unittest.TestCase):
         self.assertEqual(r_e.kind, "deterministic")
         self.assertIn("teammate.pulse", r_e.tools)
         self.assertEqual(r_e.arg, "evening")
+
+    def _patrol(self, **checks):
+        names = (
+            "check_disk_space", "check_cpu_and_load", "check_services",
+            "check_log_error_spikes", "check_repo_git", "check_github_ci",
+        )
+        patches = [
+            patch(f"personal_tools.sentry.{name}", return_value=checks.get(name, []))
+            for name in names
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return run_sentry_patrol(self.settings, force=True, dry_run=checks.get("dry_run", True))
+
+    def test_short_mute_names_match_real_sources(self):
+        reply = run_teammate_command(self.settings, "mute disk")
+        self.assertIn("已静音", reply)
+        self.assertIn("host.disk", reply)
+        self.assertEqual(SentryState.load(self.settings).muted_sources, ["host.disk"])
+
+        git_reply = run_teammate_command(self.settings, "mute git")
+        self.assertIn("repo.git", git_reply)
+        self.assertEqual(
+            SentryState.load(self.settings).muted_sources, ["host.disk", "repo.git"],
+        )
+
+        # A full key still mutes that source only.
+        self.assertIn("已静音", run_teammate_command(self.settings, "mute host.logs"))
+        self.assertIn("host.logs", SentryState.load(self.settings).muted_sources)
+
+        unknown = run_teammate_command(self.settings, "mute nope")
+        self.assertIn("未知告警源", unknown)
+        self.assertIn("host.cpu", unknown)
+        self.assertIn("repo.ci", unknown)
+        self.assertNotIn("nope", SentryState.load(self.settings).muted_sources)
+
+        # A state file that still holds the short name must suppress the alert.
+        state = SentryState.load(self.settings)
+        state.muted_sources = ["cpu"]
+        state.save(self.settings)
+        disk = SentryAlert(source="host.disk", severity="warning", title="磁盘", summary="低", fingerprint="disk.fp")
+        cpu = SentryAlert(source="host.cpu", severity="warning", title="负载", summary="高", fingerprint="cpu.fp")
+        to_del, supp = self._patrol(check_disk_space=[disk], check_cpu_and_load=[cpu])
+        self.assertEqual([a.source for a in supp], ["host.cpu"])
+        self.assertEqual([a.source for a in to_del], ["host.disk"])
+
+        self.assertIn("已取消静音", run_teammate_command(self.settings, "unmute cpu"))
+        self.assertNotIn("cpu", SentryState.load(self.settings).muted_sources)
+        self.assertNotIn("host.cpu", SentryState.load(self.settings).muted_sources)
+
+        control = SimpleNamespace(settings=self.settings)
+        web = WebControl.teammate_action(control, "mute", "logs")
+        self.assertTrue(web["ok"])
+        self.assertIn("host.logs", web["muted_sources"])
+        bad = WebControl.teammate_action(control, "mute", "nope")
+        self.assertFalse(bad["ok"])
+        self.assertIn("host.disk", bad["error"])
+        self.assertNotIn("nope", SentryState.load(self.settings).muted_sources)
+
+    def test_feishu_failure_releases_alert_for_retry(self):
+        secret = "app-secret-do-not-log"
+        token = "tenant-token-do-not-log"
+        settings = dataclasses.replace(
+            self.settings,
+            telegram_bot_token="",
+            telegram_allowed_user_id=None,
+            lark_app_id="cli_test",
+            lark_app_secret=secret,
+            lark_allowed_open_id="ou_owner",
+        )
+
+        class _Body:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode()
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def scripted(payloads):
+            items = list(payloads)
+
+            def urlopen(_req, timeout=10):
+                return _Body(items.pop(0))
+
+            return urlopen
+
+        cases = [
+            ("no-token", [{"code": 10014, "msg": "invalid"}], False),
+            ("bad-code", [
+                {"code": 0, "tenant_access_token": token, "expire": 7200},
+                {"code": 230002, "msg": "bot not in chat"},
+            ], False),
+            ("ok", [
+                {"code": 0, "tenant_access_token": token, "expire": 7200},
+                {"code": 0, "msg": "success"},
+            ], True),
+        ]
+        for name, payloads, ok in cases:
+            with self.subTest(name=name):
+                with patch("urllib.request.urlopen", side_effect=scripted(payloads)) as opened, \
+                     self.assertLogs("conveyor.sentry", level="DEBUG") as logs:
+                    self.assertEqual(send_owner_feishu(settings, "警报"), ok)
+                self.assertGreaterEqual(opened.call_count, 1)
+                blob = "\n".join(logs.output)
+                self.assertNotIn(secret, blob)
+                self.assertNotIn(token, blob)
+
+                alert = self._recorded_alert(f"feishu.{name}")
+                with patch("urllib.request.urlopen", side_effect=scripted(payloads)):
+                    sent = deliver_sentry_alerts(settings, [alert])
+                if ok:
+                    self.assertEqual(sent, 1)
+                    self.assertFalse(SentryState.load(self.settings).can_alert(alert.fingerprint, 7200))
+                else:
+                    self.assertEqual(sent, 0)
+                    self.assertTrue(SentryState.load(self.settings).can_alert(alert.fingerprint, 7200))
+
+    def test_patrol_save_keeps_pause_and_mute(self):
+        disk = SentryAlert(
+            source="host.disk", severity="warning", title="磁盘", summary="低", fingerprint="disk.fp",
+        )
+        holder = {}
+
+        def during_check(_settings):
+            owner = SentryState.load(_settings)
+            holder["until"] = owner.pause(5)
+            owner.mute("host.logs")
+            owner.save(_settings)
+            return [disk]
+
+        with patch("personal_tools.sentry.check_disk_space", side_effect=during_check), \
+             patch("personal_tools.sentry.check_cpu_and_load", return_value=[]), \
+             patch("personal_tools.sentry.check_services", return_value=[]), \
+             patch("personal_tools.sentry.check_log_error_spikes", return_value=[]), \
+             patch("personal_tools.sentry.check_repo_git", return_value=[]), \
+             patch("personal_tools.sentry.check_github_ci", return_value=[]):
+            to_del, _supp = run_sentry_patrol(self.settings, force=True)
+
+        saved = SentryState.load(self.settings)
+        self.assertEqual([a.fingerprint for a in to_del], ["disk.fp"])
+        self.assertTrue(saved.is_paused)
+        self.assertEqual(saved.paused_until, holder["until"])
+        self.assertEqual(saved.muted_sources, ["host.logs"])
+        self.assertEqual(saved.total_alerts_count, 1)
+        self.assertEqual(saved.recent_alerts[0]["fingerprint"], "disk.fp")
+        self.assertTrue(saved.last_patrol_at)
+
+    def test_systemctl_timeout_keeps_alerts_already_found(self):
+        settings = dataclasses.replace(
+            self.settings, sentry_monitored_services=("down", "slow"),
+        )
+
+        def systemctl(cmd, **_kwargs):
+            unit = cmd[2]
+            if str(unit).startswith("slow"):
+                raise subprocess.TimeoutExpired(cmd, 5)
+            if cmd[1] == "show":
+                return MagicMock(returncode=0, stdout="ActiveState=inactive\nSubState=dead\nResult=success\n")
+            if unit == "down.timer":
+                return MagicMock(returncode=3, stdout="inactive\n")
+            if unit == "down":
+                return MagicMock(returncode=3, stdout="inactive\n")
+            return MagicMock(returncode=0, stdout="active\n")
+
+        with patch("shutil.which", return_value="/bin/systemctl"), \
+             patch("subprocess.run", side_effect=systemctl):
+            alerts = check_services(settings)
+        self.assertEqual([a.fingerprint for a in alerts], ["host.service.down"])
+
+        disk = SentryAlert(
+            source="host.disk", severity="warning", title="磁盘", summary="低", fingerprint="disk.fp",
+        )
+        with patch("personal_tools.sentry.check_disk_space", return_value=[disk]), \
+             patch("personal_tools.sentry.check_cpu_and_load", return_value=[]), \
+             patch("personal_tools.sentry.check_log_error_spikes", return_value=[]), \
+             patch("personal_tools.sentry.check_repo_git", return_value=[]), \
+             patch("personal_tools.sentry.check_github_ci", return_value=[]), \
+             patch("shutil.which", return_value="/bin/systemctl"), \
+             patch("subprocess.run", side_effect=subprocess.TimeoutExpired("systemctl", 5)):
+            to_del, _supp = run_sentry_patrol(self.settings, force=True, dry_run=True)
+        self.assertEqual([a.fingerprint for a in to_del], ["disk.fp"])
+
+    def test_pause_rejects_non_finite_or_non_positive_hours(self):
+        for arg in ("nan", "inf", "-inf", "-3", "0", "abc", "1e20"):
+            reply = run_teammate_command(self.settings, f"pause {arg}")
+            self.assertIn("大于 0", reply)
+            self.assertNotIn("已暂停", reply)
+            state = SentryState.load(self.settings)
+            self.assertFalse(state.is_paused, arg)
+            self.assertIsNone(state.paused_until, arg)
+
+        self.assertIn("已暂停", run_teammate_command(self.settings, "pause"))
+        self.assertTrue(SentryState.load(self.settings).is_effective_paused())
+        run_teammate_command(self.settings, "resume")
+        self.assertFalse(SentryState.load(self.settings).is_paused)
+
+        control = SimpleNamespace(settings=self.settings)
+        for value in ("nan", "inf", float("inf"), -3, 0, "abc"):
+            result = WebControl.teammate_action(control, "pause", value)
+            self.assertFalse(result["ok"], value)
+            self.assertIn("大于 0", result["error"])
+            state = SentryState.load(self.settings)
+            self.assertFalse(state.is_paused, value)
+            self.assertIsNone(state.paused_until, value)
+
+        defaulted = WebControl.teammate_action(control, "pause", None)
+        self.assertTrue(defaulted["ok"])
+        self.assertTrue(SentryState.load(self.settings).is_effective_paused())
+        WebControl.teammate_action(control, "resume")
+        chosen = WebControl.teammate_action(control, "pause", "2")
+        self.assertTrue(chosen["ok"])
+        until = datetime.fromisoformat(chosen["paused_until"])
+        self.assertGreater(until, datetime.now(timezone.utc))
+
+    def test_evening_pulse_counts_only_todays_alerts(self):
+        tz = ZoneInfo("America/Toronto")
+        frozen = datetime(2026, 6, 15, 23, 30, tzinfo=tz).astimezone(timezone.utc)
+        settings = dataclasses.replace(self.settings, user_timezone="America/Toronto")
+        state = SentryState.load(settings)
+        state.recent_alerts = [
+            {"source": "host.disk", "title": "旧磁盘告警", "created_at": "2020-01-01T00:00:00+00:00"},
+            {
+                "source": "host.cpu", "title": "今天的负载",
+                "created_at": datetime(2026, 6, 15, 12, 0, tzinfo=tz).isoformat(),
+            },
+            {
+                "source": "host.logs", "title": "次日的日志",
+                "created_at": datetime(2026, 6, 16, 0, 30, tzinfo=tz).isoformat(),
+            },
+        ]
+        state.save(settings)
+        with patch("personal_tools.sentry.datetime") as clock:
+            clock.now.return_value = frozen
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            text = teammate_daily_pulse(settings, mode="evening")
+        self.assertIn("今日守护处置事件: 1 条", text)
+        self.assertIn("今天的负载", text)
+        self.assertNotIn("旧磁盘告警", text)
+        self.assertNotIn("次日的日志", text)
+
+        state.recent_alerts = [
+            {"source": "host.disk", "title": "旧磁盘告警", "created_at": "2020-01-01T00:00:00+00:00"},
+        ]
+        state.save(settings)
+        quiet = teammate_daily_pulse(settings, mode="evening")
+        self.assertIn("今日系统平稳运行，未发生严重报警", quiet)
+        self.assertNotIn("今日守护处置事件", quiet)
+        self.assertNotIn("旧磁盘告警", quiet)
 
 
 if __name__ == "__main__":

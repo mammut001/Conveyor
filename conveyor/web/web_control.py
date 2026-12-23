@@ -408,12 +408,12 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
     def teammate_action(self, action: str, value: Any = None) -> dict[str, Any]:
         """Execute a state mutation action on the sentry (pause, resume, mute, unmute)."""
         from personal_tools.sentry import SentryState
+        from personal_tools.sentry_state import PAUSE_HOURS_HINT, parse_pause_hours, unknown_source_text
         state = SentryState.load(self.settings)
         if action == "pause":
-            try:
-                hours = float(value) if value else 24.0
-            except (ValueError, TypeError):
-                hours = 24.0
+            hours = parse_pause_hours(value)
+            if hours is None:
+                return {"ok": False, "error": PAUSE_HOURS_HINT}
             until = state.pause(hours)
             state.save(self.settings)
             return {"ok": True, "action": "pause", "paused_until": until}
@@ -424,12 +424,16 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
         elif action == "mute":
             source = str(value or "").strip().lower()
             changed = state.mute(source)
+            if changed is None:
+                return {"ok": False, "error": unknown_source_text(source)}
             if changed:
                 state.save(self.settings)
             return {"ok": True, "action": "mute", "muted_sources": state.muted_sources}
         elif action == "unmute":
             source = str(value or "").strip().lower()
             changed = state.unmute(source)
+            if changed is None:
+                return {"ok": False, "error": unknown_source_text(source)}
             if changed:
                 state.save(self.settings)
             return {"ok": True, "action": "unmute", "muted_sources": state.muted_sources}

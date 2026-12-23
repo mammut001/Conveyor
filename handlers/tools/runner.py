@@ -14,7 +14,6 @@ from handlers.intent import RouteResult
 from handlers.jobs import handle_codex_job
 from handlers.tools.audit import audit_tool_event
 from handlers.tools.confirm import (
-    create_pending,
     get_pending,
     is_cancellation_text,
     is_confirmation_text,
@@ -23,60 +22,25 @@ from handlers.tools.confirm import (
     get_pending_for_context,
 )
 from handlers.tools.diagnose import build_hybrid_prompt, diagnose_tool_items, normalize_diagnose_mode
-from handlers.tools.registry import get_tool, requires_confirmation
+from handlers.tools.registry import get_tool
+from handlers.tools.tool_policy import (
+    _requires_confirmation,
+    _should_audit_no_confirm,
+    _danger_label,
+    _memory_blocked,
+)
+from handlers.tools.confirm_request import (
+    CALLBACK_CONFIRM_PREFIX,
+    CALLBACK_CANCEL_PREFIX,
+    _request_confirmation,
+    _audit_rejected,
+    _relay_gate,
+)
 from runner import CodexRunner, JobMode
 
 logger = logging.getLogger(__name__)
 
-CALLBACK_CONFIRM_PREFIX = "tool:confirm:"
-CALLBACK_CANCEL_PREFIX = "tool:cancel:"
-
 _HYBRID_DEFAULT_TOOLS = ("load", "ps", "disk", "service_status")
-
-
-def _requires_confirmation(tool_name: str, settings: Settings | None = None) -> bool:
-    if tool_name == "main.route_delegate":
-        from conveyor.agents import main_router
-        return main_router.enabled(settings)
-    from conveyor.agents import agent_messaging_v2
-    from agent_coordination import agent_delegation
-    if agent_delegation.enabled(settings) and tool_name == "agent.delegate":
-        return True
-    if agent_messaging_v2.enabled(settings) and tool_name in ("agent.message", "agent.reply"):
-        return True
-    from handlers.tools.registry import DangerLevel
-    if tool_name == "agents.parallel":
-        return False
-    # The desktop task tool has its own gate: blocked keywords refuse the
-    # goal, and direct mode (always-direct or /computer_arm) must be on
-    # before any click. A second confirmation would hide that reply and
-    # stop a natural-language request from reaching the desktop.
-    if tool_name == "computer.task":
-        return False
-    if tool_name == "github.create_issue" and getattr(settings, "draft_cards_enabled", False):
-        return True
-    if tool_name.startswith("mcp."):
-        from mcp_client import get_mcp_tool_spec
-        spec = get_mcp_tool_spec(settings, tool_name)
-        if spec is not None:
-            return spec.danger in (DangerLevel.WRITE, DangerLevel.DESTRUCTIVE)
-        return True
-    spec = get_tool(tool_name)
-    if spec is not None:
-        return requires_confirmation(spec)
-    from personal_tools.registry import requires_personal_confirmation
-    return requires_personal_confirmation(tool_name)
-
-
-def _should_audit_no_confirm(tool_name: str) -> bool:
-    """True for WRITE_SAFE tools: audit after execution but no confirmation."""
-    from handlers.tools.registry import DangerLevel
-    spec = get_tool(tool_name)
-    if spec is not None:
-        return spec.danger == DangerLevel.WRITE_SAFE
-    from personal_tools.registry import get_personal_tool
-    pspec = get_personal_tool(tool_name)
-    return pspec is not None and pspec.danger == DangerLevel.WRITE_SAFE
 
 
 async def run_tool(
@@ -208,32 +172,6 @@ async def run_tools_collected(
                                 operator_id=operator_id, channel=channel, chat_id=chat_id)
         parts.append(f"## tool:{name}\n{result}")
     return "\n\n".join(parts)
-
-
-def _danger_label(tool_name: str, settings: Settings | None = None) -> str:
-    if tool_name == "main.route_delegate":
-        from conveyor.agents import main_router
-        spec = main_router.spec(settings)
-        return spec.danger.value if spec is not None else "unknown"
-    if tool_name == "agents.parallel":
-        return "read"
-    if tool_name.startswith("mcp."):
-        from mcp_client import get_mcp_tool_spec
-        spec = get_mcp_tool_spec(settings, tool_name)
-        if spec is not None:
-            return spec.danger.value
-        return "write"
-    from conveyor.agents import agent_messaging_v2
-    from agent_coordination import agent_delegation
-    mail_spec = (agent_delegation.spec(settings) if tool_name == "agent.delegate"
-                 else agent_messaging_v2.spec(settings, tool_name))
-    if mail_spec is not None:
-        return mail_spec.danger.value
-    spec = get_tool(tool_name)
-    if spec is not None:
-        return spec.danger.value
-    from personal_tools.registry import personal_tool_danger
-    return personal_tool_danger(tool_name)
 
 
 async def _tainted_network_guard(msg, port, settings, items):
@@ -473,227 +411,6 @@ async def _invoke_tool(
     await port.reply(msg, result)
 
 
-def _memory_blocked(settings: Settings, msg: InboundMessage, tool_name: str) -> bool:
-    """memory.* and session.search are refused in group chats (shared memory must not leak there)."""
-    if not (tool_name.startswith("memory.") or tool_name == "session.search"):
-        return False
-    from personal_tools.long_term_memory import allowed_for
-    return not allowed_for(settings, msg)
-
-
-async def _request_confirmation(
-    msg: InboundMessage,
-    port: OutboundPort,
-    settings: Settings,
-    tool_name: str,
-    arg: str,
-) -> None:
-    if _memory_blocked(settings, msg, tool_name):
-        from personal_tools.long_term_memory import GROUP_REFUSAL
-        await port.reply(msg, GROUP_REFUSAL)
-        return
-    if tool_name == "memory.forget" and getattr(settings, "memory_v2_enabled", False):
-        from personal_tools.long_term_memory import owner_for_chat
-        from personal_tools.memory_v2 import prepare_forget
-        try:
-            who = owner_for_chat(settings, msg.operator_id, msg.channel, msg.chat_id)
-            arg = prepare_forget(settings, who, arg)
-        except ValueError as exc:
-            await port.reply(msg, str(exc))
-            return
-    spec = get_tool(tool_name)
-    from conveyor.agents import agent_messaging_v2
-    from agent_coordination.agent_delegation import spec as delegation_spec
-    from conveyor.agents import main_router
-    mailbox_spec = (main_router.spec(settings) if tool_name == "main.route_delegate"
-                    else delegation_spec(settings) if tool_name == "agent.delegate"
-                    else agent_messaging_v2.spec(settings, tool_name))
-    if mailbox_spec is not None:
-        summary = mailbox_spec.summary
-    elif spec is not None:
-        summary = spec.summary
-    elif tool_name.startswith("mcp."):
-        from mcp_client import get_mcp_tool_spec
-        mspec = get_mcp_tool_spec(settings, tool_name)
-        summary = mspec.summary if mspec else tool_name
-    else:
-        from personal_tools.registry import get_personal_tool
-        pspec = get_personal_tool(tool_name)
-        summary = pspec.summary if pspec else tool_name
-    if tool_name == "browser.browse_site":
-        from personal_tools.browser_approval_scope import summary as browser_summary
-        try:
-            summary = browser_summary(arg)
-        except Exception:
-            await port.reply(msg, "browser denied: invalid_or_unavailable")
-            return
-    from conveyor.browser import egress_taint
-    if (egress_taint.requires_approval(settings, tool_name, operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id)
-            and not (getattr(settings, "approval_inbox_enabled", False) or getattr(settings, "draft_cards_enabled", False))):
-        await port.reply(msg, "Outbound blocked: private-data session requires Approval Inbox or Draft Cards")
-        return
-    from conveyor.channels import outbound_draft_cards as cards
-    is_outbound_draft = cards.enabled(settings) and cards.is_outbound(settings, tool_name)
-    if is_outbound_draft:
-        try:
-            cards._parse(settings, tool_name, arg)
-        except ValueError as exc:
-            await port.reply(msg, f"Outbound draft blocked: {exc}")
-            return
-    if msg.channel == "telegram" and tool_name == "main.route_delegate":
-        from agent_coordination import agent_telegram_presentation as tg_pres
-        if not tg_pres.validate_route_target(settings, arg):
-            await port.reply(msg, "无法转交任务：目标 Agent 不存在或已归档。")
-            return
-    pending = create_pending(
-        tool_name=tool_name,
-        arg=arg,
-        operator_id=msg.operator_id,
-        chat_id=msg.chat_id,
-        channel=msg.channel,
-    )
-    if is_outbound_draft:
-        from handlers.tools.confirm import set_pending_ttl
-        set_pending_ttl(pending.token, cards.expiry_seconds(settings))
-        try:
-            cards.register(settings, pending)
-        except Exception:
-            pop_pending(pending.token)
-            await port.reply(msg, "Unable to save outbound draft; send blocked")
-            return
-    danger_label = ("external network access" if tool_name in ("browser.read_webpage", "browser.browse_site")
-                    else _danger_label(tool_name, settings))
-    source = "routine" if msg.chat_id.startswith("routine-") else "chat"
-    published_to_relay = False
-    try:
-        from conveyor.channels import approval_relay
-        published_to_relay = approval_relay.publish(
-            settings,
-            pending,
-            summary=summary,
-            danger=danger_label,
-            source=source,
-        )
-    except Exception:
-        logger.debug("Failed to publish to approval relay", exc_info=True)
-    from conveyor.web.web_push import queue_notification
-    if not published_to_relay:
-        queue_notification(settings, pending.token, "draft" if is_outbound_draft else "approval")
-    audit_tool_event(
-        settings,
-        operator_id=msg.operator_id,
-        chat_id=msg.chat_id,
-        channel=msg.channel,
-        tool_name=tool_name,
-        arg=arg,
-        danger=danger_label,
-        action="requested",
-    )
-    if msg.channel == "telegram" and tool_name == "main.route_delegate":
-        from agent_coordination import agent_telegram_presentation as tg_pres
-        text = tg_pres.format_route_confirmation_card(settings, arg)
-    else:
-        text = (
-            f"⚠️ 危险操作需确认\n\n"
-            f"工具: {tool_name}\n"
-            f"说明: {summary}\n"
-            f"风险: {danger_label}\n"
-        )
-        if is_outbound_draft:
-            from conveyor.core.redaction import redact_text
-            draft_preview = cards._parse(settings, tool_name, arg)
-            for field, value in draft_preview.items():
-                text += f"{field}: {redact_text(value)[:500]}\n"
-            text += "Edit in Web Approval Inbox, or approve this exact original draft.\n"
-        elif arg.strip():
-            if tool_name == "service_restart":
-                text += f"目标单元: {arg.strip()}\n"
-            else:
-                text += f"参数: {arg.strip()}\n"
-        text += "\n确认执行？"
-    if port.supports_inline_buttons:
-        buttons = [[
-            {"text": "✅ 确认", "callback_data": f"{CALLBACK_CONFIRM_PREFIX}{pending.token}"},
-            {"text": "❌ 取消", "callback_data": f"{CALLBACK_CANCEL_PREFIX}{pending.token}"},
-        ]]
-        await port.reply_with_buttons(msg, text, buttons)
-    elif msg.channel == "feishu" and hasattr(port, "send_card"):
-        # Feishu confirmation: send a structured card with the
-        # existing token. The callback handler feeds the token back
-        # into the same confirmation binding, so the existing
-        # operator + chat + channel + TTL checks still apply.
-        try:
-            from channel.feishu_cards import confirm_action_card
-            card = confirm_action_card(
-                token=pending.token,
-                title="危险操作需确认",
-                body=text,
-                confirm_label="✅ 确认执行",
-                cancel_label="❌ 取消",
-            )
-            await port.send_card(msg, card)
-        except Exception:
-            logger.debug("Feishu confirm_action_card send failed", exc_info=True)
-            text += "\n\n回复「确认执行」执行，或「取消」放弃。"
-            await port.reply(msg, text)
-    else:
-        text += "\n\n回复「确认执行」执行，或「取消」放弃。"
-        await port.reply(msg, text)
-
-
-def _audit_rejected(settings: Settings, action: PendingToolAction, msg: InboundMessage, *, reason: str = "context_mismatch") -> None:
-    audit_tool_event(
-        settings,
-        operator_id=msg.operator_id,
-        chat_id=msg.chat_id,
-        channel=msg.channel,
-        tool_name=action.tool_name,
-        arg=action.arg,
-        danger=_danger_label(action.tool_name, settings),
-        action="rejected",
-        error_preview=reason,
-    )
-
-
-async def _relay_gate(
-    settings: Settings,
-    action: PendingToolAction,
-    msg: InboundMessage,
-    port: OutboundPort,
-    approve: bool,
-) -> bool:
-    """First-decision-wins check against the shared approval relay.
-
-    Returns True when the local resolution may proceed. When another surface
-    already decided differently (or the shared row expired/finished), the
-    local pending action is dropped and the operator is told why.
-    """
-    try:
-        from conveyor.channels import approval_relay
-        verdict = approval_relay.claim_local(settings, action.token, approve)
-    except Exception:
-        logger.exception("approval relay gate unavailable; blocking local action")
-        verdict = "unavailable"
-    if verdict == "ok":
-        return True
-    if verdict == "unavailable":
-        # Keep the local action pending so a recovered relay can decide it.
-        # In particular, never bypass a shared approval DB outage.
-        await port.reply(msg, "审批状态暂时不可验证，操作已阻止。请稍后重试。")
-        return False
-    pop_pending(action.token)
-    label = {
-        "approved": "已批准",
-        "rejected": "已拒绝",
-        "expired": "已过期",
-        "done": "已执行",
-        "failed": "执行失败",
-        "cancelled": "已取消",
-    }.get(verdict, verdict)
-    await port.reply(msg, f"该审批已在其他端处理（{label}），本次操作未执行。")
-    return False
-
-
 async def execute_confirmed(
     msg: InboundMessage,
     port: OutboundPort,
@@ -716,6 +433,11 @@ async def execute_confirmed(
                                      action.tool_name, operator_id=action.operator_id):
         pop_pending(token)
         _audit_rejected(settings, action, msg, reason="agent_allowlist_denied")
+        try:
+            from conveyor.channels import approval_relay
+            approval_relay.mark_local(settings, token, "cancelled")
+        except Exception:
+            pass
         await port.reply(msg, "agent tool denied")
         return True
     if action.tool_name.startswith("browser."):
