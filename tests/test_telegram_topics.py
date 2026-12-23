@@ -606,5 +606,108 @@ class TelegramTopicsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Finance", res["text"])
 
 
+class TelegramChatOutboundEditProgressTests(unittest.IsolatedAsyncioTestCase):
+    def _msg(self, chat_id: str = "-100998877:topic:102"):
+        from channel.types import InboundMessage
+        return InboundMessage(
+            channel="telegram",
+            operator_id="1001",
+            chat_id=chat_id,
+            message_id="1",
+            text="hi",
+        )
+
+    async def test_edit_progress_targets_split_chat_and_message(self) -> None:
+        from conveyor.core.redaction import truncate
+        long_text = "a" * 5000
+        bot = SimpleNamespace(edit_message_text=AsyncMock(return_value=True))
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        ok = await port.edit_progress(self._msg(), "42", long_text)
+        self.assertTrue(ok)
+        bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text=truncate(long_text),
+            disable_web_page_preview=True,
+        )
+
+        plain_bot = SimpleNamespace(edit_message_text=AsyncMock(return_value=True))
+        plain_port = TelegramChatOutbound(plain_bot, "1001")
+        ok_plain = await plain_port.edit_progress(self._msg("1001"), "9", "updated")
+        self.assertTrue(ok_plain)
+        plain_bot.edit_message_text.assert_awaited_once_with(
+            chat_id=1001,
+            message_id=9,
+            text="updated",
+            disable_web_page_preview=True,
+        )
+
+    async def test_edit_progress_treats_not_modified_as_success(self) -> None:
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message is not modified"))
+        )
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        ok = await port.edit_progress(self._msg(), "42", "same text")
+        self.assertTrue(ok)
+        bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text="same text",
+            disable_web_page_preview=True,
+        )
+
+    async def test_edit_progress_returns_false_on_error_and_bad_placeholder(self) -> None:
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message to edit not found"))
+        )
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        self.assertFalse(await port.edit_progress(self._msg(), "42", "text"))
+        bot.edit_message_text.assert_awaited_once()
+
+        bot.edit_message_text.reset_mock()
+        self.assertFalse(await port.edit_progress(self._msg(), "", "text"))
+        self.assertFalse(await port.edit_progress(self._msg(), "not-a-number", "text"))
+        bot.edit_message_text.assert_not_awaited()
+
+    async def test_deliver_final_shows_answer_once_on_edit_success_and_failure(self) -> None:
+        from handlers.chat import _deliver_final
+        msg = self._msg()
+        answer = "Final answer"
+
+        ok_bot = SimpleNamespace(
+            edit_message_text=AsyncMock(return_value=True),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)),
+        )
+        ok_port = TelegramChatOutbound(ok_bot, "-100998877:topic:102")
+        delivered = await _deliver_final(ok_port, msg, "42", answer)
+        if not delivered:
+            await ok_port.send_new(msg, answer)
+        self.assertTrue(delivered)
+        ok_bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text=answer,
+            disable_web_page_preview=True,
+        )
+        ok_bot.send_message.assert_not_awaited()
+
+        fail_bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message to edit not found")),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)),
+        )
+        fail_port = TelegramChatOutbound(fail_bot, "-100998877:topic:102")
+        delivered = await _deliver_final(fail_port, msg, "42", answer)
+        if not delivered:
+            await fail_port.send_new(msg, answer)
+        self.assertFalse(delivered)
+        fail_bot.edit_message_text.assert_awaited_once()
+        fail_bot.send_message.assert_awaited_once_with(
+            chat_id=-100998877,
+            text=answer,
+            disable_web_page_preview=True,
+            message_thread_id=102,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

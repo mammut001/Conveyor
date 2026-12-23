@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 from channel import InboundMessage
 from conveyor.core.redaction import truncate
 from handlers.job_delivery import deliver_result
-from handlers.job_progress import COMPACT_FALLBACK_TEXT, PLACEHOLDER_TEXT
+from handlers.job_progress import COMPACT_FALLBACK_TEXT, JobProgress, PLACEHOLDER_TEXT
 from handlers.job_queue import JobQueue
 from handlers.jobs import _execute_codex_job
 from runner import JobMode, JobState
@@ -155,6 +155,20 @@ class JobProgressAndDeliveryTests(unittest.TestCase):
             )
             _run_job(tmp, "quiet", port, job, ["Cancelled job job-cancel."])
             self.assertEqual(port.sent_new, ["Cancelled job job-cancel."])
+
+    def test_compact_skips_edit_when_tool_line_matches_shown(self) -> None:
+        port = FakePort(edit_works=True)
+        progress = JobProgress(_make_msg(), port, None, "compact", None, "ph-1")
+
+        async def _run() -> None:
+            await progress("🔧 step 1")
+            await progress("intermediate prose")
+            await progress("🔧 step 1")
+
+        asyncio.run(_run())
+        self.assertEqual(port.edits, [("ph-1", "🔧 step 1")])
+        self.assertEqual(progress.last_seen, "🔧 step 1")
+        self.assertEqual(progress.shown, "🔧 step 1")
 
     def test_compact_after_latch_sends_only_one_fallback_and_keeps_answer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

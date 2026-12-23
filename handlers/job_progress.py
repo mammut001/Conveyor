@@ -97,6 +97,9 @@ class JobProgress:
             self.last_seen = outgoing
             return
         if self.placeholder_id is not None and not self.edit_broken:
+            if outgoing == self.shown:
+                self.last_seen = outgoing
+                return
             ok = await self.port.edit_progress(self.msg, self.placeholder_id, outgoing)
             if ok:
                 self.last_seen = outgoing
