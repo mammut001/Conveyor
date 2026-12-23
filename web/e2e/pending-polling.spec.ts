@@ -140,6 +140,8 @@ test('folded 定时任务 does not poll until opened, pauses while hidden, and r
 
   await setTabVisibility(page, 'hidden')
   await page.clock.fastForward(46_000)
+  // Nothing may grow here, so let any stray request land before checking.
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))))
   expect(counts.inbox).toBe(3)
   expect(counts.routines).toBe(1)
   expect(counts.reminders).toBe(1)
@@ -186,6 +188,7 @@ test('reminders are fetched once when 定时任务 opens before system status ar
   const summary = page.locator('details.pending-routines > summary')
   await expect(summary).toHaveText('定时任务')
   await expect(page.getByText('现在没有要处理的事。')).toBeVisible()
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(null))))
   expect(counts.reminders).toBe(0)
   expect(counts.routines).toBe(0)
   expect(counts.inbox).toBe(0)
