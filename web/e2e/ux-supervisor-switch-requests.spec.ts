@@ -2,8 +2,9 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 import type { SupervisorCapabilities, SupervisorRepo } from '../src/components/SupervisorWorkspace'
 import { mergeRepositories } from '../src/supervisor/mergeRepositories'
 
-// Switching a worktree must not refetch bootstrap data. The task list for the new
-// worktree is loaded once; capabilities and the repository list stay put.
+// Switching a worktree must not refetch bootstrap data. The task list for the new worktree is
+// loaded once and capabilities stay put; the repository list is re-read once, because its
+// badges (可以开始 / 执行中 · 已锁定) would otherwise stay stale on the worktree just left.
 
 const TOKEN = 'ux-supervisor-switch-requests-token-0001'
 const DESKTOP = { width: 1440, height: 900 }
@@ -176,7 +177,7 @@ async function installMock(page: Page, seen: { armed: boolean; capabilities: num
   })
 }
 
-test('switching worktree does not refetch capabilities or repositories', async ({ page }) => {
+test('switching worktree refetches the repository list once but not capabilities', async ({ page }) => {
   test.setTimeout(30_000)
   await page.setViewportSize(DESKTOP)
   const seen = { armed: false, capabilities: 0, repositories: 0, tasks: [] as string[] }
@@ -200,7 +201,7 @@ test('switching worktree does not refetch capabilities or repositories', async (
   await page.waitForTimeout(1_500)
 
   expect(seen.capabilities).toBe(0)
-  expect(seen.repositories).toBe(0)
+  expect(seen.repositories).toBe(1)
   expect(seen.tasks).toHaveLength(1)
   const taskUrl = new URL(seen.tasks[0], 'http://127.0.0.1')
   expect(taskUrl.pathname).toBe('/api/supervisor/tasks')

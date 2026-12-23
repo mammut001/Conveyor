@@ -53,6 +53,9 @@ export function useWorktreeData({
     if (!token) return
     if (isPoll && pollInFlightRef.current) return
     const targetKey = `${repo.id}:${worktree.id}`
+    // A start or cancel finishing on another worktree must not abort the load of the one the
+    // owner is looking at: its own result would be dropped below anyway.
+    if (!isPoll && activeContextKeyRef.current !== targetKey) return
     const gen = isPoll ? contextGenRef.current : ++contextGenRef.current
     if (!isPoll) {
       contextAbortRef.current?.abort()

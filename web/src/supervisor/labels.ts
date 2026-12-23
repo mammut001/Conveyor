@@ -165,7 +165,28 @@ export function supCoordinatorLabel(executor?: string | null): string {
   return /[\u4e00-\u9fff]/.test(label) ? label : '内置对话模型'
 }
 
-const SUP_QUOTA_PATTERN = /quota|usage limit|rate limit|resource_exhausted|429|credit balance|额度|配额/i
+// Mirrors the worker pool's quota pattern (conveyor/agents/workers_state.py): only clear evidence
+// counts. A bare "429" sits inside line numbers and test names, and a bare "quota" inside file
+// names such as tests/test_quota.py, so either one alone would label an ordinary failure as a
+// used-up quota and hide the real reason from the owner. Same for rate limits: the words count,
+// but the underscore form only as an error code, so tests/test_rate_limit.py keeps its own reason.
+const SUP_QUOTA_PATTERN = new RegExp(
+  [
+    String.raw`RESOURCE_EXHAUSTED`,
+    String.raw`(?:exceeded|exhausted|reached|out of)\b[^.\n]{0,40}\bquota\b(?!\.py)`,
+    String.raw`quota\s+(?:limit|exceeded|exhausted|reached)`,
+    String.raw`insufficient[_\s-]quota`,
+    String.raw`(?<![\w])rate[\s-]+limit`,
+    String.raw`(?<![\w])rate_(?:limit_(?:error|exceeded)|limited)\b`,
+    String.raw`usage\s+limit`,
+    String.raw`credit\s+balance`,
+    String.raw`额度|配额`,
+    String.raw`(?:HTTP(?:/[\d.]+)?|status(?:\s+code)?|error(?:\s+code)?|code)\s*[:=]?\s*429\b`,
+    String.raw`\(429\)`,
+    String.raw`\b429\s+(?:status\s+code|Too\s+Many\s+Requests|You\s+exceeded|high\s+demand)`,
+  ].join('|'),
+  'i',
+)
 
 export function supIsQuotaFailure(text?: string | null): boolean {
   return SUP_QUOTA_PATTERN.test(String(text || ''))

@@ -95,7 +95,7 @@ export function useTaskActions({
   // When the executor itself fails its pre-flight check the start is rejected with this code;
   // the error area then offers a shortcut to the 执行者 page instead of a bare sentence.
   const [dispatchErrorCode, setDispatchErrorCode] = useScopedState(contextKey, '')
-  const [cancelBusyTaskId, setCancelBusyTaskId] = useState('')
+  const [cancelBusyTaskId, setCancelBusyTaskId] = useScopedState(contextKey, '')
   const [deployBusy, setDeployBusy] = useScopedState(contextKey, false)
   const [deployError, setDeployError] = useScopedState(contextKey, '')
 
@@ -187,6 +187,9 @@ export function useTaskActions({
       })
 
       void loadContextData(selectedRepo, selectedWorktree, false)
+      // The sidebar badge reads GET /repositories: without this, worktree A keeps saying 可以开始
+      // after its task started and the owner switched away.
+      void refreshRepositories()
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || ''
       setDispatchErrorCode(code === 'executor_check_failed' ? code : '')
@@ -207,6 +210,7 @@ export function useTaskActions({
     isReadOnlyWorktree,
     loadContextData,
     pendingByContext,
+    refreshRepositories,
     selectedRepo,
     selectedWorktree,
     unavailableRoleReasons.length,
@@ -239,12 +243,14 @@ export function useTaskActions({
           },
         }
       })
+      // Unlock the sidebar badge for the worktree the task ran on, even if the owner moved on.
+      void refreshRepositories()
     } catch (err) {
       setDispatchError(err instanceof Error ? err.message : '取消任务请求失败')
     } finally {
       setCancelBusyTaskId('')
     }
-  }, [apiCall, cancelBusyTaskId, contextKey])
+  }, [apiCall, cancelBusyTaskId, contextKey, refreshRepositories])
 
   const handleContinueWaitingTask = useCallback(async () => {
     if (!selectedTask || dispatchBusy || unavailableRoleReasons.length > 0) return
