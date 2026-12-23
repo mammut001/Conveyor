@@ -854,20 +854,36 @@ class MergeUntrackedObstacleTests(_MergeFixture):
         head_before = _head(self.repo_dir)
         lock = self.repo_dir / ".git" / "index.lock"
         lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+        merge_stderrs: list[str] = []
+
+        def _recording_git(settings: Any, path: str, args: list[str], **kwargs: Any):
+            result = real_git(settings, path, args, **kwargs)
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_stderrs.append(result[2])
+            return result
+
         try:
-            with self.assertRaises(svc.SupervisorServiceError) as ctx:
-                self._merge({"confirm": True})
+            with patch.object(merge_mod, "_git", _recording_git):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
         finally:
             lock.unlink()
 
+        self.assertEqual(len(merge_stderrs), 1, merge_stderrs)
+        first_line = next(
+            (line.strip() for line in merge_stderrs[0].splitlines() if line.strip()),
+            "",
+        )
+        self.assertTrue(first_line, repr(merge_stderrs[0]))
+        expected_detail = merge_mod.redact_text(first_line)[:merge_mod.MAX_MESSAGE_CHARS]
         exc = ctx.exception
         self.assertEqual(exc.status, 409)
         self.assertEqual(exc.to_payload().get("code"), "merge_failed")
         error = exc.to_payload().get("error", "")
         prefix = "合并失败，已经撤销，主工作目录没有变化："
         self.assertTrue(error.startswith(prefix), error)
-        # git's own first line varies by version ("index.lock" vs "Unable to write index.").
-        self.assertIn("index", error.removeprefix(prefix).lower())
+        self.assertEqual(error.removeprefix(prefix), expected_detail)
         self.assertLessEqual(len(error), 300)
         self.assertNotIn("冲突", error)
         self.assertEqual(_head(self.repo_dir), head_before)
