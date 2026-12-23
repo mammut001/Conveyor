@@ -20,7 +20,7 @@ try:
 except ImportError:
     sys.modules["httpx"] = types.ModuleType("httpx")
 
-from conveyor.core import transcript_store
+from conveyor.core import transcript_search, transcript_store
 from conveyor.core.config import Settings
 from handlers import chat
 from handlers.chat_tools import build_tool_schemas
@@ -118,6 +118,64 @@ class SessionSearchStoreTests(unittest.TestCase):
 
         self.assertEqual(self.store.search("完全不存在的词xyz"), [])
 
+    def test_search_runs_one_statement_however_many_rows_are_hidden(self) -> None:
+        # The only web row is the oldest; 150 telegram rows match first. Paging
+        # the statement with a growing OFFSET re-ran the whole scan per page.
+        self.store.append(
+            session_identity("web", "visible-1", "web-console"), "user", "deploy checklist",
+            channel="web", operator_id="web-console", source_chat_id="visible-1",
+        )
+        for i in range(150):
+            self.store.append(
+                session_identity("telegram", f"tg-{i}", "web-console"), "user", f"deploy note {i}",
+                channel="telegram", operator_id="web-console", source_chat_id=f"tg-{i}",
+            )
+
+        executed = 0
+        real_connect = TranscriptStore._connect
+
+        class CountingConnection:
+            def __init__(self, conn: sqlite3.Connection) -> None:
+                self._conn = conn
+
+            def execute(self, sql: str, params=()):  # type: ignore[no-untyped-def]
+                nonlocal executed
+                if sql.lstrip().upper().startswith("SELECT"):
+                    executed += 1
+                return self._conn.execute(sql, params)
+
+            def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
+                return getattr(self._conn, name)
+
+        with mock.patch.object(
+            TranscriptStore, "_connect", lambda store: CountingConnection(real_connect(store))
+        ):
+            hits = self.store.search("deploy", channel="web")
+
+        self.assertEqual([h["session_id"] for h in hits], [session_identity("web", "visible-1", "web-console")])
+        self.assertEqual(executed, 1)
+
+    def test_search_scan_is_capped(self) -> None:
+        # Chinese goes through LIKE, ordered newest first, so the cap decides
+        # whether the oldest row is reached. import: operators are rejected
+        # only in Python, so those rows are scanned and dropped.
+        self.store.append(
+            session_identity("web", "old-visible", "web-console"), "user", "部署回滚 清单",
+            channel="web", operator_id="web-console", source_chat_id="old-visible",
+        )
+        for i in range(20):
+            self.store.append(
+                session_identity("web", f"import-{i}", f"import:{i}"), "user", f"部署回滚 说明 {i}",
+                channel="web", operator_id=f"import:{i}", source_chat_id=f"import-{i}",
+            )
+
+        with mock.patch.object(transcript_search, "_MAX_SEARCH_SCAN_ROWS", 5):
+            self.assertEqual(self.store.search("部署回滚"), [])
+        self.assertEqual(
+            [hit["session_id"] for hit in self.store.search("部署回滚")],
+            [session_identity("web", "old-visible", "web-console")],
+        )
+
     def test_deleted_session_disappears_from_results_and_index(self) -> None:
         sid = session_identity("web", "del-1", "web-console")
         marker = "uniquedeletedconversationtoken98765"
@@ -178,6 +236,42 @@ class SessionSearchStoreTests(unittest.TestCase):
 
         sup_hits = self.store.search("Refactoring", channel="supwt-")
         self.assertEqual({h["session_id"] for h in sup_hits}, {sup_sid_1, sup_sid_2})
+
+    def test_hidden_rows_cannot_push_out_matching_ones(self) -> None:
+        # Newer archived, supervisor-worktree, other-channel and other-operator
+        # rows with the same phrase must not use up the whole read and hide the
+        # one web conversation the filters do allow.
+        visible_sid = session_identity("web", "rollout-1", "web-console")
+        self.store.append(
+            visible_sid, "user", "请检查部署回滚流程",
+            channel="web", operator_id="web-console", source_chat_id="rollout-1",
+        )
+        archived_sid = session_identity("web", "old-1", "web-console")
+        self.store.append(
+            archived_sid, "user", "部署回滚的旧记录",
+            channel="web", operator_id="web-console", source_chat_id="old-1",
+        )
+        self.assertTrue(self.store.archive_session(archived_sid))
+        for i in range(130):
+            sup_sid = session_identity("web", f"supwt-wt{i}", "web-console")
+            self.store.append(
+                sup_sid, "assistant", f"部署回滚 说明 {i}",
+                channel="web", operator_id="web-console", source_chat_id=f"supwt-wt{i}",
+            )
+            tg_sid = session_identity("telegram", f"tg-{i}", "web-console")
+            self.store.append(
+                tg_sid, "assistant", f"部署回滚 群聊 {i}",
+                channel="telegram", operator_id="web-console", source_chat_id=f"tg-{i}",
+            )
+            other_sid = session_identity("web", f"theirs-{i}", "someone-else")
+            self.store.append(
+                other_sid, "assistant", f"部署回滚 其他操作员 {i}",
+                channel="web", operator_id="someone-else", source_chat_id=f"theirs-{i}",
+            )
+
+        web_scoped = self.store.search("部署回滚", channel="web", operator_id="web-console")
+        self.assertEqual([h["session_id"] for h in web_scoped], [visible_sid])
+        self.assertIn("部署回滚", web_scoped[0]["snippet"])
 
     def test_operator_isolation(self) -> None:
         s_alice = session_identity("telegram", "c1", "alice")
@@ -395,6 +489,27 @@ class SessionSearchToolAndApiTests(unittest.TestCase):
         self.assertFalse(loop_res.confirmation_requested)
         self.assertEqual(loop_res.tools_called, ["session.search"])
         self.assertEqual(loop_res.text, "Found your past meeting notes.")
+
+    def test_session_search_runs_the_scan_off_the_event_loop(self) -> None:
+        sid = session_identity("web", "thread-chat", "web-console")
+        self.store.append(
+            sid, "user", "threaded search marker",
+            channel="web", operator_id="web-console", source_chat_id="thread-chat",
+        )
+        threads: list[int] = []
+        real_search = TranscriptStore.search
+
+        def record(store, *args, **kwargs):  # type: ignore[no-untyped-def]
+            threads.append(threading.get_ident())
+            return real_search(store, *args, **kwargs)
+
+        with mock.patch.object(TranscriptStore, "search", record):
+            out = asyncio.run(
+                ltm.session_search(self.settings, {"query": "threaded", "limit": 5}, operator_id="web-console")
+            )
+        self.assertIn("threaded search marker", out.text)
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], threading.get_ident())
 
     def test_http_api_session_search_route(self) -> None:
         from conveyor.entrypoints.web_console import WebConsoleHandler, WebConsoleServer

@@ -7,7 +7,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from personal_tools.browser_read import _db, _operator_key
+from conveyor.browser.browser_read_store import _db, _operator_key
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied
 from conveyor.browser.workflow_browser_g3_recovery import owner, recover
 

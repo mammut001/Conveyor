@@ -1,0 +1,85 @@
+/* A page fades in when you switch to it, so the change reads as one calm step (opacity only:
+   a transform here would move fixed-position dialogs inside the page). */
+@keyframes shell-page-in { from { opacity: 0; } to { opacity: 1; } }
+.primary-interface .stream-panel > :is(.kn-page, .guard-page, .event-stream.task-stream) { animation: shell-page-in .16s ease-out; }
+.shell-nav-item { transition: background-color .15s ease, color .15s ease; }
+
+.primary-interface .settings-sheet footer.settings-discard-confirm {
+  display: grid;
+  justify-content: stretch;
+  gap: 10px;
+  border-top-color: #f4c7c3;
+  background: #fef3f2;
+}
+.primary-interface .settings-sheet .settings-discard-confirm p {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.primary-interface .settings-sheet .settings-discard-confirm p strong {
+  color: #b42318;
+  font-size: 14px;
+}
+.primary-interface .settings-sheet .settings-discard-confirm p span {
+  flex: none;
+}
+.primary-interface .settings-sheet .settings-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-height: 500px) {
+  html, body {
+    height: 100%;
+    overflow: hidden;
+  }
+  .primary-interface .app-shell {
+    min-height: 0 !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    overflow: hidden !important;
+  }
+  .primary-interface .topbar,
+  .primary-interface .app-shell.mobile-ui > .topbar {
+    height: 38px !important;
+    min-height: 38px !important;
+    padding: 0 12px !important;
+  }
+  .primary-interface .stream-header,
+  .primary-interface .app-shell.mobile-ui .stream-header {
+    height: 36px !important;
+    min-height: 36px !important;
+    padding: 2px 10px !important;
+  }
+}
+
+@media (forced-colors: active) {
+  button,
+  .shell-nav-item,
+  .mobile-nav-item,
+  .settings-button,
+  .shell-lock-button,
+  .shell-header-button,
+  .mobile-sheet-item,
+  .top-status {
+    border: 1px solid ButtonText !important;
+  }
+  .primary-interface .top-status .live-dot {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText !important;
+    background: currentColor !important;
+  }
+  .primary-interface .top-status .top-status-label {
+    display: inline !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-interface .top-status:is([data-connection="reconnecting"], [data-connection="offline"]) .live-dot { animation: none; }
+  .primary-interface .stream-panel > :is(.kn-page, .guard-page, .event-stream.task-stream) { animation: none; }
+  .shell-nav-item { transition: none; }
+}

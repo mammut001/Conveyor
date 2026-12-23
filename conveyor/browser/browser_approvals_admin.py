@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import time
 
-from personal_tools.browser_read import _connect, _db, _requested_url
+from conveyor.browser.browser_read_store import _connect, _db, _requested_url
 from personal_tools.browser_approval_scope import _tables
 from conveyor.browser.workflow_browser_egress import EgressAudit
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied

@@ -274,6 +274,38 @@ class ResultOutboxTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(agent_security.killed(self.settings))
         self.assertTrue(agent_security_controls.available(self.settings))
 
+    async def test_claim_checks_before_taking_the_write_lock(self):
+        self.commit_result("look-first")
+        future = time.time() + 3600
+        with outbox._db(self.settings) as db:
+            db.execute("UPDATE agent_result_notifications SET next_attempt=?",
+                       (future,))
+        # Hold BEGIN IMMEDIATE elsewhere: a pre-check that waits for the write
+        # lock would stall until the busy timeout instead of returning at once.
+        blocker = sqlite3.connect(str(self.store.path), timeout=1, isolation_level=None)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        self.assertIsNone(outbox._claim(self.settings, "telegram"))
+        self.assertLess(time.monotonic() - started, 0.2)
+        blocker.rollback()
+        self.assertIsNotNone(outbox._claim(self.settings, "telegram", now=future))
+        self.assertIsNone(outbox._claim(self.settings, "telegram"))
+
+    async def test_older_channel_outbox_claim_checks_before_the_write_lock(self):
+        self.assertTrue(adapter.enqueue(
+            self.settings, task_id="d" * 32, channel="telegram",
+            operator="1", chat_id="1", text="[Finance] legacy result"))
+        self.assertEqual(adapter._claim(self.settings, "telegram")["task_id"], "d" * 32)
+        # Nothing is pending now: the claim must not wait for the write lock.
+        blocker = sqlite3.connect(str(self.store.path), timeout=1, isolation_level=None)
+        self.addCleanup(blocker.close)
+        blocker.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        self.assertIsNone(adapter._claim(self.settings, "telegram"))
+        self.assertLess(time.monotonic() - started, 0.2)
+        blocker.rollback()
+
     async def test_duplicate_result_outbox_row_and_retention(self):
         task=self.commit_result("unique")
         with outbox._db(self.settings) as db:

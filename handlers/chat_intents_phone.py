@@ -133,9 +133,16 @@ async def maybe_handle(msg: Any, port: Any, settings: Any, text: str) -> bool:
         # Not a valid choice: drop the stale pending and let the message through.
 
     # 2. Same resolution as web chat (patterns → decider → cards).
-    handled, reply_text, card, _notice = await chat_intents.resolve_intent_turn(
+    handled, reply_text, card, notice = await chat_intents.resolve_intent_turn(
         settings, session_id, raw,
     )
+    # The notice is already recorded (six-hour limit, shared by every chat).
+    # Send it before the answer, including when this turn falls through.
+    if notice:
+        try:
+            await port.reply(msg, notice)
+        except Exception:
+            logger.exception("failed to send the intent decider notice")
     if not handled:
         return False
     await _render_card(msg, port, settings, session_id, reply_text, card)

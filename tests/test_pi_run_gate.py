@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, patch
 from handlers.dispatch import dispatch
 from tests.test_computer_dispatch import FakePort, _msg, _settings
 
-# handlers/__init__.py re-exports dispatch, so handlers.dispatch is the function.
-# Patch the module object. A string path looks up the function and fails on 3.9/3.10.
+# The package re-exports nothing, so fetch the dispatch module itself.
+# A string patch path looks up the function and fails on 3.9/3.10.
 _dispatch_mod = importlib.import_module("handlers.dispatch")
 
 

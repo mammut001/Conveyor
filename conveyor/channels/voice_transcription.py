@@ -18,6 +18,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from conveyor.core.env_flags import env_flag
+
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_SECONDS = 120
 _ALLOWED_SUFFIXES = {
@@ -36,7 +38,7 @@ class VoiceError(Exception):
 
 
 def enabled() -> bool:
-    return os.getenv("CONVEYOR_STT_ENABLED", "").lower() in ("1", "true", "yes")
+    return env_flag("CONVEYOR_STT_ENABLED")
 
 
 def _int_config(name: str, default: int, max_value: int) -> int:

@@ -1,279 +1,31 @@
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { FormattedText } from './FormattedText';
-import { ChangeCardView, DelegationCardView, type ChangeCard, type DelegationCard } from './ChatCards';
-import { VoiceRecorder } from './VoiceRecorder';
-import { CopyButton } from './CopyButton';
-import { buildGoalDraft } from './chatGoalDraft';
-import { prepareButtonLabel, type TaskSuggestion } from './taskDraftHandoff';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
-  CHANNEL_LABELS, ChatRequestError, STREAM_INTERRUPTED, describeApproval, describeChatError, formatChatTime, formatFullTime,
-  looksLikeFailureText, looksLikeRawError, splitFailureText, stripDeepHint,
+  ChatRequestError, STREAM_INTERRUPTED, describeChatError, looksLikeRawError,
 } from './chatFormat';
+import type {
+  SubagentProgress, ChatMessage, ActionCardButton, ActionCard,
+  HistoryMessage, ChatError, FailedSend, ChatPanelProps,
+} from '../chat/types';
+import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
+import { mapHistoryMessages } from '../chat/history';
+import { DiscoverControls } from '../chat/DiscoverControls';
+import { ChatMessageList } from '../chat/ChatMessageRow';
+import { ChatStatusRows } from '../chat/ChatStatusRows';
+import { ChatComposer } from '../chat/ChatComposer';
+import { useChatScroll } from '../chat/useChatScroll';
+import { useBackgroundSync } from '../chat/useBackgroundSync';
+import { useResumeWait } from '../chat/useResumeWait';
 
-export type SubagentProgress = {
-  call_id: string;
-  index: number;
-  title: string;
-  status: 'queued' | 'running' | 'ok' | 'timeout' | 'error';
-  elapsed: number;
-  tools: string[];
-};
-
+export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
-
-export type ChatMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  created_at: string;
-  /** A short system-style notice (理解指令 is down), never a model answer. */
-  notice?: boolean;
-  subagents?: SubagentProgress[];
-  interrupted?: boolean;
-  /** A stored reply that was really a backend error: shown as a short notice, raw text under 详情. */
-  failedReply?: string;
-  /** The chat provider failed this turn: `text` is the Chinese sentence, `detail` the raw error (under 详情). */
-  failure?: { text: string; detail?: string };
-  taskSuggestion?: TaskSuggestion;
-  actionCard?: ActionCard;
-  originChannel?: 'web' | 'telegram' | 'feishu';
-  pendingApproval?: {
-    id: string;
-    tool_name: string;
-    arg: string;
-    summary: string;
-    text: string;
-    expires_in_seconds?: number;
-  };
-  // A decided/expired approval prompt restored from history: rendered as a
-  // compact resolved record instead of a live-looking confirmation prompt.
-  resolvedApproval?: {
-    tool_name: string;
-    arg: string;
-    status: 'approved' | 'denied' | 'expired' | string;
-  };
-  changeCard?: ChangeCard;
-  delegationCard?: DelegationCard;
-};
-
-export type ActionCardButton = {
-  id: string;
-  label: string;
-  action: string;
-  style?: string;
-  payload?: Record<string, unknown>;
-};
-
-export type ActionCard = {
-  id: string;
-  title: string;
-  text: string;
-  buttons: ActionCardButton[];
-  used?: boolean;
-  outcome?: string;
-  deadline_at?: string | null;
-};
-
-type HistoryApproval = { id: string; tool_name: string; arg: string; status: string; expires_in_seconds?: number };
-type HistoryMessage = {
-  origin_channel?: 'web' | 'telegram' | 'feishu'; role: 'user' | 'assistant'; text: string; created_at?: string; kind?: string;
-  approval?: HistoryApproval; task_suggestion?: TaskSuggestion; action_card?: ActionCard;
-  change_card?: ChangeCard; delegation_card?: DelegationCard;
-};
-
-/** One short Chinese sentence; the technical text stays behind 详情. */
-type ChatError = { message: string; detail?: string; action?: 'send' | 'history' };
-type FailedSend = { text: string; audio?: Blob; messageId: string };
-
-export type ChatPanelProps = {
-  token: string;
-  active?: boolean;
-  onApprovalDecided?: () => void;
-  onPrepareTask?: (suggestion: TaskSuggestion) => void;
-  onSessionChange?: (sessionId: string) => void;
-  initialInput?: string;
-  onInitialInputConsumed?: () => void;
-  /** When set, this panel is one agent's conversation: the session is fixed
-   *  and never read from or written to this browser's "last chat" slot. */
-  agentSessionId?: string;
-  agentName?: string;
-  /** The Agent's colour, used for its avatar beside replies. */
-  agentColor?: string;
-  onBusyChange?: (busy: boolean) => void;
-  setupChecklist?: ReactNode;
-  /** A conversation another surface (the 会话 sidebar in 对话) asks this panel to open. */
-  openSessionRequest?: { id: string; nonce: number } | null;
-  /** Called when the owner sends a message from this panel (used by the first-run checklist). */
-  onMessageSent?: () => void;
-  /** Opens the 模型设置 dialog (used by a failed turn whose explanation points at 模型设置). */
-  onOpenModelSettings?: () => void;
-  /** Opens the 模型设置 dialog scrolled to the 理解指令 section (used by an intent-decider notice). */
-  onOpenIntentSettings?: () => void;
-  /** When true, this conversation is a worktree-scoped planning/discussion surface
-   *  that prepares task goals rather than directly running commands or nightly jobs. */
-  discussionOnly?: boolean;
-  /** Second welcome sentence. Wide layout may name the left goal field; narrow layout names the tabs. */
-  discussionHandoffHint?: string;
-  /** 「项目」讨论专用：每条回复下面出现「设为目标」，把草稿（老板最后的要求 + 这条回复）交出去。
-   *  主「对话」页不传，就不会出现这个按钮。 */
-  onMakeGoal?: (draft: string) => void;
-  /** 有值时「设为目标」不能点，这句话作为悬停提示。 */
-  makeGoalDisabledReason?: string;
-  onOpenSupervisorProject?: (req: {
-    repoId: string;
-    worktreeId?: string;
-    tab?: 'goals' | 'workspace';
-    goalOutcome?: string;
-    goalId?: string;
-    showChanges?: boolean;
-  }) => void;
-  onOpenWorkers?: () => void;
-  /** 最近一次使用或创建过的项目名（来自已加载的目标/仓库列表，不额外轮询）。 */
-  recentProjectName?: string;
-  /** 是否有正在运行中的目标（来自已加载的目标列表）。 */
-  hasRunningGoal?: boolean;
-  /** 对话中触发了项目/目标动作卡片时通知外层刷新项目与目标状态。 */
-  onSupervisorActivity?: () => void;
-  /** Assistants the composer can address with @名字. */
-  mentionAgents?: { id: string; name: string }[];
-  /** Switch to that assistant and keep the rest of the draft. */
-  onAddressAgent?: (agentId: string, remainder: string) => void;
-};
-
-const VOICE_PLACEHOLDER = '🎤 正在识别语音…';
-const MAX_LENGTH = 8000;
-const COUNTER_FROM = Math.ceil(MAX_LENGTH * 0.9);
-const INTERRUPTED_NOTICE = '上次的回复被打断了，消息已放回输入框，可以重新发送';
-const NAVIGATION_ONLY_ACTIONS = new Set([
-  'open_project',
-  'open_goal_progress',
-  'open_workers',
-  'open_code',
-]);
-
-function formatActionCardDeadline(deadlineAt?: string | null): string {
-  const raw = (deadlineAt || '').trim();
-  if (!raw) return '';
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return '';
-  const hhmm = parsed.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return `预计 ${hhmm} 结束`;
-}
-
-function SubagentCardGroup({ tasks, live }: { tasks: SubagentProgress[]; live?: boolean }) {
-  if (!tasks || tasks.length === 0) return null;
-
-  const okCount = tasks.filter(t => t.status === 'ok').length;
-  const timeoutCount = tasks.filter(t => t.status === 'timeout').length;
-  const errorCount = tasks.filter(t => t.status === 'error').length;
-  const runningCount = tasks.filter(t => t.status === 'running' || t.status === 'queued').length;
-
-  const summaryParts: string[] = [];
-  summaryParts.push(`${tasks.length} 个子任务`);
-  if (okCount > 0) summaryParts.push(`${okCount} 个已完成`);
-  if (timeoutCount > 0) summaryParts.push(`${timeoutCount} 个超时`);
-  if (errorCount > 0) summaryParts.push(`${errorCount} 个出错`);
-  if (runningCount > 0) summaryParts.push(`${runningCount} 个运行中`);
-  const summaryText = summaryParts.join(' · ');
-
-  const content = (
-    <div className="subagent-card-group">
-      {live && (
-        <div className="subagent-group-header">
-          <span className="subagent-spinner" aria-hidden="true">🧩</span>
-          <span>子任务进行中（{tasks.length - runningCount}/{tasks.length}）</span>
-        </div>
-      )}
-      {tasks.map(task => {
-        let chip = null;
-        if (task.status === 'queued') {
-          chip = <span className="subagent-chip chip-running">排队中</span>;
-        } else if (task.status === 'running') {
-          chip = <span className="subagent-chip chip-running"><span className="subagent-spinner" aria-hidden="true">⟳</span> 运行中</span>;
-        } else if (task.status === 'ok') {
-          chip = <span className="subagent-chip chip-ok">已完成</span>;
-        } else if (task.status === 'timeout') {
-          chip = <span className="subagent-chip chip-timeout">超时</span>;
-        } else {
-          chip = <span className="subagent-chip chip-error">出错</span>;
-        }
-
-        return (
-          <div key={`${task.call_id}-${task.index}`} className="subagent-row">
-            <div className="subagent-row-main">
-              {chip}
-              <span className="subagent-title" title={task.title}>{task.title}</span>
-            </div>
-            <div className="subagent-row-meta">
-              <span>{task.elapsed.toFixed(1)} 秒</span>
-              {task.tools && task.tools.length > 0 && (
-                <span className="subagent-tools" title={task.tools.join(', ')}>
-                  <code>{task.tools.join(', ')}</code>
-                </span>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-
-  if (live) {
-    return content;
-  }
-
-  return (
-    <details className="subagent-summary-details">
-      <summary className="subagent-summary-summary">
-        <span aria-hidden="true">🧩</span>
-        <span>{summaryText}</span>
-      </summary>
-      {content}
-    </details>
-  );
-}
-
-function sourceLabel(message: ChatMessage): string {
-  // This page is the web console, so only messages that came in elsewhere (Telegram, 飞书)
-  // carry a tag. Older history without a recorded entry point says nothing either.
-  if (!message.originChannel || message.originChannel === 'web') return '';
-  return CHANNEL_LABELS[message.originChannel] || '';
-}
-
-function MessageTime({ value }: { value: string }) {
-  const label = formatChatTime(value);
-  if (!label) return null;
-  return <time dateTime={value} title={formatFullTime(value)}>{label}</time>;
-}
-
-function approvalLabel(status: string): string {
-  return status === 'approved' ? '已批准'
-    : status === 'denied' ? '已拒绝'
-    : status === 'expired' ? '已过期'
-    : '已处理';
-}
-
-/** What a history refresh can change on a card without adding a row. */
-function cardSignature(rows: HistoryMessage[]): string {
-  return rows.map(row => row.change_card
-    ? `c:${row.change_card.job_id}:${row.change_card.decision || ''}:${row.change_card.outcome || ''}:${row.change_card.files}`
-    : row.delegation_card ? `d:${row.delegation_card.id || ''}:${row.delegation_card.status}:${row.delegation_card.result ? 1 : 0}` : '').join('|');
-}
-
-function cardSignatureOf(rows: ChatMessage[]): string {
-  return rows.map(row => row.changeCard
-    ? `c:${row.changeCard.job_id}:${row.changeCard.decision || ''}:${row.changeCard.outcome || ''}:${row.changeCard.files}`
-    : row.delegationCard ? `d:${row.delegationCard.id || ''}:${row.delegationCard.status}:${row.delegationCard.result ? 1 : 0}` : '').join('|');
-}
 
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   // Reading a restored conversation must not flash the welcome state first.
   const [historyLoading, setHistoryLoading] = useState(false);
   const draftKey = `conveyor-chat-draft:v1:${agentSessionId || 'free-chat'}`;
@@ -288,8 +40,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } catch { /* Typing still works if browser storage is unavailable. */ }
   }, [draftKey, input]);
   const [busy, setBusy] = useState(false);
-  const [resumeWaiting, setResumeWaiting] = useState(false);
-  // Set below, once checkResumeWaiting exists; the initial history load calls it through this ref.
+  // Set below by useResumeWait; the initial history load calls it through this ref.
   const checkResumeWaitingRef = useRef<(msgs: ChatMessage[]) => Promise<void>>(async () => {});
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
   const [error, setError] = useState<ChatError | null>(null);
@@ -307,18 +58,10 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const streamRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const lastScrollTopRef = useRef(0);
-  const lastClientHeightRef = useRef(0);
-  const followStreamRef = useRef(true);
-  const adjustingLayoutRef = useRef(false);
-  const adjustingRafRef = useRef<number | null>(null);
-  const lastUserScrollAtRef = useRef(0);
   const sendingRef = useRef(false);
   const requestRef = useRef<AbortController | null>(null);
   const historyVersionRef = useRef(0);
   const failedSendRef = useRef<FailedSend | null>(null);
-  const [showLatest, setShowLatest] = useState(false);
-  const [unseen, setUnseen] = useState(false);
   const [examplesOpen, setExamplesOpen] = useState(false);
   const examplesWrapRef = useRef<HTMLDivElement>(null);
   const examplesLinkRef = useRef<HTMLButtonElement>(null);
@@ -361,13 +104,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [examplesOpen]);
-  // Replies wear a robot avatar, not a Latin letter: the owner reads Chinese only (QA N29).
-  const avatar = (
-    <div className="transcript-avatar chat-avatar" aria-hidden="true" style={agentColor ? { background: agentColor } : undefined}>
-      <span aria-hidden="true">🤖</span>
-    </div>
-  );
-
   useEffect(() => {
     // A reload or tab close cancels the request too; mark it as ours so the pending message is kept for next time.
     const leaving = () => { requestRef.current?.abort(); };
@@ -411,45 +147,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const onSessionChangeRef = useRef(onSessionChange);
   onSessionChangeRef.current = onSessionChange;
 
-  const mapHistoryMessages = useCallback((raw: HistoryMessage[]): ChatMessage[] => (
-    raw.map((m, idx) => {
-      const plainAssistant = m.role === 'assistant' && !m.approval && !m.action_card && m.kind !== 'notice';
-      // The run's own state decides: the backend stores a failed run as kind `error`.
-      const failed = plainAssistant && (m.kind === 'error' || looksLikeFailureText(m.text));
-      // Cards are placed by time among the transcript rows, so key them by what they show,
-      // not by position: a new card above must not remount (and reset) the ones below.
-      const cardKey = m.change_card?.job_id ? `card-change-${m.change_card.job_id}`
-        : m.delegation_card?.id ? `card-delegation-${m.delegation_card.id}` : '';
-      const base: ChatMessage = {
-        id: cardKey || `hist-${idx}-${m.created_at || Date.now()}`,
-        role: m.role,
-        text: m.text,
-        failure: failed ? { text: m.text } : undefined,
-        failedReply: plainAssistant && !failed && looksLikeRawError(m.text) ? m.text : undefined,
-        notice: m.role === 'assistant' && m.kind === 'notice',
-        taskSuggestion: m.task_suggestion,
-        actionCard: m.action_card,
-        changeCard: m.change_card,
-        delegationCard: m.delegation_card,
-        originChannel: m.origin_channel,
-        // No recorded time: show none rather than pretend it is "now".
-        created_at: m.created_at || '',
-      };
-      const appr = m.approval;
-      if (!appr) return base;
-      if (appr.status === 'pending' && appr.id) {
-        return {
-          ...base,
-          pendingApproval: {
-            id: appr.id, tool_name: appr.tool_name, arg: appr.arg, summary: '',
-            text: m.text, expires_in_seconds: appr.expires_in_seconds,
-          },
-        };
-      }
-      return { ...base, resolvedApproval: { tool_name: appr.tool_name, arg: appr.arg, status: appr.status } };
-    })
-  ), []);
-
   const loadHistory = useCallback(async (sid: string): Promise<HistoryMessage[] | null> => {
     if (!sid) {
       setMessages([]);
@@ -486,7 +183,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       if (version === historyVersionRef.current) setHistoryLoading(false);
     }
     return null;
-  }, [token, mapHistoryMessages]);
+  }, [token]);
 
   // Load history once for the session restored from localStorage. Sessions
   // assigned mid-request (SSE `session` event) must not trigger a reload:
@@ -505,80 +202,37 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } else {
       restoreInterrupted(pending, null);
     }
-  }, [loadHistory, takeInflight, restoreInterrupted, mapHistoryMessages]);
+  }, [loadHistory, takeInflight, restoreInterrupted]);
 
-  const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
-    const lastMessage = [...msgs].reverse().find(m => !m.notice);
-    if (!lastMessage || lastMessage.role !== 'user') return;
-    const now = new Date();
-    const created = new Date(lastMessage.created_at);
-    if (isNaN(created.getTime()) || (now.getTime() - created.getTime()) > 15 * 60 * 1000) return;
+  const { resumeWaiting } = useResumeWait({
+    sessionId,
+    busy,
+    token,
+    sendingRef,
+    checkResumeWaitingRef,
+    setMessages,
+    loadHistory,
+  });
 
-    try {
-      const res = await fetch('/api/jobs', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      const job = data.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage.text);
-      if (job && !sendingRef.current) setResumeWaiting(true);
-    } catch { }
-  }, [token]);
-  checkResumeWaitingRef.current = checkResumeWaiting;
-  // A new message or another conversation ends the wait for the old reply.
-  useEffect(() => { if (busy) setResumeWaiting(false); }, [busy]);
-  useEffect(() => { setResumeWaiting(false); }, [sessionId]);
-
-  useEffect(() => {
-    if (!resumeWaiting) return;
-    let alive = true;
-    let startTime = Date.now();
-    const interval = window.setInterval(async () => {
-      if (Date.now() - startTime > 10 * 60 * 1000) {
-        setResumeWaiting(false);
-        return;
-      }
-      try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!alive || !res.ok) return;
-        const data = await res.json();
-        const newMessages = mapHistoryMessages(data.messages);
-        const lastMessage = [...newMessages].reverse().find(m => !m.notice);
-        if (lastMessage && lastMessage.role === 'assistant') {
-          setMessages(newMessages);
-          setResumeWaiting(false);
-          return;
-        }
-
-        const jobsRes = await fetch('/api/jobs', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!jobsRes.ok) return;
-        const jobsData = await jobsRes.json();
-        const job = jobsData.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === [...newMessages].reverse().find(m => !m.notice)?.text);
-        if (!job) {
-          setResumeWaiting(false);
-          void loadHistory(sessionId);
-        }
-      } catch { }
-    }, 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(interval);
-    };
-  }, [resumeWaiting, sessionId, token, mapHistoryMessages, loadHistory]);
+  const { showLatest, unseen, jumpToLatest, resetFollow, streamHandlers } = useChatScroll({
+    streamRef,
+    contentRef,
+    textareaRef,
+    active,
+    input,
+    messages,
+    streamingDelta,
+    statusText,
+    subagents,
+    error,
+  });
 
   // Open a conversation another surface asked for (a 会话 sidebar row in 对话):
   // the panel becomes that session and reads its messages.
   const openConversation = useCallback((sid: string) => {
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     setNotice('');
     setError(null);
     setInput('');
@@ -601,145 +255,21 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     openConversation(request.id);
   }, [openSessionRequest, agentSessionId, busy, openConversation]);
 
-  // Quietly pick up background messages (e.g. goal finish reports) when returning
-  // to 对话 or while idle, without ever wiping in-memory messages on empty mocks.
-  const wasActiveRef = useRef(active);
-  useEffect(() => {
-    const becameActive = active && !wasActiveRef.current;
-    wasActiveRef.current = active;
-    if (!active || !sessionId || busy) return;
-    let alive = true;
-    const syncNewMessages = async () => {
-      if (!alive || sendingRef.current) return;
-      const versionAtStart = historyVersionRef.current;
-      try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!alive || !res.ok || versionAtStart !== historyVersionRef.current || sendingRef.current) return;
-        const data = await res.json();
-        if (!alive || !Array.isArray(data.messages) || versionAtStart !== historyVersionRef.current) return;
-        const incoming = data.messages as HistoryMessage[];
-        setMessages(prev => {
-          if (incoming.length > prev.length) return mapHistoryMessages(incoming);
-          // Same rows, but a card moved on (approved in 待处理, a delegation finished): refresh it.
-          if (incoming.length === prev.length && cardSignature(incoming) !== cardSignatureOf(prev)) {
-            return mapHistoryMessages(incoming);
-          }
-          return prev;
-        });
-      } catch {
-        // background refresh never surfaces transient errors
-      }
-    };
-    if (becameActive) {
-      void syncNewMessages();
-    }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void syncNewMessages();
-      }
-    }, 15_000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [active, sessionId, busy, token, mapHistoryMessages]);
-
-  const scheduleClearAdjusting = useCallback(() => {
-    if (adjustingRafRef.current !== null) {
-      cancelAnimationFrame(adjustingRafRef.current);
-    }
-    adjustingRafRef.current = requestAnimationFrame(() => {
-      adjustingRafRef.current = null;
-      adjustingLayoutRef.current = false;
-    });
-  }, []);
-
-  useEffect(() => () => {
-    if (adjustingRafRef.current !== null) {
-      cancelAnimationFrame(adjustingRafRef.current);
-      adjustingRafRef.current = null;
-    }
-  }, []);
-
-  const scrollToLatest = useCallback(() => {
-    const node = streamRef.current;
-    if (node) {
-      adjustingLayoutRef.current = true;
-      node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
-      lastScrollTopRef.current = node.scrollTop;
-      lastClientHeightRef.current = node.clientHeight;
-      scheduleClearAdjusting();
-    }
-  }, [scheduleClearAdjusting]);
-
-  useLayoutEffect(() => {
-    if (active && followStreamRef.current) scrollToLatest();
-  }, [active, messages, streamingDelta, statusText, subagents, error, scrollToLatest]);
-
-  // New content while the reader is up in the history: offer a jump instead of moving them.
-  useEffect(() => {
-    if (!followStreamRef.current) setUnseen(true);
-  }, [messages, streamingDelta]);
-
-  // Markdown can finish loading after the message render; viewport changes can
-  // also reflow a long answer. Follow those size changes only for readers at end.
-  useEffect(() => {
-    if (!active || !streamRef.current || !contentRef.current) return;
-    const observer = new ResizeObserver(() => {
-      if (followStreamRef.current) scrollToLatest();
-    });
-    observer.observe(streamRef.current);
-    observer.observe(contentRef.current);
-    return () => observer.disconnect();
-  }, [active, scrollToLatest]);
-
-  // The box grows with its text (1 to about 8 lines), then scrolls.
-  const resizeComposer = useCallback(() => {
-    const node = textareaRef.current;
-    if (!node || node.offsetParent === null) return;
-    // Measuring briefly collapses the box, which lets the browser clamp the
-    // message list's scroll position; put the reader back where they were.
-    const stream = streamRef.current;
-    const previousTop = stream?.scrollTop ?? 0;
-    lastUserScrollAtRef.current = 0;
-    adjustingLayoutRef.current = true;
-    node.style.height = 'auto';
-    const max = parseFloat(getComputedStyle(node).maxHeight) || 200;
-    node.style.height = `${Math.min(node.scrollHeight, max)}px`;
-    node.style.overflowY = node.scrollHeight > max ? 'auto' : 'hidden';
-    if (stream) {
-      stream.scrollTo({ top: followStreamRef.current ? stream.scrollHeight : previousTop, behavior: 'instant' });
-      lastScrollTopRef.current = stream.scrollTop;
-      lastClientHeightRef.current = stream.clientHeight;
-    }
-    scheduleClearAdjusting();
-  }, [scheduleClearAdjusting]);
-  useLayoutEffect(() => { resizeComposer(); }, [input, active, resizeComposer]);
-  useEffect(() => {
-    window.addEventListener('resize', resizeComposer);
-    return () => window.removeEventListener('resize', resizeComposer);
-  }, [resizeComposer]);
-  useEffect(() => {
-    if (streamRef.current) lastClientHeightRef.current = streamRef.current.clientHeight;
-  }, []);
-
-  const jumpToLatest = () => {
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
-    setShowLatest(false);
-    setUnseen(false);
-    scrollToLatest();
-  };
+  useBackgroundSync({
+    active,
+    sessionId,
+    busy,
+    resumeWaiting,
+    token,
+    sendingRef,
+    historyVersionRef,
+    setMessages,
+  });
 
   const handleNewChat = () => {
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     setNotice('');
     setSessionId('');
     setInput('');
@@ -834,11 +364,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!text || sendingRef.current) return;
     sendingRef.current = true;
     historyVersionRef.current++;
-    followStreamRef.current = true;
-    lastUserScrollAtRef.current = 0;
+    resetFollow();
     failedSendRef.current = null;
-    setShowLatest(false);
-    setUnseen(false);
     const controller = new AbortController();
     requestRef.current = controller;
     let partialText = '';
@@ -1181,146 +708,73 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   };
 
+  // Keep changing callbacks in one ref so the memoised message list stays stable.
+  const callbacksRef = useRef({
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  });
+  callbacksRef.current = {
+    onApprovalDecided,
+    onPrepareTask,
+    onOpenModelSettings,
+    onOpenIntentSettings,
+    onMakeGoal,
+    handleApprovalDecision,
+    handleCardAction,
+  };
+  const stableOnApprovalDecided = useCallback(() => {
+    callbacksRef.current.onApprovalDecided?.();
+  }, []);
+  const stableOnPrepareTask = useCallback((suggestion: TaskSuggestion) => {
+    callbacksRef.current.onPrepareTask?.(suggestion);
+  }, []);
+  const stableOnOpenModelSettings = useCallback(() => {
+    callbacksRef.current.onOpenModelSettings?.();
+  }, []);
+  const stableOnOpenIntentSettings = useCallback(() => {
+    callbacksRef.current.onOpenIntentSettings?.();
+  }, []);
+  const stableOnMakeGoal = useCallback((draft: string) => {
+    callbacksRef.current.onMakeGoal?.(draft);
+  }, []);
+  const stableHandleApprovalDecision = useCallback(
+    (approvalId: string, approve: boolean) => callbacksRef.current.handleApprovalDecision(approvalId, approve),
+    [],
+  );
+  const stableHandleCardAction = useCallback(
+    (card: ActionCard, btn: ActionCardButton) => callbacksRef.current.handleCardAction(card, btn),
+    [],
+  );
+  const stableOnContinueChangeCard = useCallback(() => {
+    setNotice('在下面接着说要怎么改。');
+    textareaRef.current?.focus();
+  }, []);
+  const findGoalRequest = useCallback((messageId: string) => {
+    const list = messagesRef.current;
+    const messageIndex = list.findIndex(m => m.id === messageId);
+    for (let i = messageIndex - 1; i >= 0; i -= 1) {
+      const prev = list[i];
+      if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
+        return prev.text;
+      }
+    }
+    return '';
+  }, []);
+
+  const dayKey = new Date().toDateString();
   const placeholder = `给 ${displayName} 发消息…`;
   const showWelcome = messages.length === 0 && !historyLoading && !streamingDelta && !busy && error?.action !== 'history';
   const showDiscover = !discussionOnly && !historyLoading && messages.length < 3 && error?.action !== 'history';
-  const trimmedProject = recentProjectName.trim();
-  const exampleProject = trimmedProject || 'todo-app';
-  const suggestionChips = [
-    {
-      label: '帮我建个新项目',
-      fill: '帮我建个项目叫 ',
-    },
-    {
-      label: '让它连续改几个小时',
-      fill: trimmedProject ? `迭代 3 个小时，把 ${trimmedProject} 做好` : '迭代 3 个小时，把 ',
-    },
-    {
-      label: '看看进度',
-      fill: trimmedProject ? `${trimmedProject} 进度怎么样了` : '进度怎么样了',
-    },
-    ...(hasRunningGoal ? [{
-      label: '先停下来',
-      fill: '先停一下',
-    }] : []),
-  ];
-  const exampleSentences = [
-    '帮我建个项目叫 todo-app',
-    `迭代 3 个小时，把 ${exampleProject} 做好`,
-    `在 ${exampleProject} 上持续改进 2 小时：把首页做好`,
-    `${exampleProject} 进度怎么样了`,
-    '先停一下',
-    `把 ${exampleProject} 接着做`,
-  ];
-  const discoverControls = (
-    <>
-      <div className="chat-suggestion-chips" role="group" aria-label="快捷说法">
-        {suggestionChips.map(chip => (
-          <button
-            key={chip.label}
-            type="button"
-            className="chat-suggestion-chip"
-            onClick={() => fillComposer(chip.fill)}
-          >
-            {chip.label}
-          </button>
-        ))}
-      </div>
-      <div className="chat-examples-wrap" ref={examplesWrapRef}>
-        <button
-          ref={examplesLinkRef}
-          type="button"
-          className="chat-examples-link"
-          aria-expanded={examplesOpen}
-          aria-haspopup="dialog"
-          onClick={() => setExamplesOpen(open => !open)}
-        >
-          你可以这样说
-        </button>
-        {examplesOpen && (
-          <div className="chat-examples-popover" role="dialog" aria-label="你可以这样说">
-            <div className="chat-examples-popover-head">
-              <span>直接这样发消息就行</span>
-              <button
-                type="button"
-                className="chat-examples-close"
-                aria-label="关闭"
-                onClick={() => {
-                  setExamplesOpen(false);
-                  examplesLinkRef.current?.focus();
-                }}
-              >
-                ×
-              </button>
-            </div>
-            <ul className="chat-examples-list">
-              {exampleSentences.map(sentence => (
-                <li key={sentence}>
-                  <button
-                    type="button"
-                    className="chat-example-item"
-                    onClick={() => {
-                      fillComposer(sentence);
-                      setExamplesOpen(false);
-                    }}
-                  >
-                    {sentence}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-    </>
-  );
 
   return (
     <div className="chat-panel-container" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="chat-stream-wrap" style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <div className="event-stream" ref={streamRef} style={{ flex: 1, overflowY: 'auto' }}
-        onWheel={e => {
-          if (e.deltaY < 0) lastUserScrollAtRef.current = performance.now();
-        }}
-        onTouchMove={() => {
-          lastUserScrollAtRef.current = performance.now();
-        }}
-        onKeyDown={e => {
-          if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey)) {
-            lastUserScrollAtRef.current = performance.now();
-          }
-        }}
-        onPointerDown={e => {
-          if (e.target === e.currentTarget) lastUserScrollAtRef.current = performance.now();
-        }}
-        onScroll={e => {
-          const node = e.currentTarget;
-          const isSyntheticScroll = !e.nativeEvent.isTrusted;
-          const recentUserInput = performance.now() - lastUserScrollAtRef.current < 250;
-          const resized = node.clientHeight !== lastClientHeightRef.current;
-          const scrollDecreased = node.scrollTop < lastScrollTopRef.current;
-
-          // Ignore layout/resize-induced scroll clamping unless a real user scroll or explicit synthetic scroll occurred.
-          if (adjustingLayoutRef.current && !recentUserInput && !isSyntheticScroll) {
-            lastScrollTopRef.current = node.scrollTop;
-            lastClientHeightRef.current = node.clientHeight;
-            return;
-          }
-
-          lastClientHeightRef.current = node.clientHeight;
-          const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-          if (nearBottom) {
-            followStreamRef.current = true;
-          } else if (
-            scrollDecreased
-            && (recentUserInput || isSyntheticScroll || (!adjustingLayoutRef.current && !resized))
-          ) {
-            followStreamRef.current = false;
-          }
-          lastScrollTopRef.current = node.scrollTop;
-          setShowLatest(!followStreamRef.current);
-          if (followStreamRef.current) setUnseen(false);
-        }}>
+      <div className="event-stream" ref={streamRef} style={{ flex: 1, overflowY: 'auto' }} {...streamHandlers}>
         <div ref={contentRef} className="chat-stream-content">
         {setupChecklist}
         {showWelcome && (
@@ -1340,7 +794,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
                 <p>可以帮你查资料、跑命令、改代码，删除等危险操作会先问你。</p>
                 {showDiscover && (
                   <div className="chat-discover-area is-welcome">
-                    {discoverControls}
+                    <DiscoverControls
+                      recentProjectName={recentProjectName}
+                      hasRunningGoal={hasRunningGoal}
+                      examplesOpen={examplesOpen}
+                      setExamplesOpen={setExamplesOpen}
+                      examplesWrapRef={examplesWrapRef}
+                      examplesLinkRef={examplesLinkRef}
+                      fillComposer={fillComposer}
+                    />
                   </div>
                 )}
                 <details className="welcome-nightly-commands">
@@ -1359,363 +821,46 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           </div>
         )}
 
-        {messages.map((message, messageIndex) => {
-          const source = sourceLabel(message);
-          if (message.role === 'user') {
-            return (
-              <article key={message.id} className="transcript-message role-user chat-turn">
-                <div className="chat-bubble">
-                  <div className="transcript-content">
-                    <FormattedText content={message.text} />
-                  </div>
-                </div>
-                <footer className="transcript-footer chat-meta">
-                  {source && (
-                    <span className="chat-source-pill is-user">
-                      <span className="transcript-source">{source}</span>
-                    </span>
-                  )}
-                  <MessageTime value={message.created_at} />
-                  <span className="chat-sent-check" aria-hidden="true">✓</span>
-                </footer>
-              </article>
-            );
-          }
+        <ChatMessageList
+          messages={messages}
+          token={token}
+          displayName={displayName}
+          agentColor={agentColor}
+          dayKey={dayKey}
+          busy={busy}
+          approvalsInProgress={approvalsInProgress}
+          actionsInProgress={actionsInProgress}
+          canPrepare={Boolean(onPrepareTask)}
+          canOpenIntent={Boolean(onOpenIntentSettings)}
+          canOpenModelSettings={Boolean(onOpenModelSettings)}
+          canMakeGoal={Boolean(onMakeGoal)}
+          makeGoalDisabledReason={makeGoalDisabledReason}
+          onApprovalDecided={stableOnApprovalDecided}
+          onPrepareTask={stableOnPrepareTask}
+          onOpenModelSettings={stableOnOpenModelSettings}
+          onOpenIntentSettings={stableOnOpenIntentSettings}
+          onMakeGoal={stableOnMakeGoal}
+          onContinueChangeCard={stableOnContinueChangeCard}
+          handleApprovalDecision={stableHandleApprovalDecision}
+          handleCardAction={stableHandleCardAction}
+          findGoalRequest={findGoalRequest}
+        />
 
-          if (message.notice) {
-            const wantsIntentSettings = message.text.includes('设置 › 理解指令');
-            // With the button right there, the "go to 设置 › 理解指令" sentence is dropped.
-            const noticeText = wantsIntentSettings && onOpenIntentSettings
-              ? message.text.replace(/\s*可以到\s*设置\s*›\s*理解指令\s*看看。?\s*$/, '')
-              : message.text;
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn chat-system-notice">
-                <div className="transcript-content" role="status">
-                  <p className="formatted-paragraph">{noticeText}</p>
-                  {wantsIntentSettings && onOpenIntentSettings && (
-                    <button type="button" className="chat-open-settings-button" onClick={onOpenIntentSettings}>
-                      打开理解指令设置
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          }
-
-          if (message.changeCard || message.delegationCard) {
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  {message.changeCard && (
-                    <ChangeCardView
-                      card={message.changeCard}
-                      token={token}
-                      onDecided={onApprovalDecided}
-                      onContinue={() => { setNotice('在下面接着说要怎么改。'); textareaRef.current?.focus() }}
-                    />
-                  )}
-                  {message.delegationCard && <DelegationCardView card={message.delegationCard} token={token} />}
-                </div>
-              </article>
-            );
-          }
-
-          if (message.pendingApproval) {
-            const appr = message.pendingApproval;
-            const inProgress = Boolean(approvalsInProgress[appr.id]);
-            const described = describeApproval(appr.tool_name, `${appr.summary} ${appr.text}`);
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <section className="approval-card chat-approval-card" aria-label="需要你确认">
-                    <p className="chat-approval-kicker">需要你确认</p>
-                    <h3>要执行这个操作吗？</h3>
-                    <p className="chat-approval-summary">
-                      操作：{described.action}{described.risk ? ` · 风险：${described.risk}` : ''}
-                    </p>
-                    {(appr.summary || appr.text || described.raw) && (
-                      <details className="chat-approval-detail">
-                        <summary>详情</summary>
-                        {described.raw && <code>{described.raw}</code>}
-                        <p>{appr.summary || appr.text}</p>
-                      </details>
-                    )}
-                    {appr.arg && (
-                      <p className="chat-approval-target">
-                        对象：<code>{appr.arg}</code>
-                      </p>
-                    )}
-                    <div className="action-row">
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={inProgress}
-                        onClick={() => void handleApprovalDecision(appr.id, false)}
-                      >
-                        拒绝
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={inProgress}
-                        onClick={() => void handleApprovalDecision(appr.id, true)}
-                      >
-                        {inProgress ? '正在执行…' : '批准'}
-                      </button>
-                    </div>
-                  </section>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.resolvedApproval) {
-            const r = message.resolvedApproval;
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content">
-                    <p className="formatted-paragraph chat-approval-record">
-                      <strong>{approvalLabel(r.status)}</strong>
-                      {r.tool_name ? <> · {describeApproval(r.tool_name).action}</> : ' · 操作确认'}
-                      {r.arg ? <> · <code>{r.arg}</code></> : null}
-                    </p>
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.failure) {
-            // The stored text is `<Chinese explanation>` + newline + `原始信息：<raw>`. Show only the
-            // explanation here; the raw provider text stays behind a collapsed 技术细节.
-            const { explanation, raw } = splitFailureText(message.failure.text);
-            const techRaw = raw || message.failure.detail || '';
-            const wantsModelSettings = explanation.includes('模型设置');
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content chat-failed-reply" role="alert">
-                    <p className="formatted-paragraph">{explanation}</p>
-                    {techRaw && (
-                      <details>
-                        <summary>技术细节</summary>
-                        <code>{techRaw}</code>
-                      </details>
-                    )}
-                    {wantsModelSettings && onOpenModelSettings && (
-                      <button type="button" className="chat-open-settings-button" onClick={onOpenModelSettings}>
-                        打开模型设置
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          if (message.failedReply) {
-            return (
-              <article key={message.id} className="transcript-message role-assistant chat-turn">
-                {avatar}
-                <div className="transcript-body">
-                  <div className="transcript-content chat-failed-reply">
-                    <p className="formatted-paragraph">这条消息没有得到回复</p>
-                    <details>
-                      <summary>详情</summary>
-                      <code>{message.failedReply}</code>
-                    </details>
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
-          const shownText = stripDeepHint(message.text);
-          const actionCardDeadline = message.actionCard
-            ? formatActionCardDeadline(message.actionCard.deadline_at)
-            : '';
-          return (
-            <article key={message.id} className="transcript-message role-assistant chat-turn">
-              {avatar}
-              <div className="transcript-body">
-                <div className="chat-bubble-head">
-                  <span className="chat-bubble-avatar" aria-hidden="true" style={agentColor ? { background: agentColor } : undefined}>
-                    <span aria-hidden="true">🤖</span>
-                  </span>
-                  <span className="chat-bubble-author" aria-hidden="true">{displayName}</span>
-                  {source && (
-                    <span className="chat-source-pill">
-                      <span className="transcript-source">{source}</span>
-                      <i className="chat-source-arrow" aria-hidden="true">›</i>
-                    </span>
-                  )}
-                </div>
-                {message.subagents && message.subagents.length > 0 && (
-                  <SubagentCardGroup tasks={message.subagents} />
-                )}
-                <div className="transcript-content">
-                  <FormattedText content={shownText} />
-                </div>
-                {message.taskSuggestion && onPrepareTask && (
-                  <div className="action-row" style={{ marginTop: 10 }}>
-                    <button type="button" className="primary" disabled={busy}
-                      onClick={() => onPrepareTask(message.taskSuggestion!)}>
-                      {prepareButtonLabel(message.taskSuggestion)}
-                    </button>
-                  </div>
-                )}
-                {message.actionCard && (
-                  <section className="chat-action-card" aria-label={message.actionCard.title || '可执行操作'}>
-                    {message.actionCard.title && (
-                      <div className="chat-action-card-title">{message.actionCard.title}</div>
-                    )}
-                    {message.actionCard.text && message.actionCard.text !== shownText && (
-                      <p className="chat-action-card-text">{message.actionCard.text}</p>
-                    )}
-                    {actionCardDeadline && (
-                      <p className="chat-action-card-deadline">{actionCardDeadline}</p>
-                    )}
-                    {message.actionCard.buttons.length > 0 && (
-                      <div className="action-row">
-                        {message.actionCard.buttons.map(btn => {
-                          const isNav = NAVIGATION_ONLY_ACTIONS.has(btn.action);
-                          const disabled = !isNav && Boolean(
-                            message.actionCard!.used || actionsInProgress[message.actionCard!.id],
-                          );
-                          return (
-                            <button
-                              key={btn.id}
-                              type="button"
-                              className={btn.style === 'primary' ? 'primary' : 'secondary'}
-                              disabled={disabled}
-                              onClick={() => void handleCardAction(message.actionCard!, btn)}
-                            >
-                              {btn.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {message.actionCard.used && message.actionCard.outcome && (
-                      <div className="chat-action-card-outcome" role="status">
-                        {message.actionCard.outcome}
-                      </div>
-                    )}
-                  </section>
-                )}
-                <footer className="transcript-footer chat-meta">
-                  {message.interrupted && <span>回答中断 · 已保留收到的内容</span>}
-                  <MessageTime value={message.created_at} />
-                  <CopyButton text={shownText} className="chat-copy-button" title="复制这条回复" />
-                  {onMakeGoal && (
-                    <button
-                      type="button"
-                      className="chat-goal-button"
-                      disabled={Boolean(makeGoalDisabledReason)}
-                      title={makeGoalDisabledReason || '把这段讨论填进「目标」，你检查修改后再点「开始」'}
-                      onClick={() => {
-                        if (makeGoalDisabledReason) return;
-                        // 老板在这条回复之前最后一次说的话。
-                        let request = '';
-                        for (let i = messageIndex - 1; i >= 0; i -= 1) {
-                          const prev = messages[i];
-                          if (prev.role === 'user' && prev.text.trim() && prev.text !== VOICE_PLACEHOLDER) {
-                            request = prev.text;
-                            break;
-                          }
-                        }
-                        onMakeGoal(buildGoalDraft(request, shownText));
-                      }}
-                    >
-                      设为目标
-                    </button>
-                  )}
-                </footer>
-              </div>
-            </article>
-          );
-        })}
-
-        {subagents.length > 0 && (
-          <article className="transcript-message role-assistant live-streaming chat-turn">
-            {avatar}
-            <div className="transcript-body">
-              <SubagentCardGroup tasks={subagents} live />
-            </div>
-          </article>
-        )}
-
-        {streamingDelta && (
-          <article className="transcript-message role-assistant live-streaming chat-turn">
-            {avatar}
-            <div className="transcript-body">
-              <div className="transcript-content">
-                <FormattedText content={streamingDelta} />
-                <span className="typing-cursor" aria-hidden="true">▌</span>
-              </div>
-              <footer className="transcript-footer chat-meta">
-                <span className="chat-live-label">{statusText || '正在回复…'}</span>
-              </footer>
-            </div>
-          </article>
-        )}
-
-        {busy && !streamingDelta && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span className="chat-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-            <span>{statusText || '正在思考…'}</span>
-          </div>
-        )}
-
-        {resumeWaiting && !busy && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span>还在回复，好了会自动显示…</span>
-          </div>
-        )}
-
-        {historyLoading && !messages.length && !busy && (
-          <div className="chat-thinking" role="status">
-            {avatar}
-            <span>正在读取记录…</span>
-          </div>
-        )}
-
-        {notice && (
-          <div className="chat-inline-error chat-inline-notice" role="status">
-            <div className="chat-inline-error-body"><p>{notice}</p></div>
-            <div className="chat-inline-error-actions">
-              <button type="button" onClick={() => setNotice('')}>关闭</button>
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="chat-inline-error" role="alert">
-            <svg className="chat-inline-error-icon" aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-              <circle cx="10" cy="10" r="7.5" /><path d="M10 6v4.5M10 13.6v.2" />
-            </svg>
-            <div className="chat-inline-error-body">
-              <p>{error.message}</p>
-              {error.detail && (
-                <details>
-                  <summary>详情</summary>
-                  <code>{error.detail}</code>
-                </details>
-              )}
-            </div>
-            <div className="chat-inline-error-actions">
-              {error.action && <button type="button" className="chat-retry-button" onClick={retryError} disabled={busy}>重试</button>}
-              <button type="button" onClick={() => setError(null)}>关闭</button>
-            </div>
-          </div>
-        )}
+        <ChatStatusRows
+          subagents={subagents}
+          streamingDelta={streamingDelta}
+          busy={busy}
+          statusText={statusText}
+          resumeWaiting={resumeWaiting}
+          historyLoading={historyLoading}
+          hasMessages={messages.length > 0}
+          notice={notice}
+          setNotice={setNotice}
+          error={error}
+          setError={setError}
+          retryError={retryError}
+          agentColor={agentColor}
+        />
         </div>
       </div>
 
@@ -1728,66 +873,33 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
       {showDiscover && !showWelcome && (
         <div className="chat-discover-area is-composer">
-          {discoverControls}
+          <DiscoverControls
+            recentProjectName={recentProjectName}
+            hasRunningGoal={hasRunningGoal}
+            examplesOpen={examplesOpen}
+            setExamplesOpen={setExamplesOpen}
+            examplesWrapRef={examplesWrapRef}
+            examplesLinkRef={examplesLinkRef}
+            fillComposer={fillComposer}
+          />
         </div>
       )}
 
-      <form className="composer chat-composer" onSubmit={handleSend}>
-        <div className="chat-composer-box">
-          {mentionAgents && /^@\S*$/.test(input) && (
-            <div className="chat-mention-list" role="listbox" aria-label="选择助手">
-              {mentionAgents.filter(agent => {
-                const query = input.slice(1).toLowerCase();
-                return !query || agent.name.toLowerCase().includes(query);
-              }).slice(0, 6).map(agent => (
-                <button key={agent.id} type="button" role="option" onClick={() => { onAddressAgent?.(agent.id, ''); setInput(''); }}>
-                  @{agent.name}
-                </button>
-              ))}
-            </div>
-          )}
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            placeholder={placeholder}
-            rows={1}
-            aria-label={`给 ${displayName} 发消息`}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-              if (touchKeyboard) return;
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          {input.length >= COUNTER_FROM && (
-            <div className={`chat-composer-count ${input.length >= MAX_LENGTH ? 'is-limit' : ''}`} role="status">
-              {input.length.toLocaleString('en-US')} / {MAX_LENGTH.toLocaleString('en-US')}
-              {input.length > MAX_LENGTH && ` · 超出 ${(input.length - MAX_LENGTH).toLocaleString('en-US')} 字，请删减后再发送`}
-            </div>
-          )}
-          <div className="chat-composer-bar">
-            {!agentSessionId && (
-              <button type="button" className="chat-new-button" title="开始一段新的对话" onClick={handleNewChat} disabled={busy}>
-                <span aria-hidden="true">＋</span>新会话
-              </button>
-            )}
-            <span className="chat-composer-hint">
-              {!touchKeyboard && <>Enter 发送<span className="chat-hint-newline"> · Shift + Enter 换行</span></>}
-            </span>
-            <VoiceRecorder disabled={busy} onAudio={audio => { void handleSend(undefined, audio); }} onError={message => setError({ message })} />
-            <button className="chat-send-button" type="submit" disabled={!input.trim() || busy || input.length > MAX_LENGTH}
-              // Tapping 发送 must not pull focus off the message box: on a phone that closes the
-              // keyboard, the layout shifts and the tap misses the button.
-              onPointerDown={e => e.preventDefault()}
-              onMouseDown={e => e.preventDefault()}>
-              发送
-            </button>
-          </div>
-        </div>
-      </form>
+      <ChatComposer
+        mentionAgents={mentionAgents}
+        onAddressAgent={onAddressAgent}
+        textareaRef={textareaRef}
+        input={input}
+        setInput={setInput}
+        placeholder={placeholder}
+        displayName={displayName}
+        touchKeyboard={touchKeyboard}
+        agentSessionId={agentSessionId}
+        handleNewChat={handleNewChat}
+        handleSend={handleSend}
+        busy={busy}
+        setError={setError}
+      />
     </div>
   );
 }

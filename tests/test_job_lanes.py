@@ -206,6 +206,14 @@ class FileLockGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('async with async_gate("run"):', inspect.getsource(run._run_job))
         self.assertIn('async with async_gate("apply"):', inspect.getsource(jobs.apply_job))
 
+    def test_runner_file_lock_reexports_the_core_gate(self) -> None:
+        from conveyor.core import file_lock as core_file_lock
+        import runner.file_lock as runner_file_lock
+
+        # Separate gate dicts would let two coroutines into the same file lock.
+        self.assertIs(runner_file_lock.async_gate, core_file_lock.async_gate)
+        self.assertIs(runner_file_lock.file_lock, core_file_lock.file_lock)
+
 
 if __name__ == "__main__":
     unittest.main()

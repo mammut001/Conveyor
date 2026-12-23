@@ -39,26 +39,22 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from channel.types import InboundMessage, OutboundPort
+from channel.types import InboundMessage, OutboundPort, port_defines
 from conveyor.core.redaction import truncate, redact_text
+from handlers.job_delivery import deliver_result, record_result
+from handlers.job_progress import (
+    COMPACT_FALLBACK_TEXT,
+    PLACEHOLDER_TEXT,
+    JobProgress,
+    _is_prose_progress_text,
+    _normalize_mode,
+)
 from runner import CodexRunner, JobMode, JobState
 
 if TYPE_CHECKING:
     from handlers.job_queue import QueuedJob
 
 logger = logging.getLogger(__name__)
-
-PLACEHOLDER_TEXT = "⏳ 收到，处理中..."
-
-# Compact-mode fallback status when the channel cannot edit_progress
-# (e.g. Feishu, or after a Telegram latch fires). One status line
-# per job keeps the chat clean instead of dropping a fresh bubble
-# on every progress callback.
-COMPACT_FALLBACK_TEXT = "仍在处理..."
-
-_TOOL_INDICATOR_PREFIX = ("🔧", "\U0001f527")
-_THOUGHT_INDICATOR_PREFIX = ("💭", "\U0001f4ad")
-_TOOL_PULSE_PREFIX = ("🔧", "\U0001f527")
 
 
 # Hourly rate limiting tracking
@@ -82,31 +78,6 @@ def check_rate_limit(operator_id: str, max_per_hour: int) -> bool:
 
 def record_job_submission(operator_id: str) -> None:
     JOB_SUBMISSION_TIMESTAMPS[operator_id].append(time.time())
-
-
-def _is_prose_progress_text(text: str) -> bool:
-    """True when ``text`` is a chunk of agent prose (top-level
-    message / summary / text / delta or ``agent_message`` text) rather
-    than a tool indicator, thinking indicator, or tool pulse.
-
-    Mirrors the prefix check in ``runner/streaming.py``; kept here so
-    handlers/jobs.py can defend the final-answer path even if a
-    direct ``port.edit_progress`` call is fed by a future tool that
-    bypasses the streaming filter.
-    """
-    if not text:
-        return False
-    if text.startswith(_TOOL_INDICATOR_PREFIX) or text.startswith(_TOOL_PULSE_PREFIX):
-        return False
-    if text.startswith(_THOUGHT_INDICATOR_PREFIX):
-        return False
-    return True
-
-
-def _normalize_mode(mode: str | None) -> str:
-    if mode in ("verbose", "compact", "quiet"):
-        return mode
-    return "compact"
 
 
 async def handle_codex_job(
@@ -218,9 +189,8 @@ async def submit_codex_job(
 
 async def _note_queued(port: OutboundPort, msg: InboundMessage, text: str) -> None:
     """Tell the user the job is queued without treating that as the final reply."""
-    note = getattr(port, "note_queued", None)
-    if note is not None:
-        await note(msg, text)
+    if port_defines(port, "note_queued"):
+        await port.note_queued(msg, text)
     else:
         await port.reply(msg, text)
 
@@ -240,6 +210,89 @@ def _run_in_background(coro) -> "asyncio.Task":
 from conveyor.agents.agent_conversations import scoped_job
 
 
+def _bind_job(queue_job_id: str | None, job, runner: CodexRunner) -> None:
+    if not queue_job_id:
+        return
+    job.external_id = queue_job_id
+    from handlers.job_queue import get_job_queue
+    get_job_queue().bind_runtime_job(queue_job_id, job)
+    # After bind_runtime_job: it rewrites the whole metadata_json, which
+    # would drop the owner written before it.
+    try:
+        from conveyor.core.runtime_control import bind_live_job
+        bind_live_job(runner.settings, queue_job_id, runner)
+    except Exception:
+        logger.debug("Could not bind execution owner for %s", queue_job_id, exc_info=True)
+
+
+async def _wait_with_quota_retry(
+    job,
+    runner: CodexRunner,
+    mode: JobMode,
+    effective_body: str,
+    progress: JobProgress,
+    start_options: dict,
+    msg: InboundMessage,
+    port: OutboundPort,
+    queue_job_id: str | None,
+):
+    """Wait for ``job`` to leave RUNNING; retry once on the next worker on quota failure."""
+    retried_quota = False
+    while True:
+        while job.state == JobState.RUNNING:
+            await _sleep(0.3)
+
+        from runner.pooled import PooledRunner
+        if not (
+            isinstance(runner, PooledRunner)
+            and getattr(runner.settings, "workers_enabled", False)
+            and getattr(job, "state", None) in (JobState.FAILED, "failed")
+        ):
+            break
+        quota_failure = await runner.handle_job_failure(job)
+        if not quota_failure or retried_quota:
+            break
+        if await runner.has_job_changes(job):
+            break
+        next_worker = await runner.peek_next_worker()
+        if not next_worker:
+            break
+
+        retried_quota = True
+        next_label = next_worker.get("label") or next_worker.get("id") or "执行者"
+        retry_notice = f"当前执行者额度用完，已换用 {next_label} 重试"
+        if port_defines(port, "note_queued"):
+            # A notice, not the reply: the retried job's answer still lands.
+            await port.note_queued(msg, retry_notice)
+        elif hasattr(port, "send_new"):
+            await port.send_new(msg, retry_notice)
+        elif hasattr(port, "reply"):
+            await port.reply(msg, retry_notice)
+
+        try:
+            job = await runner.start(mode, effective_body, progress, **start_options)
+            _bind_job(queue_job_id, job, runner)
+        except Exception as retry_start_exc:
+            logger.warning("Retry start failed: %s", retry_start_exc)
+            break
+    return job
+
+
+def _record_job_error(
+    port: OutboundPort,
+    msg: InboundMessage,
+    queue_job_id: str | None,
+    body: str,
+    text: str,
+) -> None:
+    record_task_turn = getattr(port, "record_task_turn", None)
+    if record_task_turn is not None and queue_job_id:
+        try:
+            record_task_turn(msg, queue_job_id, body, text)
+        except Exception:
+            logger.exception("Could not persist task error to transcript store")
+
+
 @scoped_job
 async def _execute_codex_job(
     msg: InboundMessage,
@@ -251,6 +304,10 @@ async def _execute_codex_job(
     queue_job_id: str | None = None,
 ) -> None:
     """Execute a Codex job directly (not through queue)."""
+    if queue_job_id and getattr(port, "record_task_turn", None) is not None:
+        defer = getattr(port, "defer_to_task_turn", None)
+        if defer is not None:
+            defer()
     from conveyor.agents import agent_context
     if agent_context.enabled(runner.settings):
         try:
@@ -264,23 +321,18 @@ async def _execute_codex_job(
                 await get_job_queue().mark_running_failed(
                     "agent identity denied", queue_job_id)
             await port.reply(msg, "agent identity denied")
+            _record_job_error(port, msg, queue_job_id, body, "agent identity denied")
             return
     # Each lane has its own runner, so jobs of different agents can overlap
     # and "the current job" means this conversation's.
     from conveyor.core.job_lanes import runner_for_chat
     runner = runner_for_chat(runner, getattr(runner, "settings", None), msg.channel, msg.chat_id)
-    # Session context injection: prepend recent turns so the LLM has
-    # continuity when the user says "继续" / "continue". Only for LLM
-    # jobs (handle_codex_job is only called for /run, /fix, and free
-    # text fallback — never for deterministic commands).
-    from handlers.session import build_context_prompt, append_turn
-    from conveyor.agents.agents import instructions_for_chat, profile_block
+    from handlers.session import build_context_prompt
+    from conveyor.agents.agents import instructions_for_chat, profile_block, workspace_for_chat
     ctx_prompt = (
         profile_block(*instructions_for_chat(runner.settings, msg.channel, msg.chat_id))
         + build_context_prompt(runner.settings, msg)
     )
-    user_text_for_session = body  # remember for session recording
-
     progress_mode = _normalize_mode(getattr(runner.settings, "conveyor_progress_mode", "compact"))
 
     if queue_job_id:
@@ -294,131 +346,33 @@ async def _execute_codex_job(
             logger.exception("Could not persist assistant.started")
 
     placeholder_id = await port.reply(msg, PLACEHOLDER_TEXT)
-    last_progress: str = PLACEHOLDER_TEXT
-    edit_broken = False
-    # Compact-mode latch: when edit_progress fails once, we send at
-    # most one COMPACT_FALLBACK_TEXT so the chat is not peppered
-    # with "🔧 curl..." / "我这就帮你查一下。" bubbles. Quiet mode
-    # never sends a fallback.
-    compact_fallback_sent = False
-    prose_already_dropped = False  # to keep `last_progress` consistent
-
-    async def progress(message_text: str) -> None:
-        nonlocal last_progress, edit_broken, compact_fallback_sent
-        outgoing = truncate(message_text)
-        if queue_job_id:
-            try:
-                from conveyor.agents.agent_events import emit_event
-                emit_event(
-                    runner.settings, "assistant.delta", queue_job_id,
-                    {"text": outgoing}, session_id=msg.chat_id,
-                )
-            except Exception:
-                logger.exception("Could not persist assistant progress")
-        if outgoing == last_progress:
-            return
-        if progress_mode == "quiet":
-            # Suppress every intermediate. We still update
-            # last_progress to keep the dedupe math working for
-            # the final-answer de-dup (otherwise a quiet-mode
-            # tool call that fired before the final summary
-            # would re-trigger the "summary != last_progress"
-            # send). Not updating last_progress here would
-            # actually be safe (we never call on_progress in
-            # quiet, by definition), but we keep the update for
-            # defense-in-depth in case a future caller adds
-            # custom on_progress paths.
-            last_progress = outgoing
-            return
-        if progress_mode == "compact" and _is_prose_progress_text(outgoing) and not (msg.channel == "web" and outgoing.endswith(" ▍")):
-            # Drop agent prose in compact mode. Do NOT update
-            # last_progress; if a tool call follows immediately
-            # and the channel latched, the next progress should
-            # still surface (and our dedupe gate compares against
-            # the most recent forwarded text, not every seen
-            # text).
-            prose_already_dropped = True
-            return
-        if placeholder_id is not None and not edit_broken:
-            ok = await port.edit_progress(msg, placeholder_id, outgoing)
-            if ok:
-                last_progress = outgoing
-                return
-            edit_broken = True
-            if progress_mode == "compact":
-                # Latch + compact: at most one fallback. We do
-                # NOT call port.send_new for the original
-                # outgoing; we substitute a single compact
-                # status line and update last_progress so the
-                # final-answer dedupe compares against that.
-                await port.send_new(msg, COMPACT_FALLBACK_TEXT)
-                last_progress = COMPACT_FALLBACK_TEXT
-                compact_fallback_sent = True
-                return
-            if progress_mode == "quiet":
-                # Latch + quiet: no fallback at all. Just remember
-                # the placeholder is dead.
-                last_progress = outgoing
-                return
-        # Already latched AND in compact/quiet: drop further
-        # intermediate progress entirely. Without this guard the
-        # third and fourth tool indicators would still call
-        # port.send_new below and re-create the chat spam we are
-        # trying to fix. Only verbose is allowed to keep flooding
-        # the chat (debug-friendly legacy mode).
-        if edit_broken and progress_mode in ("compact", "quiet"):
-            last_progress = outgoing
-            return
-        # verbose (or the edit_broken branch in verbose): forward
-        # the original outgoing text. In verbose the historical
-        # behavior is preserved (one new message per progress).
-        await port.send_new(msg, outgoing)
-        last_progress = outgoing
-
-    # Prepend session context if available.
+    progress = JobProgress(msg, port, runner.settings, progress_mode, queue_job_id, placeholder_id)
     effective_body = (ctx_prompt + body) if ctx_prompt else body
-
-    # An agent with its own project folder works there. Passed only when set,
-    # so callers and fakes that predate agents see the same call as before.
-    from conveyor.agents.agents import workspace_for_chat
     agent_workspace = workspace_for_chat(runner.settings, msg.channel, msg.chat_id)
     start_options = {"workspace_root": agent_workspace} if agent_workspace is not None else {}
     try:
         job = await runner.start(mode, effective_body, progress, **start_options)
     except Exception as exc:
-        # Failure to even start the job (e.g. invalid args, Codex
-        # missing). Mark running queue row as failed.
         from handlers.job_queue import get_job_queue
         await get_job_queue().mark_running_failed(str(exc), queue_job_id)
-
-        # On Feishu, surface this as a card; Telegram keeps
-        # the existing text path.
         redacted_exc = redact_text(str(exc))
+        err_text = f"现在不能开始：{truncate(redacted_exc, 1200)}"
         if msg.channel == "feishu" and hasattr(port, "send_card"):
             try:
                 from channel.feishu_cards import job_failed_card
                 await port.send_card(msg, job_failed_card(
                     job_id="(start-failed)",
-                    error=f"现在不能开始：{truncate(redacted_exc, 1200)}",
+                    error=err_text,
                 ))
                 return
             except Exception:
                 pass
-        await port.reply(msg, f"现在不能开始：{truncate(redacted_exc, 1200)}")
+        await port.reply(msg, err_text)
+        _record_job_error(port, msg, queue_job_id, body, err_text)
         return
 
-    if queue_job_id:
-        job.external_id = queue_job_id
-        from handlers.job_queue import get_job_queue
-        get_job_queue().bind_runtime_job(queue_job_id, job)
+    _bind_job(queue_job_id, job, runner)
 
-    # On Feishu, send a structured "job started" card right after
-    # the runner accepts the job. The placeholder ("⏳ 收到，处理中…")
-    # already went out as an editable card via port.reply, so the
-    # started card is a fresh message — operator chat stays clean
-    # and the buttons let them jump to status / diff / cancel without
-    # retyping. Telegram ignores the new path and uses the existing
-    # final-summary flow.
     if msg.channel == "feishu" and hasattr(port, "send_card"):
         try:
             from channel.feishu_cards import job_started_card
@@ -432,156 +386,17 @@ async def _execute_codex_job(
         except Exception:
             logger.debug("Feishu job_started_card failed", exc_info=True)
 
-    # Wait for completion (runner.start spawns the task; we await state
-    # transitions to keep port lifecycle simple). The progress callback may
-    # have already sent the final answer (e.g. feishu's edit_progress always
-    # returns False, so each progress step — including the last — is sent as
-    # a new message and recorded in last_progress). Re-send only if the
-    # final summary differs from what we already delivered, so the user does
-    # not see the same paragraph twice.
-    retried_quota = False
-    while True:
-        while job.state == JobState.RUNNING:
-            await _sleep(0.3)
-
-        from runner.pooled import PooledRunner
-        if (
-            isinstance(runner, PooledRunner)
-            and getattr(runner.settings, "workers_enabled", False)
-            and getattr(job, "state", None) in (JobState.FAILED, "failed")
-        ):
-            quota_failure = await runner.handle_job_failure(job)
-            if quota_failure and not retried_quota:
-                has_changes = await runner.has_job_changes(job)
-                if not has_changes:
-                    next_worker = await runner.peek_next_worker()
-                    if next_worker:
-                        retried_quota = True
-                        next_label = next_worker.get("label") or next_worker.get("id") or "执行者"
-                        retry_notice = f"当前执行者额度用完，已换用 {next_label} 重试"
-                        if hasattr(port, "send_new"):
-                            await port.send_new(msg, retry_notice)
-                        elif hasattr(port, "reply"):
-                            await port.reply(msg, retry_notice)
-
-                        try:
-                            job = await runner.start(mode, effective_body, progress, **start_options)
-                            if queue_job_id:
-                                job.external_id = queue_job_id
-                                from handlers.job_queue import get_job_queue
-                                get_job_queue().bind_runtime_job(queue_job_id, job)
-                            continue
-                        except Exception as retry_start_exc:
-                            logger.warning("Retry start failed: %s", retry_start_exc)
-                            break
-        break
-
-    # Determine the final assistant text for session recording.
-    final_answer = ""
-    job_id = str(getattr(job, "id", ""))
-    is_feishu = msg.channel == "feishu" and hasattr(port, "send_card")
-    if job.summary:
-        summary = job.summary
-        final_answer = summary
-        # Round-9 de-dup. The runner's terminal on_progress already
-        # delivered a (truncated) final message, and that truncated
-        # text is what `last_progress` recorded. Compare against the
-        # same truncation so long answers that differ only in
-        # post-truncation characters do not get re-sent as a second
-        # message. Same logic for the error and last_progress
-        # branches below.
-        summary_truncated = truncate(summary)
-        if summary_truncated.strip() != last_progress.strip():
-            if is_feishu:
-                try:
-                    from channel.feishu_cards import job_finished_card
-                    await port.send_card(msg, job_finished_card(
-                        job_id=job_id,
-                        summary=summary,
-                    ))
-                except Exception:
-                    logger.debug("Feishu job_finished_card failed", exc_info=True)
-                    await port.send_new(msg, summary)
-            else:
-                await port.send_new(msg, summary)
-    elif job.error:
-        err_truncated = truncate(redact_text(job.error), 3500)
-        final_answer = f"[error] {err_truncated}"
-        if err_truncated.strip() != last_progress.strip():
-            if is_feishu:
-                try:
-                    from channel.feishu_cards import job_failed_card
-                    await port.send_card(msg, job_failed_card(
-                        job_id=job_id,
-                        error=err_truncated,
-                    ))
-                except Exception:
-                    logger.debug("Feishu job_failed_card failed", exc_info=True)
-                    await port.send_new(msg, err_truncated)
-            else:
-                # Ports that can mark a failure (the web console) get it as one, so the
-                # page shows an error card from the run's state instead of guessing.
-                if callable(getattr(type(port), "send_failure", None)):
-                    await port.send_failure(msg, err_truncated)
-                else:
-                    await port.send_new(msg, err_truncated)
-    elif last_progress and last_progress != PLACEHOLDER_TEXT:
-        final_answer = last_progress
-        await port.send_new(msg, last_progress)
-
-    # Record turn for session continuity.
-    skip_transcript = getattr(port, "handles_transcript_directly", False)
-    append_turn(
-        runner.settings,
-        msg,
-        user_text_for_session,
-        final_answer,
-        mirror_transcript=not skip_transcript,
+    job = await _wait_with_quota_retry(
+        job, runner, mode, effective_body, progress, start_options,
+        msg, port, queue_job_id,
     )
-    # Task runs (e.g. web 改代码) never stream through the chat transcript path.
-    # Let the port record the request and the final answer against this run,
-    # so the session shows them after completion and after a reload.
-    record_task_turn = getattr(port, "record_task_turn", None)
-    if record_task_turn is not None and queue_job_id:
-        try:
-            record_task_turn(msg, queue_job_id, user_text_for_session, final_answer)
-        except Exception:
-            logger.exception("Could not persist task turn to transcript store")
+    final_answer = await deliver_result(
+        job, msg, port, placeholder_id, progress.shown, progress.last_seen,
+    )
+    record_result(runner.settings, msg, port, job, body, final_answer, queue_job_id)
 
-    # Bridge job summary to Flash chat memory so follow-up conversations have full context.
-    try:
-        from handlers.chat import chat_key, remember
-        key = chat_key(msg, runner.settings)
-        status_label = "完成" if not job.error else "失败"
-        user_turn_text = f"[任务指令] {truncate(user_text_for_session, 200)}"
-        assistant_turn_text = f"[Codex 任务 {job.id} {status_label}]\n{truncate(final_answer, 800)}"
-        remember(
-            key,
-            user_turn_text,
-            assistant_turn_text,
-            getattr(runner.settings, "chat_history_turns", 6),
-            settings=runner.settings,
-        )
-    except Exception:
-        logger.debug("Failed to bridge job summary to chat memory", exc_info=True)
-
-    if queue_job_id:
-        try:
-            from conveyor.agents.agent_events import emit_event
-            emit_event(
-                runner.settings,
-                "assistant.completed" if not job.error else "assistant.failed",
-                queue_job_id,
-                {"text": final_answer, "runtime_job_id": job.id},
-                session_id=msg.chat_id,
-            )
-        except Exception:
-            logger.exception("Could not persist assistant terminal event")
-
-    # P3.8: Notify queue that job completed, so next queued job can start
     from handlers.job_queue import get_job_queue
-    queue = get_job_queue()
-    await queue.on_job_completed(
+    await get_job_queue().on_job_completed(
         job.id,
         queue_job_id=queue_job_id,
         final_state=getattr(job.state, "value", str(job.state)),
@@ -604,6 +419,24 @@ class RecoveredOutboundPort:
     async def reply(self, msg: InboundMessage, text: str) -> str | None:
         return await self.send_new(msg, text)
 
+    async def _send_feishu_http(self, text: str | None = None, card: dict | None = None) -> str | None:
+        """Send without the live channel: the Feishu bot runs in another process."""
+        app_id = getattr(self.settings, "lark_app_id", "")
+        app_secret = getattr(self.settings, "lark_app_secret", "")
+        from conveyor.channels import feishu_text_api
+        loop = asyncio.get_running_loop()
+        if card is not None:
+            return await loop.run_in_executor(
+                None, feishu_text_api.send_card, app_id, app_secret, self.chat_id, card,
+            )
+        sent = await loop.run_in_executor(
+            None, feishu_text_api.send_text, app_id, app_secret, self.chat_id, text or "",
+        )
+        return "recovered-msg-id" if sent else None
+
+    def _feishu_http_configured(self) -> bool:
+        return bool(getattr(self.settings, "lark_app_id", "") and getattr(self.settings, "lark_app_secret", ""))
+
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:
         if self.channel == "telegram":
             from scripts.telegram_api import send_message
@@ -617,14 +450,15 @@ class RecoveredOutboundPort:
                 return None
         elif self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_new(msg, text)
-                else:
-                    logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
+                if self._feishu_http_configured():
+                    return await self._send_feishu_http(text=text)
+                logger.warning("Feishu channel not initialized, cannot send recovered feishu message")
             except Exception:
                 logger.exception("Failed to send recovered feishu message")
         return None
@@ -635,12 +469,16 @@ class RecoveredOutboundPort:
     async def send_card(self, msg: InboundMessage, card: dict, *, reply_to: str | None = None) -> str | None:
         if self.channel == "feishu":
             try:
-                from conveyor.entrypoints.feishu_bot import _get_channel
-                feishu_channel = _get_channel()
+                from channel.feishu_live import get_channel
+                feishu_channel = get_channel()
                 if feishu_channel:
                     from channel.feishu import FeishuOutbound
                     port = FeishuOutbound(feishu_channel)
                     return await port.send_card(msg, card, reply_to=reply_to)
+                if self._feishu_http_configured():
+                    message_id = await self._send_feishu_http(card=card)
+                    if message_id:
+                        return message_id
             except Exception:
                 logger.exception("Failed to send recovered feishu card")
         from channel.feishu_cards import flatten_card_to_text

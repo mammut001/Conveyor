@@ -23,3 +23,21 @@ class RepositoryLayoutTests(unittest.TestCase):
                         continue
                     violations.extend(f'{path.relative_to(ROOT)}:{node.lineno}: {name}' for name in names if name in moved)
         self.assertEqual(violations, [])
+
+    def test_desktop_request_stores_do_not_import_runner(self):
+        stores = (
+            'conveyor/desktop/desktop_observe_requests.py',
+            'conveyor/desktop/desktop_upload_requests.py',
+            'conveyor/desktop/desktop_computer_requests.py',
+        )
+        violations = []
+        for rel in stores:
+            for node in ast.walk(ast.parse((ROOT / rel).read_text(), filename=rel)):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                    names = [node.module or '']
+                else:
+                    continue
+                violations.extend(f'{rel}:{node.lineno}: {name}' for name in names if name.split('.')[0] == 'runner')
+        self.assertEqual(violations, [])

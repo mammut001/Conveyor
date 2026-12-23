@@ -19,15 +19,66 @@ from __future__ import annotations
 import json
 import hashlib
 import os
-import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 from conveyor.core.config import Settings
-from runner.file_lock import file_lock
+from conveyor.desktop.desktop_computer_policy import (
+    _ALLOWLIST_EXEMPT_ACTIONS,
+    _HARD_BLOCKED_KEYWORDS,
+    _LOGIN_PASSWORD_KEYWORDS,
+    _SPACED_LETTERS,
+    _ZERO_WIDTH,
+    _blocked_keywords,
+    _normalize_for_keywords,
+    action_enforces_app_allowlist,
+    check_app_allowlist_blocklist,
+    contains_blocked_keyword,
+    is_action_allowed,
+    normalize_action,
+    redact_computer_action,
+    validate_ax_fields,
+)
+from conveyor.desktop.desktop_computer_results import (
+    BROWSER_PAGE_STATES,
+    RESULT_ALLOWED_FIELDS,
+    RESULT_FORBIDDEN_FIELDS,
+    _BLANK_TITLES,
+    _BLANK_TOKENS,
+    _ELEMENT_HINT_LABEL_MAX,
+    _ELEMENT_HINT_MAX,
+    _ELEMENT_HINT_ROLE_MAX,
+    _ELEMENT_HINT_TOKEN_MAX,
+    _ERROR_TOKENS,
+    _LOADING_TOKENS,
+    _RESULT_SHORT_STRING_LIMITS,
+    _WINDOW_APP_MAX,
+    _WINDOW_LIST_MAX,
+    _WINDOW_TITLE_MAX,
+    _clean_element_hints,
+    _clean_windows,
+    browser_page_state_from_title,
+    validate_computer_result,
+)
+from conveyor.desktop.desktop_computer_session import (
+    COMPUTER_SESSION_MAX_AGE_SECONDS,
+    _SCREENSHOT_ID,
+    _SESSION_THREAD,
+    clear_computer_session,
+    computer_session_path,
+    load_computer_session,
+    safe_screenshot_id,
+    save_computer_session,
+)
+from conveyor.desktop.desktop_computer_util import (
+    _iso_z,
+    _parse_iso,
+    _truncate_text,
+    _utc_now,
+)
+from conveyor.core.file_lock import file_lock
 
 _lock = threading.Lock()
 
@@ -40,97 +91,7 @@ TASK_ALLOWED_STATUSES = frozenset({
     "running", "done", "stopped", "blocked", "error",
 })
 
-# Fields a step *result* may carry. Everything else is forbidden so
-# the store can never accumulate raw desktop content.
-RESULT_ALLOWED_FIELDS = frozenset({
-    "screenshot_id",
-    "sha256",
-    "width",
-    "height",
-    "obs_text_len",
-    "obs_text_preview",
-    "text_len",
-    "keys_len",
-    "action_type",
-    "action_redacted",
-    "result_ok",
-    "effect",
-    "path",
-    "verified",
-    "error",
-    "node_id",
-    "created_at",
-    # LocalCuaTransport metadata (short strings only; no window titles).
-    "active_app",
-    "click_method",
-    # AX hints from observe so planner can emit AX clicks (not bare x/y).
-    "pid",
-    "window_id",
-    "ax_app",
-    "element_hints",
-    # Short window list so the planner can focus an app it cannot see as pixels.
-    "windows",
-    # Coarse page state. Never a raw window title.
-    "browser_page_state",
-})
-
-RESULT_FORBIDDEN_FIELDS = frozenset({
-    "png_bytes",
-    "image_bytes",
-    "base64",
-    "data",
-    "ocr",
-    "ocr_text",
-    "window_title",
-    "app_name",
-    "text",
-    "keys",
-    "thumbnail",
-    "password",
-    "secret",
-    "token",
-    "uploaded",
-})
-
 DEFAULT_ARM_TTL_MINUTES = 30
-
-# Derived by the trusted backend from an ephemeral title, then the title is
-# discarded. A loaded state is not proof of page content.
-BROWSER_PAGE_STATES = frozenset({"loaded", "blank", "error", "loading", "unknown"})
-
-_BLANK_TITLES = frozenset({
-    "mozilla firefox", "firefox", "google chrome", "chrome", "chromium",
-    "chromium web browser", "new tab", "newtab", "safari", "start page",
-})
-_BLANK_TOKENS = (
-    "about:blank", "about:newtab", "about:home", "new tab", "moz-extension",
-)
-_LOADING_TOKENS = ("loading", "正在加载", "正在连接")
-_ERROR_TOKENS = (
-    "problem loading", "server not found", "neterror", "unable to connect",
-    "having trouble finding", "privacy error", "your connection is not private",
-    "无法访问", "无法连接", "该网页无法",
-)
-
-
-def browser_page_state_from_title(title: object) -> str:
-    """Map one ephemeral window title to a coarse page state.
-
-    The title is not returned and must not be stored. An empty title is
-    ``unknown``: absence is not a blank page and not a loaded page.
-    """
-    text = str(title or "").strip()
-    lowered = text.lower()
-    if not text:
-        return "unknown"
-    if any(token in lowered for token in _LOADING_TOKENS):
-        return "loading"
-    if any(token in lowered for token in _ERROR_TOKENS):
-        return "error"
-    if lowered in _BLANK_TITLES or any(token in lowered for token in _BLANK_TOKENS):
-        return "blank"
-    return "loaded"
-
 
 def computer_requests_path(settings: Settings) -> Path:
     return settings.codex_memory_root / "state" / "desktop_computer_requests.json"
@@ -138,40 +99,6 @@ def computer_requests_path(settings: Settings) -> Path:
 
 def computer_requests_lock_path(settings: Settings) -> Path:
     return settings.codex_memory_root / "state" / "desktop_computer_requests.lock"
-
-
-# ---- time helpers (copied from desktop_observe_requests for isolation) -----
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
-
-
-def _iso_z(dt: datetime) -> str:
-    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _parse_iso(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _truncate_text(text: str, limit: int = 500) -> str:
-    text = (text or "").strip()
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)] + "…"
 
 
 def _new_task_id(now: datetime | None = None) -> str:
@@ -189,206 +116,6 @@ def _idempotency_digest(value: str) -> str | None:
     if not value:
         return None
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-# ---- AX Validation & App Allowlist/Blocklist --------------------------------
-
-def validate_ax_fields(action: dict) -> tuple[bool, str | None]:
-    for key in ("pid", "window_id", "element_index"):
-        v = action.get(key)
-        if v is not None:
-            try:
-                val = int(v)
-                if key == "pid" and val <= 0:
-                    return False, f"pid must be positive integer, got {v}"
-                if key in ("window_id", "element_index") and val < 0:
-                    return False, f"{key} must be non-negative integer, got {v}"
-            except (ValueError, TypeError):
-                return False, f"{key} must be an integer, got {v}"
-    return True, None
-
-
-# Read-only / control actions: allowlist does not apply (blocklist still does).
-# Planner first step is almost always bare ``observe`` while Codex/Terminal is
-# frontmost; requiring allowlist match there blocks the whole task before any
-# Calculator AX click can run.
-_ALLOWLIST_EXEMPT_ACTIONS = frozenset({"observe", "wait", "done", "stop"})
-
-# Financial, payment, transfer, system administration, and destructive contexts
-# remain strictly blocked even if an operator customizes the optional keyword list.
-_HARD_BLOCKED_KEYWORDS = (
-    "bank", "payment", "crypto", "keychain", "system settings", "delete account",
-    "支付", "转账", "付款", "交易密码", "收银台", "银行",
-    # Same intent, different words: these slipped through the list above.
-    "system preferences", "wire transfer", "delete my account",
-    "汇款", "充值", "提现", "系统设置",
-)
-
-_LOGIN_PASSWORD_KEYWORDS = frozenset({
-    "password", "passcode", "密码", "口令",
-})
-
-
-def action_enforces_app_allowlist(action: object) -> bool:
-    """True when this action type must match CONVEYOR_COMPUTER_ALLOWED_APPS."""
-    if not isinstance(action, dict):
-        return True
-    act = str(action.get("action") or "").strip().lower()
-    return act not in _ALLOWLIST_EXEMPT_ACTIONS
-
-
-def check_app_allowlist_blocklist(
-    settings: Settings,
-    app_name: str,
-    *,
-    enforce_allowlist: bool = True,
-) -> tuple[bool, str | None]:
-    """Validate app against blocklist always; allowlist only when requested.
-
-    ``enforce_allowlist=False`` is used for read-only observe/wait so a
-    Calculator-only allowlist does not reject the planner's initial
-    desktop observe while Codex is frontmost. Mutating actions
-    (click/type/hotkey/scroll) always pass ``enforce_allowlist=True``.
-    """
-    if not app_name:
-        return True, None
-    app_lower = app_name.strip().lower()
-
-    # 1. Blocked apps check (always)
-    blocked_apps = getattr(settings, "conveyor_computer_blocked_apps", ())
-    for b in blocked_apps:
-        if b.strip().lower() == app_lower:
-            return False, f"blocked_app:{app_name}"
-
-    # 2. Allowed apps check (mutating actions only)
-    if not enforce_allowlist:
-        return True, None
-    allowed_apps = getattr(settings, "conveyor_computer_allowed_apps", ())
-    if allowed_apps:
-        matched = False
-        for a in allowed_apps:
-            if a.strip().lower() == app_lower:
-                matched = True
-                break
-        if not matched:
-            return False, f"app_not_in_allowlist:{app_name}"
-
-    return True, None
-
-
-# ---- redaction --------------------------------------------------------------
-
-def redact_computer_action(action: dict) -> dict:
-    """Return a copy of an action with sensitive payloads redacted.
-
-    Typed text and hotkey lists are the two payloads that could carry
-    secrets. They are replaced with a redaction marker + length so the
-    trajectory remains useful for auditing without leaking content.
-    """
-    if not isinstance(action, dict):
-        return {"action": "unknown"}
-    redacted = dict(action)
-    act = redacted.get("action")
-    if act == "type" and "text" in redacted:
-        text = redacted.pop("text", "")
-        if isinstance(text, str):
-            redacted["text_len"] = len(text)
-            redacted["text_redacted"] = "***"
-    if act == "hotkey" and "keys" in redacted:
-        keys = redacted.pop("keys", [])
-        if isinstance(keys, list):
-            redacted["keys_len"] = len(keys)
-            redacted["keys_redacted"] = "***"
-    # AX element tokens are executable routing handles, not audit data. Keep
-    # them only in the short-lived action delivered to the local agent.
-    redacted.pop("element_token", None)
-    # Keep short UI labels for trajectory completion checks; drop long free text.
-    for lab_key in ("_target_label", "label"):
-        if lab_key in redacted:
-            lab = redacted.get(lab_key)
-            if isinstance(lab, str) and lab.strip() and len(lab.strip()) <= 32:
-                redacted[lab_key] = lab.strip()
-            else:
-                redacted.pop(lab_key, None)
-    return redacted
-
-
-def _blocked_keywords(settings: Settings) -> tuple[str, ...]:
-    allow_login = getattr(settings, "conveyor_computer_allow_login_passwords", False)
-    kws = getattr(settings, "conveyor_computer_blocked_keywords", None)
-    if isinstance(kws, (tuple, list)):
-        configured = [str(k).strip().lower() for k in kws if str(k).strip()]
-    else:
-        configured = []
-    combined = dict.fromkeys((*_HARD_BLOCKED_KEYWORDS, *configured))
-    if allow_login:
-        for kw in _LOGIN_PASSWORD_KEYWORDS:
-            combined.pop(kw, None)
-    return tuple(combined)
-
-
-_ZERO_WIDTH = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
-_SPACED_LETTERS = re.compile(r"(?<=\b\w) (?=\w\b)")
-
-
-def _normalize_for_keywords(text: str) -> str:
-    """Fold the spellings that slipped past a plain lowercase match:
-    full-width letters (ｂａｎｋ), zero-width characters (b\u200bank, 银\u200b行)
-    and letters spelled out with single spaces (b a n k)."""
-    import unicodedata
-    folded = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", text or "")).lower()
-    return _SPACED_LETTERS.sub("", folded)
-
-
-def contains_blocked_keyword(settings: Settings, text: str) -> str | None:
-    """Return the first blocked keyword found in ``text`` (normalised), else None."""
-    text = _normalize_for_keywords(text)
-    if not text:
-        return None
-    for kw in _blocked_keywords(settings):
-        if kw and kw in text:
-            return kw
-    return None
-
-
-def is_action_allowed(settings: Settings, action: dict) -> bool:
-    """True when the action type is in the configured allow-list."""
-    if not isinstance(action, dict):
-        return False
-    act = action.get("action")
-    allowed = getattr(settings, "conveyor_computer_allowed_actions", None)
-    if isinstance(allowed, (tuple, list)):
-        return str(act) in set(str(a) for a in allowed)
-    return str(act) in {
-        "observe", "click", "type", "hotkey", "scroll", "wait",
-        "done", "stop",
-    }
-
-
-def normalize_action(action: object) -> dict:
-    """Coerce a planner output into a well-formed action dict."""
-    if not isinstance(action, dict):
-        return {"action": "stop", "reason": "planner_returned_non_object"}
-    act = action.get("action")
-    if act in ("done", "stop"):
-        return {"action": act, "summary": action.get("summary"), "reason": action.get("reason")}
-    norm: dict[str, Any] = {"action": str(act) if act is not None else "unknown"}
-    for key in (
-        "x", "y", "dx", "dy", "seconds", "text", "keys",
-        "pid", "window_id", "element_index", "element_token",
-        "delivery_mode", "scope", "button",
-        "_target_label", "label",
-        "target_app",
-        "_mock_active_app", "_mock_target_app",
-        "_mock_element_hints", "_mock_pid", "_mock_window_id", "_mock_ax_app",
-    ):
-        if key in action:
-            norm[key] = action[key]
-    # A model string here would be an instruction to launch something. Only
-    # the loop's own boolean preflight is accepted.
-    if action.get("ensure_browser") is True:
-        norm["ensure_browser"] = True
-    return norm
 
 
 # ---- load / save ------------------------------------------------------------
@@ -459,18 +186,6 @@ def _save_unlocked(settings: Settings, store: dict[str, dict]) -> None:
     payload = json.dumps(store, indent=2, sort_keys=True) + "\n"
     tmp_path.write_text(payload, encoding="utf-8")
     os.replace(tmp_path, path)
-
-
-def load_computer_store(settings: Settings) -> dict[str, dict]:
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            return _load_unlocked(settings)
-
-
-def save_computer_store(settings: Settings, store: dict[str, dict]) -> None:
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            _save_unlocked(settings, store)
 
 
 # ---- direct-mode arming -----------------------------------------------------
@@ -751,87 +466,6 @@ def get_computer_task(settings: Settings, task_id: str) -> dict | None:
             store = _load_unlocked(settings)
             record = store.get("tasks", {}).get(task_id)
             return dict(record) if isinstance(record, dict) else None
-
-
-_SESSION_THREAD = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
-_SCREENSHOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
-COMPUTER_SESSION_MAX_AGE_SECONDS = 30 * 60
-
-
-def computer_session_path(settings: Settings) -> Path:
-    return settings.codex_memory_root / "state" / "computer_session.json"
-
-
-def safe_screenshot_id(value: object) -> str:
-    """Screenshot file stem. Rejects paths and anything that is not a stem."""
-    if not isinstance(value, str) or not _SCREENSHOT_ID.fullmatch(value):
-        return ""
-    return value
-
-
-def save_computer_session(
-    settings: Settings,
-    *,
-    thread_id: str,
-    task_id: str,
-    goal: str,
-    status: str,
-    screenshot_id: str = "",
-) -> None:
-    """Remember the Codex thread so the next short click can continue it."""
-    if status == "blocked":
-        clear_computer_session(settings)
-        return
-    if status not in {"done", "stopped", "error"}:
-        return
-    if not isinstance(thread_id, str) or not _SESSION_THREAD.fullmatch(thread_id):
-        return
-    payload = {
-        "thread_id": thread_id,
-        "task_id": str(task_id or "")[:80],
-        "goal": _truncate_text(goal, 500),
-        "status": status,
-        "screenshot_id": safe_screenshot_id(screenshot_id),
-        "updated_at": _iso_z(_utc_now()),
-    }
-    path = computer_session_path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
-
-
-def clear_computer_session(settings: Settings) -> None:
-    path = computer_session_path(settings)
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-
-
-def load_computer_session(settings: Settings, *, now: datetime | None = None) -> dict | None:
-    """Return a recent desktop thread, or None when it is missing or stale."""
-    path = computer_session_path(settings)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(raw, dict):
-        return None
-    thread_id = raw.get("thread_id")
-    if not isinstance(thread_id, str) or not _SESSION_THREAD.fullmatch(thread_id):
-        return None
-    if raw.get("status") not in {"done", "stopped", "error"}:
-        return None
-    updated = _parse_iso(raw.get("updated_at"))
-    if updated is None:
-        return None
-    age = (_utc_now(now) - updated).total_seconds()
-    if age < 0 or age > COMPUTER_SESSION_MAX_AGE_SECONDS:
-        return None
-    return dict(raw)
 
 
 def get_active_task(settings: Settings) -> dict | None:
@@ -1189,148 +823,6 @@ def fail_computer_step(
     return {"ok": True, "step": dict(step), "task_id": task_id}
 
 
-# Short string fields from the driver — truncate so state never grows.
-_RESULT_SHORT_STRING_LIMITS = {
-    "active_app": 128,
-    "click_method": 64,
-    "error": 256,
-    "action_type": 64,
-    "effect": 128,
-    "node_id": 128,
-    "screenshot_id": 256,
-    "sha256": 128,
-    "obs_text_preview": 200,
-    "path": 512,
-    "created_at": 64,
-    "ax_app": 128,
-}
-
-_ELEMENT_HINT_MAX = 40
-_ELEMENT_HINT_LABEL_MAX = 32
-_ELEMENT_HINT_ROLE_MAX = 48
-_ELEMENT_HINT_TOKEN_MAX = 64
-
-
-_WINDOW_LIST_MAX = 12
-_WINDOW_TITLE_MAX = 32
-_WINDOW_APP_MAX = 64
-
-
-def _clean_windows(value: object) -> list[dict[str, Any]] | None:
-    """Keep a bounded window list: app, short title, geometry, ids."""
-    if not isinstance(value, list):
-        return None
-    cleaned: list[dict[str, Any]] = []
-    for item in value[:_WINDOW_LIST_MAX]:
-        if not isinstance(item, dict):
-            continue
-        row: dict[str, Any] = {}
-        for key in ("z", "pid", "window_id", "x", "y", "w", "h"):
-            if item.get(key) is None:
-                continue
-            try:
-                row[key] = int(item[key])
-            except (TypeError, ValueError):
-                continue
-        app = item.get("app")
-        if isinstance(app, str) and app.strip():
-            row["app"] = _truncate_text(app.strip(), _WINDOW_APP_MAX)
-        title = item.get("title")
-        if isinstance(title, str) and title.strip():
-            row["title"] = _truncate_text(title.strip(), _WINDOW_TITLE_MAX)
-        if "pid" in row and "window_id" in row:
-            cleaned.append(row)
-    return cleaned or None
-
-
-def _clean_element_hints(value: object) -> list[dict[str, Any]] | None:
-    """Sanitize AX element hints: short labels/roles only, bounded list."""
-    if not isinstance(value, list):
-        return None
-    cleaned: list[dict[str, Any]] = []
-    for item in value[:_ELEMENT_HINT_MAX]:
-        if not isinstance(item, dict):
-            continue
-        hint: dict[str, Any] = {}
-        idx = item.get("element_index")
-        if idx is not None:
-            try:
-                hint["element_index"] = int(idx)
-            except (TypeError, ValueError):
-                continue
-        role = item.get("role")
-        if isinstance(role, str) and role.strip():
-            hint["role"] = _truncate_text(role.strip(), _ELEMENT_HINT_ROLE_MAX)
-        label = item.get("label")
-        if isinstance(label, str) and label.strip():
-            # Drop long free text (could leak UI secrets); keep short labels.
-            lab = label.strip()
-            if len(lab) > _ELEMENT_HINT_LABEL_MAX:
-                continue
-            hint["label"] = lab
-        if "element_index" in hint:
-            cleaned.append(hint)
-    return cleaned
-
-
-def validate_computer_result(result: object) -> dict | None:
-    """Allow-list validation for step results (defence in depth).
-
-    Accepts only RESULT_ALLOWED_FIELDS. Short string metadata such as
-    ``active_app`` and ``click_method`` (returned by LocalCuaTransport)
-    is coerced and truncated so the store never holds long free text.
-    AX observe hints (pid/window_id/element_hints) are accepted so the
-    planner can emit AX clicks after the first observe.
-    """
-    if not isinstance(result, dict):
-        return None
-    for key in result:
-        if key in RESULT_FORBIDDEN_FIELDS:
-            return None
-        if key not in RESULT_ALLOWED_FIELDS:
-            return None
-    cleaned: dict[str, Any] = {}
-    for field in RESULT_ALLOWED_FIELDS:
-        if field == "browser_page_state":
-            if field not in result:
-                continue
-            value = result[field]
-            # A JSON list or dict is unhashable; the type check has to win
-            # before membership or validation throws TypeError. Null is not
-            # a member of the enum either.
-            if not isinstance(value, str) or value not in BROWSER_PAGE_STATES:
-                return None
-            cleaned[field] = value
-            continue
-        value = result.get(field)
-        if value is None:
-            continue
-        if field in ("pid", "window_id"):
-            try:
-                cleaned[field] = int(value)
-            except (TypeError, ValueError):
-                continue
-            continue
-        if field == "element_hints":
-            hints = _clean_element_hints(value)
-            if hints:
-                cleaned[field] = hints
-            continue
-        if field == "windows":
-            listed = _clean_windows(value)
-            if listed:
-                cleaned[field] = listed
-            continue
-        limit = _RESULT_SHORT_STRING_LIMITS.get(field)
-        if limit is not None:
-            if not isinstance(value, str):
-                value = str(value)
-            cleaned[field] = _truncate_text(value, limit)
-        else:
-            cleaned[field] = value
-    return cleaned
-
-
 def _find_step_unlocked(store: dict[str, dict], step_id: str) -> tuple[dict | None, str | None]:
     for task_id, record in store.get("tasks", {}).items():
         if not isinstance(record, dict):
@@ -1424,10 +916,3 @@ def expire_old_computer(settings: Settings, now: datetime | None = None) -> int:
             elif signature is not None and _store_is_quiet(store):
                 _QUIET_SIGNATURE[str(computer_requests_path(settings))] = signature
     return changed
-
-
-def clear_all_computer_state(settings: Settings) -> None:
-    """Test helper: wipe tasks + arm."""
-    with _lock:
-        with file_lock(computer_requests_lock_path(settings)):
-            _save_unlocked(settings, {"tasks": {}, "arm": {}})

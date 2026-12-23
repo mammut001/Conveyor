@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from conveyor.core.config import Settings
-from handlers.tools.registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 
 __all__ = [
     "DangerLevel",

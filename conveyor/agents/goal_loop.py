@@ -426,12 +426,20 @@ class GoalEngine:
 
     def _refresh_stop(self, state: GoalState) -> None:
         fresh = self.store.load(state.id)
-        if fresh is not None and fresh.status == "stopping":
-            state.status = "stopping"
+        if fresh is not None and fresh.status in ("stopping", "stopped"):
+            state.status = fresh.status
+
+    def _save_active(self, state: GoalState) -> bool:
+        """Save unless a stop was requested meanwhile; the owner's stop wins."""
+        self._refresh_stop(state)
+        if state.status in ("stopping", "stopped"):
+            return False
+        self.store.save(state)
+        return True
 
     def _stop_reason(self, state: GoalState) -> str:
         self._refresh_stop(state)
-        if state.status == "stopping":
+        if state.status in ("stopping", "stopped"):
             return "stopped"
         if self.now() >= state.deadline_dt():
             return "timeout"
@@ -452,8 +460,9 @@ class GoalEngine:
                     break
                 reason = await self._iterate(state)
         except asyncio.CancelledError:
-            # Service shutdown: leave the state "running" so resume_all continues it.
-            self.store.save(state)
+            # Service shutdown: leave the state "running" so resume_all continues it,
+            # unless the owner asked to stop in the meantime.
+            self._save_active(state)
             raise
         except Exception as exc:  # noqa: BLE001 - the loop must report, not vanish
             logger.exception("goal %s crashed", state.id)
@@ -476,12 +485,13 @@ class GoalEngine:
 
         if result.transient:
             state.iteration -= 1  # not a real attempt
-            self.store.save(state)
+            if not self._save_active(state):
+                return "stopped"
             await self._safe_notify(f"🎯 目标暂缓：{result.error or '队列繁忙'}，{TRANSIENT_RETRY_SECONDS}s 后重试。")
             await self.sleep(TRANSIENT_RETRY_SECONDS)
             return ""
         self._refresh_stop(state)
-        if state.status == "stopping":
+        if state.status in ("stopping", "stopped"):
             state.history.append({**entry, "outcome": "stopped"})
             return "stopped"  # the cancelled job is not a failure
         if not result.ok:
@@ -515,7 +525,8 @@ class GoalEngine:
         entry.update(outcome=verdict, checks_ok=all_ok, progress=state.no_progress == 0,
                      seconds=int(time.monotonic() - started), next=nxt)
         state.history.append(entry)
-        self.store.save(state)
+        if not self._save_active(state):
+            return "stopped"
 
         passed = sum(r.ok for r in checks)
         check_line = f"验收 {passed}/{len(checks)} 通过" if checks else "无固定验收"
@@ -582,6 +593,17 @@ class RecordingPort:
     async def edit_progress(self, msg: Any, placeholder_id: str, text: str) -> Any:
         self._record(text)
         return await self._inner.edit_progress(msg, placeholder_id, text)
+
+    async def deliver_final(self, msg: Any, placeholder_id: str, text: str) -> Any:
+        self._record(text)
+        return await self._inner.deliver_final(msg, placeholder_id, text)
+
+    async def send_failure(self, msg: Any, text: str) -> Any:
+        self._record(text)
+        return await self._inner.send_failure(msg, text)
+
+    async def note_queued(self, msg: Any, text: str) -> Any:
+        return await self._inner.note_queued(msg, text)
 
 
 _JOB_TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})

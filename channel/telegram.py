@@ -453,7 +453,8 @@ class TelegramChatOutbound(OutboundPort):
             return None
 
     async def edit_progress(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
-        return True
+        target_chat, _ = split_chat_thread(self.chat_id)
+        return await _edit_message_text(self.bot, target_chat, placeholder_id, text)
 
     async def reply_with_buttons(
         self,
@@ -518,27 +519,20 @@ async def send_text(
     return str(getattr(sent, "message_id", "") or "") or None
 
 
-async def edit_text(
-    update: Update, placeholder_id: Any, text: str
+async def _edit_message_text(
+    bot: Any, chat_id: Any, placeholder_id: Any, text: str
 ) -> bool:
-    """Edit an existing Telegram message in place. Returns True on
-    success, False on any failure (handler falls back to send_new).
-
-    Catches "Message is not modified" (Telegram 400) and treats it as
-    success — the wire content is already what we wanted, and short-
-    circuiting the fallback keeps progress text stable.
-    """
-    message = update.effective_message
-    chat = update.effective_chat
-    if message is None or chat is None or not placeholder_id:
+    if not placeholder_id:
+        logger.debug("edit_progress skipped: empty placeholder_id")
         return False
     try:
         pid_int = int(placeholder_id)
     except (TypeError, ValueError):
+        logger.debug("edit_progress skipped: non-numeric placeholder_id %r", placeholder_id)
         return False
     try:
-        await update.get_bot().edit_message_text(
-            chat_id=chat.id,
+        await bot.edit_message_text(
+            chat_id=chat_id,
             message_id=pid_int,
             text=truncate(text),
             disable_web_page_preview=True,
@@ -561,3 +555,20 @@ async def edit_text(
             name, msg,
         )
         return False
+
+
+async def edit_text(
+    update: Update, placeholder_id: Any, text: str
+) -> bool:
+    """Edit an existing Telegram message in place. Returns True on
+    success, False on any failure (handler falls back to send_new).
+
+    Catches "Message is not modified" (Telegram 400) and treats it as
+    success — the wire content is already what we wanted, and short-
+    circuiting the fallback keeps progress text stable.
+    """
+    message = update.effective_message
+    chat = update.effective_chat
+    if message is None or chat is None:
+        return False
+    return await _edit_message_text(update.get_bot(), chat.id, placeholder_id, text)

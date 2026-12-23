@@ -8,17 +8,18 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
-import hashlib
 import os
-from pathlib import Path
 import secrets
 import sqlite3
 import time
 
 from personal_tools.base import ToolResult
-from conveyor.browser.workflow_browser_egress import EgressAudit, private_database_path
+from conveyor.browser.browser_read_store import (
+    _connect, _db, _operator_key, _requested_url,
+)
+from conveyor.browser.workflow_browser_egress import EgressAudit
 from conveyor.browser.workflow_browser_external_approvals import ApprovalLedger
-from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied, canonical_url
+from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied
 
 TOOL_NAME = "browser.read_webpage"
 GRANT_SECONDS = 24 * 60 * 60
@@ -28,41 +29,6 @@ TEXT_LIMIT = 3000
 def enabled() -> bool:
     return (os.getenv("CONVEYOR_REAL_BROWSER") == "1"
             and os.getenv("CONVEYOR_BROWSER_EXTERNAL_READONLY") == "1")
-
-
-def _requested_url(arg: str) -> tuple[str, int, str, str]:
-    if not isinstance(arg, str) or len(arg) > 2048:
-        raise ExternalPolicyDenied("url_denied")
-    host, port, path = canonical_url(arg)
-    origin = f"https://{host}" + (f":{port}" if port != 443 else "")
-    if arg != origin + path:
-        raise ExternalPolicyDenied("url_denied")
-    return host, port, path, origin
-
-
-def _operator_key(operator_id: str) -> str:
-    if not isinstance(operator_id, str) or not operator_id or len(operator_id) > 256:
-        raise ExternalPolicyDenied("operator_denied")
-    return hashlib.sha256(operator_id.encode("utf-8")).hexdigest()
-
-
-def _db(settings) -> Path:
-    root = Path(settings.codex_memory_root) / "browser_external"
-    return private_database_path(root / "g1-agent.sqlite3")
-
-
-def _connect(settings) -> sqlite3.Connection:
-    connection = sqlite3.connect(_db(settings), timeout=3)
-    try:
-        connection.execute("""CREATE TABLE IF NOT EXISTS browser_agent_grants (
-            operator_key TEXT NOT NULL, url TEXT NOT NULL,
-            expires_at REAL NOT NULL, granted_at REAL NOT NULL,
-            PRIMARY KEY (operator_key, url)
-        )""")
-    except BaseException:
-        connection.close()
-        raise
-    return connection
 
 
 def _check_enabled() -> None:
@@ -137,6 +103,7 @@ async def read_webpage_adapter(settings, arg: str, *, operator_id: str, **_kwarg
 
 async def approve_and_read(settings, url: str, *, operator_id: str) -> str:
     """ONLY call from execute_confirmed after a bound pending action was approved."""
+    from conveyor.core.action_result import ActionResult
     try:
         _check_enabled()
         _requested_url(url)
@@ -149,8 +116,8 @@ async def approve_and_read(settings, url: str, *, operator_id: str) -> str:
                 (key, url, now + GRANT_SECONDS, now),
             )
             conn.commit()
-        return await _read_granted(settings, url, operator_id)
+        return ActionResult(await _read_granted(settings, url, operator_id), ok=True)
     except ExternalPolicyDenied as exc:
-        return f"browser denied: {exc}"
+        return ActionResult(f"browser denied: {exc}", ok=False)
     except (OSError, sqlite3.Error, TimeoutError):
-        return "browser denied: read_unavailable"
+        return ActionResult("browser denied: read_unavailable", ok=False)

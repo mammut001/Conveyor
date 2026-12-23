@@ -11,11 +11,11 @@ material never enter this module's persisted state or API payloads.
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
 
+from conveyor.core.atomic_file import write_text_atomic
 from conveyor.desktop.desktop_computer_requests import cancel_pending_computer_steps, has_claimed_computer_steps
 from conveyor.desktop.desktop_observe_requests import cancel_pending_observe_requests, has_claimed_observe_requests
 from conveyor.desktop.human_takeover import ALLOWED_REASONS, HumanTakeoverStore
@@ -42,19 +42,8 @@ def sidecar_status_path(settings: Any) -> Path:
 
 
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
     payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    old_umask = os.umask(0o077)
-    try:
-        tmp.write_text(payload, encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        os.umask(old_umask)
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
+    write_text_atomic(path, payload, mode=0o600)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

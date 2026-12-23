@@ -67,6 +67,16 @@ class ChangedFilesCacheTests(unittest.TestCase):
         self.control._changed_files(self.job("completed"))
         self.assertEqual(self.git_calls, 4)
 
+    def test_git_failures_yield_no_changed_files_instead_of_raising(self) -> None:
+        job = self.job("running")
+        for error in (
+            subprocess.TimeoutExpired(cmd="git status --short", timeout=5),
+            OSError("worktree vanished"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch("subprocess.run", side_effect=error):
+                    self.assertEqual(self.control._changed_files(job), [])
+
     def test_decide_approval_clears_the_cache(self) -> None:
         self.control._changed_files(self.job("completed"), cached=True)
         (self.worktree / "b.txt").write_text("b\n")

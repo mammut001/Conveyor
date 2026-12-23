@@ -8,12 +8,16 @@ import http.client
 import json
 import logging
 from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.error import URLError
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
@@ -414,6 +418,58 @@ class TestRoutineRunner(unittest.TestCase):
                     self.assertEqual(rec["output"], output)
                     self.assertEqual(tg_text, f"⏰ 定时任务「早报」（{label}）：\n\n{output}")
 
+    def test_feishu_delivery_outcomes(self):
+        self.settings.lark_app_id = "cli-test"
+        self.settings.lark_app_secret = "secret-test"
+        self.settings.routines_feishu_chat_id = "oc_test_chat"
+        r = routines.create_routine(
+            self.settings, name="飞书早报", schedule="0 8 * * *", prompt="总结进展",
+            deliver=["web", "feishu"],
+        )
+        answered = AsyncMock(return_value=(
+            "answered",
+            SimpleNamespace(body="一切正常", reason="", confidence="high", removed_links=0),
+        ))
+
+        async def _run(send):
+            with patch("handlers.chat.ask_chat", new=answered), \
+                 patch("conveyor.automation.routines.send_text", new=send):
+                return await routines.run_routine_now(self.settings, r["id"])
+
+        rec = asyncio.run(_run(MagicMock(return_value=True)))
+        self.assertEqual(rec["delivery"]["feishu"], "ok")
+        rec = asyncio.run(_run(MagicMock(return_value=False)))
+        self.assertEqual(rec["delivery"]["feishu"], "error: send failed")
+        rec = asyncio.run(_run(MagicMock(side_effect=URLError("no route"))))
+        self.assertEqual(rec["delivery"]["feishu"], "error: URLError")
+
+    def test_feishu_delivery_does_not_load_the_sdk(self):
+        script = f"""
+import asyncio, sys, tempfile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from conveyor.automation import routines
+
+settings = SimpleNamespace(
+    codex_memory_root=tempfile.mkdtemp(), user_timezone="America/Toronto",
+    routines_enabled=True, lark_app_id="cli-test", lark_app_secret="secret-test",
+    routines_feishu_chat_id="oc_test_chat",
+)
+r = routines.create_routine(settings, "飞书", "0 8 * * *", "p", deliver=["feishu"])
+answered = AsyncMock(return_value=("answered", SimpleNamespace(body="ok", reason="")))
+with patch("handlers.chat.ask_chat", new=answered), \\
+     patch("conveyor.automation.routines.send_text", new=AsyncMock(return_value=True)):
+    rec = asyncio.run(routines.run_routine_now(settings, r["id"]))
+assert rec["delivery"]["feishu"] == "ok", rec["delivery"]
+print("lark_oapi" in sys.modules)
+"""
+        root = Path(__file__).resolve().parents[1]
+        out = subprocess.run(
+            [sys.executable, "-c", script], cwd=root, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True,
+        ).stdout.strip().splitlines()[-1]
+        self.assertEqual(out, "False")
+
     def test_notification_text(self):
         self.assertEqual(
             routines._notification_text("早报", "ok", "一切正常"),
@@ -761,6 +817,187 @@ class TestWebAPI(unittest.TestCase):
         self.assertIsNone(get_pending(pending.token))
         clear_all_pending()
         self.assertEqual(routines.restore_routine_approvals(self.settings), 0)
+
+
+class TestRoutineClaimsAndRestarts(unittest.TestCase):
+    # 09:00 America/Toronto on 2026-10-01 (EDT) is 13:00 UTC.
+    NINE_AM = datetime(2026, 10, 1, 13, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        clear_all_pending()
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.settings = SimpleNamespace(
+            codex_memory_root=Path(self.temp_dir.name),
+            user_timezone="America/Toronto",
+            routines_enabled=True,
+        )
+        self.runner = MagicMock()
+
+    def tearDown(self):
+        clear_all_pending()
+        self.temp_dir.cleanup()
+
+    def _routine(self, name: str) -> int:
+        r = routines.create_routine(
+            self.settings,
+            name=name,
+            schedule="0 9 * * *",
+            prompt="check",
+            now=datetime(2026, 9, 30, 0, 0, tzinfo=timezone.utc),
+        )
+        conn = routines._connect(self.settings)
+        with conn:
+            conn.execute(
+                "UPDATE routines SET next_run_at = ? WHERE id = ?",
+                (self.NINE_AM.isoformat(), r["id"]),
+            )
+        conn.close()
+        return r["id"]
+
+    def _tick(self, now: datetime, on_run=None) -> list[str]:
+        """Run one scheduler pass with a fake run; return the names that ran."""
+        ran: list[str] = []
+
+        async def fake_run(settings, runner, routine, **kwargs):
+            ran.append(routine["name"])
+            if on_run:
+                on_run(routine)
+            return {"id": routine["id"], "status": "ok"}
+
+        with patch("conveyor.automation.routines.run_single_routine", new=fake_run):
+            asyncio.run(routines.run_due_routines(self.settings, self.runner, now=now))
+        return ran
+
+    def _cancel_during_second(self) -> list[int]:
+        """Three routines due at 09:00; cancel the worker while the second one runs."""
+        ids = [self._routine(name) for name in ("a", "b", "c")]
+        started = asyncio.Event()
+
+        async def fake_run(settings, runner, routine, **kwargs):
+            if routine["id"] == ids[1]:
+                started.set()
+                await asyncio.Event().wait()
+            return {"id": routine["id"], "status": "ok"}
+
+        async def main():
+            with patch("conveyor.automation.routines.run_single_routine", new=fake_run):
+                task = asyncio.create_task(
+                    routines.run_due_routines(self.settings, self.runner, now=self.NINE_AM)
+                )
+                await started.wait()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        asyncio.run(main())
+        return ids
+
+    def test_routine_paused_during_an_earlier_run_is_not_run(self):
+        first = self._routine("first")
+        second = self._routine("second")
+        ran = self._tick(
+            self.NINE_AM,
+            on_run=lambda routine: routines.pause_routine(self.settings, second) if routine["id"] == first else None,
+        )
+        self.assertEqual(ran, ["first"])
+        self.assertFalse(routines.get_routine(self.settings, second)["enabled"])
+
+    def test_routine_deleted_during_an_earlier_run_is_not_run(self):
+        first = self._routine("first")
+        second = self._routine("second")
+        ran = self._tick(
+            self.NINE_AM,
+            on_run=lambda routine: routines.delete_routine(self.settings, second) if routine["id"] == first else None,
+        )
+        self.assertEqual(ran, ["first"])
+        self.assertIsNone(routines.get_routine(self.settings, second))
+
+    def test_cancel_during_second_leaves_third_due_and_it_runs_next_tick(self):
+        ids = self._cancel_during_second()
+        self.assertIsNotNone(routines.get_routine(self.settings, ids[1])["running_since"])
+        self.assertEqual(routines.get_routine(self.settings, ids[2])["next_run_at"], self.NINE_AM.isoformat())
+        self.assertEqual(self._tick(self.NINE_AM), ["c"])
+
+    def test_interrupted_run_is_recorded_once_and_not_rerun(self):
+        ids = self._cancel_during_second()
+        restart = self.NINE_AM + timedelta(minutes=5)
+        routines.init_routine_schedules(self.settings, now=restart)
+        routines.init_routine_schedules(self.settings, now=restart)
+
+        items, _ = routines.list_inbox(self.settings)
+        interrupted = [i for i in items if i["routine_id"] == ids[1] and i["status"] == "interrupted"]
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(interrupted[0]["output"], "服务重启时中断，这次没有完成。可以手动再运行一次。")
+        routine = routines.get_routine(self.settings, ids[1])
+        self.assertIsNone(routine["last_run_at"])
+        self.assertIsNone(routine["running_since"])
+
+        self.assertEqual(self._tick(restart), ["c"])
+
+    def test_eleven_minutes_late_records_one_missed_run_and_skips_it(self):
+        r_id = self._routine("late")
+        late = self.NINE_AM + timedelta(minutes=11)
+        routines.init_routine_schedules(self.settings, now=late)
+        routines.init_routine_schedules(self.settings, now=late)
+
+        items, _ = routines.list_inbox(self.settings)
+        missed = [i for i in items if i["routine_id"] == r_id and i["status"] == "missed"]
+        self.assertEqual(len(missed), 1)
+        self.assertIn("错过了 2026-10-01 09:00 EDT 的这次任务", missed[0]["output"])
+        self.assertIsNone(routines.get_routine(self.settings, r_id)["last_run_at"])
+        self.assertEqual(self._tick(late), [])
+
+    def test_nine_minutes_late_still_runs(self):
+        self._routine("on time enough")
+        late = self.NINE_AM + timedelta(minutes=9)
+        routines.init_routine_schedules(self.settings, now=late)
+
+        items, _ = routines.list_inbox(self.settings)
+        self.assertEqual([i for i in items if i["status"] == "missed"], [])
+        self.assertEqual(self._tick(late), ["on time enough"])
+
+    def test_old_routines_db_gets_running_since_column(self):
+        path = routines.db_path(self.settings)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = sqlite3.connect(str(path))
+        old.executescript(
+            """
+            CREATE TABLE routines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                schedule_cron TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                deliver_json TEXT NOT NULL DEFAULT '["web"]',
+                origin_channel TEXT NOT NULL DEFAULT 'web',
+                origin_chat_id TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+        old.execute(
+            """
+            INSERT INTO routines (name, schedule_cron, prompt, created_at, updated_at, next_run_at)
+            VALUES ('old', '0 9 * * *', 'check', ?, ?, ?)
+            """,
+            (self.NINE_AM.isoformat(), self.NINE_AM.isoformat(), self.NINE_AM.isoformat()),
+        )
+        old.commit()
+        old.close()
+
+        routines.init_db(self.settings)
+        routines.init_db(self.settings)
+        conn = routines._connect(self.settings)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(routines)").fetchall()}
+        conn.close()
+        self.assertIn("running_since", columns)
+
+        self.assertEqual(self._tick(self.NINE_AM), ["old"])
+        self.assertIsNone(routines.get_routine(self.settings, 1)["running_since"])
 
 
 class TestChatTools(unittest.TestCase):

@@ -427,9 +427,3 @@ async def briefing_probe_adapter(settings: Settings, arg: str, **kw) -> ToolResu
     operator_id = kw.get("operator_id", "")
     return briefing_probe(settings, operator_id)
 
-
-def _local_date_str(settings: Settings, dt: datetime | None = None) -> str:
-    """Get local date string in YYYY-MM-DD format."""
-    tz = _get_user_tz(settings)
-    local_dt = (dt or datetime.now(timezone.utc)).astimezone(tz)
-    return local_dt.strftime("%Y-%m-%d")

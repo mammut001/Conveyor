@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from personal_tools.base import ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
+_TOKEN_LOCK = threading.RLock()
 
 # Default scopes: calendar read/write + contacts read
 DEFAULT_SCOPES = (
@@ -92,13 +94,14 @@ def _check_config(settings: Settings) -> str | None:
 
 def _save_token(token_data: dict, path: Path) -> None:
     """Save token JSON with chmod 600."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        pass
-    path.write_text(json.dumps(token_data, indent=2), encoding="utf-8")
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # 600
+    with _TOKEN_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
+        path.write_text(json.dumps(token_data, indent=2), encoding="utf-8")
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # 600
 
 
 def _load_token_json(path: Path) -> dict | None:
@@ -166,47 +169,48 @@ def load_credentials(settings: Settings):
         return None
 
     tok_path = _token_path(settings)
-    tok_data = _load_token_json(tok_path)
-    if tok_data is None:
-        return None
-
-    try:
-        try:
-            from google.oauth2.credentials import Credentials
-        except ImportError:
-            logger.warning("google.oauth2.credentials not available (missing cryptography?)")
+    with _TOKEN_LOCK:
+        tok_data = _load_token_json(tok_path)
+        if tok_data is None:
             return None
 
-        creds = Credentials(
-            token=tok_data.get("token"),
-            refresh_token=tok_data.get("refresh_token"),
-            token_uri=tok_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-            client_id=tok_data.get("client_id"),
-            client_secret=tok_data.get("client_secret"),
-            scopes=tok_data.get("scopes"),
-        )
-        # Refresh if expired
-        if creds.expired and creds.refresh_token:
+        try:
             try:
-                from google.auth.transport.requests import Request
-                creds.refresh(Request())
-                # Save refreshed token
-                _save_token({
-                    "token": creds.token,
-                    "refresh_token": creds.refresh_token,
-                    "token_uri": creds.token_uri,
-                    "client_id": creds.client_id,
-                    "client_secret": creds.client_secret,
-                    "scopes": list(creds.scopes or []),
-                    "expiry": creds.expiry.isoformat() if creds.expiry else "",
-                }, tok_path)
-            except Exception as exc:
-                logger.warning("Token refresh failed: %s", exc)
+                from google.oauth2.credentials import Credentials
+            except ImportError:
+                logger.warning("google.oauth2.credentials not available (missing cryptography?)")
                 return None
-        return creds
-    except Exception as exc:
-        logger.warning("Failed to load credentials: %s", exc)
-        return None
+
+            creds = Credentials(
+                token=tok_data.get("token"),
+                refresh_token=tok_data.get("refresh_token"),
+                token_uri=tok_data.get("token_uri", "https://oauth2.googleapis.com/token"),
+                client_id=tok_data.get("client_id"),
+                client_secret=tok_data.get("client_secret"),
+                scopes=tok_data.get("scopes"),
+            )
+            # Refresh if expired
+            if creds.expired and creds.refresh_token:
+                try:
+                    from google.auth.transport.requests import Request
+                    creds.refresh(Request())
+                    # Save refreshed token
+                    _save_token({
+                        "token": creds.token,
+                        "refresh_token": creds.refresh_token,
+                        "token_uri": creds.token_uri,
+                        "client_id": creds.client_id,
+                        "client_secret": creds.client_secret,
+                        "scopes": list(creds.scopes or []),
+                        "expiry": creds.expiry.isoformat() if creds.expiry else "",
+                    }, tok_path)
+                except Exception as exc:
+                    logger.warning("Token refresh failed: %s", exc)
+                    return None
+            return creds
+        except Exception as exc:
+            logger.warning("Failed to load credentials: %s", exc)
+            return None
 
 
 def start_auth_flow(settings: Settings) -> ToolResult:
@@ -335,7 +339,8 @@ def revoke_credentials(settings: Settings) -> ToolResult:
 
     # Delete local token file
     try:
-        tok_path.unlink()
+        with _TOKEN_LOCK:
+            tok_path.unlink()
         return ToolResult(ok=True, text="✅ Google OAuth token 已撤销并删除")
     except FileNotFoundError:
         return ToolResult(ok=True, text="ℹ️ token 文件已不存在")

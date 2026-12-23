@@ -94,6 +94,40 @@ def transaction(settings) -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+@contextmanager
+def read_only(settings) -> Iterator[sqlite3.Connection | None]:
+    """Read the queue file without creating it or taking a write lock."""
+    path = (Path(settings.codex_memory_root) / "state" / "job_queue.sqlite3").resolve()
+    if not path.exists():
+        yield None
+        return
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                 timeout=10.0, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA busy_timeout=10000")
+        yield connection
+    finally:
+        connection.close()
+
+
+def has_rows(settings, table: str, sql: str, params=()) -> bool:
+    """Cheap existence probe; a missing file or table means nothing is queued.
+
+    Any other error returns True so the caller's full write path runs and
+    reports it.
+    """
+    try:
+        with read_only(settings) as connection:
+            if connection is None or connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,)).fetchone() is None:
+                return False
+            return connection.execute(sql, params).fetchone() is not None
+    except sqlite3.Error:
+        return True
+
+
 def ensure_active(conn: sqlite3.Connection, *agent_ids: str) -> None:
     """Recheck archived status inside the same transaction as any mutation."""
     for agent_id in agent_ids:

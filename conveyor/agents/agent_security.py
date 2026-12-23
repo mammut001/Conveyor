@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from conveyor.core.env_flags import env_flag
+
 _AGENT = re.compile(r"^[a-z0-9]{1,32}$")
 _EVENTS = frozenset({"route", "delegate", "bind", "cancel", "deny"})
 _SCHEMA = """CREATE TABLE IF NOT EXISTS agent_security_audit (
@@ -32,7 +34,7 @@ def _kill_path(settings):
 
 def killed(settings=None) -> bool:
     # A process environment flag is the highest-priority emergency override.
-    if os.environ.get("CONVEYOR_AGENTS_KILL", "").lower() in ("1", "true", "yes", "on"):
+    if env_flag("CONVEYOR_AGENTS_KILL"):
         return True
     if settings is None or not getattr(settings, "codex_memory_root", None):
         # Static schema tests may pass partial settings objects. They have
@@ -84,10 +86,8 @@ def delegation_configured(settings):
     # Ignore the kill switch solely for authenticated emergency cancellation.
     from conveyor.agents import agent_context
     return (agent_context.enabled(settings)
-            and os.environ.get("CONVEYOR_AGENT_MAILBOX", "").lower()
-                in ("1", "true", "yes", "on")
-            and os.environ.get("CONVEYOR_AGENT_DELEGATION", "").lower()
-                in ("1", "true", "yes", "on"))
+            and env_flag("CONVEYOR_AGENT_MAILBOX")
+            and env_flag("CONVEYOR_AGENT_DELEGATION"))
 
 
 def rate_limit():

@@ -1,0 +1,93 @@
+/* ---------- Composer: one box, text on top, actions on the right ---------- */
+
+/* The form keeps the shared `composer` class (the shell's "/" shortcut looks for
+   `.stream-panel .composer textarea`); the visible box is .chat-composer-box, so
+   undo the legacy grid/box styling of .composer on this form only. Positioning
+   (pinning above a bottom nav on phones) is left to the shell. */
+.primary-interface .chat-panel-container .composer.chat-composer {
+  display: block;
+  flex: none;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  padding: 8px max(20px, calc((100% - 820px) / 2)) 14px;
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  box-shadow: none;
+}
+.primary-interface .chat-panel-container .composer.chat-composer:focus-within { border: 0; box-shadow: none; }
+.primary-interface .chat-panel-container .composer.chat-composer::after { content: none; display: none; }
+.primary-interface .chat-composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 8px 6px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 12px;
+  background: #fff;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.primary-interface .chat-composer-box:focus-within { border-color: #b45539; box-shadow: 0 0 0 3px rgba(189, 92, 64, .12); }
+.primary-interface .chat-panel-container .composer.chat-composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  max-height: calc(22px * 8 + 8px);
+  padding: 4px 4px 4px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: #1f2328;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  overflow-y: hidden;
+}
+.primary-interface .chat-panel-container .composer.chat-composer textarea::placeholder { color: #9ca3af; }
+.primary-interface .chat-composer-bar { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.primary-interface .chat-composer-hint { flex: 1; min-width: 0; color: #646b78; font-size: 12px; line-height: 1.4; }
+.primary-interface .chat-composer .chat-new-button { min-height: 32px; }
+
+.primary-interface .chat-voice-button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #646b78;
+  cursor: pointer;
+}
+.primary-interface .chat-voice-button:hover:not(:disabled) { background: #f2f4f7; color: #1f2328; }
+.primary-interface .chat-voice-button.is-recording {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  padding: 0 10px;
+  background: #fef3f2;
+  color: #b42318;
+  font-size: 13px;
+}
+.primary-interface .chat-voice-dot { width: 8px; height: 8px; border-radius: 50%; background: #b42318; animation: chat-dot 1.2s infinite ease-in-out; }
+
+.primary-interface .chat-send-button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 16px;
+  border: 1px solid #b45539;
+  border-radius: 8px;
+  background: #b45539;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary-interface .chat-send-button:hover:not(:disabled) { border-color: #a94c34; background: #a94c34; }
+.primary-interface .chat-send-button:disabled { opacity: .45; cursor: not-allowed; }
+.primary-interface :is(.chat-send-button, .chat-voice-button, .chat-composer .chat-new-button):focus-visible { outline: 2px solid #b45539; outline-offset: 2px; }

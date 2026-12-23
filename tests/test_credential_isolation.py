@@ -6,6 +6,8 @@ import http.client
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,9 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from conveyor.web import console_secrets
-from conveyor.core import subprocess_env
+from conveyor.core import secret_store, subprocess_env
 from conveyor.entrypoints.web_console import WebConsoleHandler, WebConsoleServer
+from conveyor.web import console_secrets
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestSubprocessIsolation(unittest.TestCase):
@@ -156,6 +160,30 @@ class TestSecretStore(unittest.TestCase):
         self.path.symlink_to(target)
         with self.assertRaises(console_secrets.SecretStoreError):
             console_secrets.set_secret(self.settings, "GOOD_NAME", "private")
+
+
+class TestSecretStoreAlias(unittest.TestCase):
+    def test_old_path_is_the_core_module(self):
+        self.assertIs(console_secrets, secret_store)
+        self.assertIs(console_secrets._LOCK, secret_store._LOCK)
+
+    def test_old_path_first_in_fresh_interpreter(self):
+        code = (
+            "import conveyor.web.console_secrets as old\n"
+            "from conveyor.core import secret_store\n"
+            "assert old is secret_store, old\n"
+            "assert old._LOCK is secret_store._LOCK\n"
+        )
+        env = dict(os.environ, PYTHONPATH=str(REPO_ROOT), CONVEYOR_ENV_FILE=os.devnull)
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
 
 class TestWebSecretsApi(unittest.TestCase):

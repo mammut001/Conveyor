@@ -500,11 +500,12 @@ def save_worker_check(settings: Any, result: dict[str, Any]) -> dict[str, Any]:
     worker_id = str(result.get("worker_id") or "")
     if not worker_id:
         return result
-    state = workers.load_workers_state(settings)
-    last_check = state.setdefault("last_check", {})
-    last_check[worker_id] = result
     try:
-        workers.save_workers_state(settings, state)
+        with workers.workers_state_lock(settings):
+            state = workers.load_workers_state(settings)
+            last_check = state.setdefault("last_check", {})
+            last_check[worker_id] = result
+            workers.save_workers_state(settings, state)
     except Exception as exc:  # pragma: no cover - defensive
         workers.logger.warning("Failed saving worker check for %s: %s", worker_id, type(exc).__name__)
     return result

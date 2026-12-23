@@ -115,3 +115,22 @@ class OutboundPort(Protocol):
     ) -> None:
         """Send an image file to the specified chat/user."""
         ...
+
+
+def port_defines(port: Any, method: str) -> bool:
+    """True when ``port`` (or the port it wraps via ``_inner``) defines ``method`` on its class.
+
+    Follows ``_inner`` to the underlying port so wrappers that forward optional
+    methods do not advertise methods the inner port lacks. Checks the class
+    rather than the instance so a MagicMock test double never matches.
+    """
+    seen: set[int] = set()
+    cur = port
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        inner = vars(cur).get("_inner") if hasattr(cur, "__dict__") else None
+        if inner is not None:
+            cur = inner
+            continue
+        return callable(getattr(type(cur), method, None))
+    return False

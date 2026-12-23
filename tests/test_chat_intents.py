@@ -75,11 +75,8 @@ def _start_available_executor_patches(test: unittest.TestCase) -> None:
     caps_patch.start()
     test.addCleanup(caps_patch.stop)
 
-    executor_patch = patch.object(
-        chat_intents.ags,
-        "get_executor",
-        lambda _settings, _name: _AlwaysAvailableExecutor(),
-    )
+    from tests.supervisor_patch_helpers import patch_get_executor
+    executor_patch = patch_get_executor(lambda _settings, _name: _AlwaysAvailableExecutor())
     executor_patch.start()
     test.addCleanup(executor_patch.stop)
 
@@ -761,10 +758,15 @@ class ChatIntentsFailSafeTests(unittest.TestCase):
     def test_has_pending_or_detected_intent_fails_safe_on_db_error(self) -> None:
         with tempfile.TemporaryDirectory(prefix="conveyor-ci-ro1-") as tmp:
             settings = SimpleNamespace(codex_memory_root=Path(tmp))
-            with patch.object(
-                chat_intents,
-                "_connect",
-                side_effect=OSError(30, "Read-only file system"),
+            with (
+                patch(
+                    "conveyor.agents.chat_intents._connect",
+                    side_effect=OSError(30, "Read-only file system"),
+                ),
+                patch(
+                    "conveyor.agents.intents.store._connect",
+                    side_effect=OSError(30, "Read-only file system"),
+                ),
             ):
                 with self.assertLogs(chat_intents.logger, level="ERROR") as logs:
                     self.assertFalse(chat_intents.has_pending_or_detected_intent(settings, "s", "你好"))
@@ -786,10 +788,15 @@ class ChatIntentsFailSafeTests(unittest.TestCase):
                 text="你好",
                 chat_type="p2p",
             )
-            with patch.object(
-                chat_intents,
-                "_connect",
-                side_effect=OSError(30, "Read-only file system"),
+            with (
+                patch(
+                    "conveyor.agents.chat_intents._connect",
+                    side_effect=OSError(30, "Read-only file system"),
+                ),
+                patch(
+                    "conveyor.agents.intents.store._connect",
+                    side_effect=OSError(30, "Read-only file system"),
+                ),
             ):
                 with self.assertLogs(chat_intents.logger, level="ERROR"):
                     handled = asyncio.run(chat_intents.maybe_handle_web_chat(msg, port, settings, "你好"))

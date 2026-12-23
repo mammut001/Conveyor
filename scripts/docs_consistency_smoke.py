@@ -23,7 +23,7 @@ ARCH_ZH = REPO / "docs" / "architecture.md"
 ARCH_EN = REPO / "docs" / "architecture.en.md"
 README_ZH = REPO / "README.zh.md"
 README_EN = REPO / "README.md"
-HELP_SRC = REPO / "handlers" / "commands.py"
+HELP_SRC = REPO / "handlers" / "command_groups" / "help.py"
 SECURITY = REPO / "SECURITY.md"
 CONTRIBUTING = REPO / "CONTRIBUTING.md"
 

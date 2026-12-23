@@ -33,14 +33,17 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from conveyor.core.env_flags import env_flag
+
 _LOCK = threading.RLock()
 _CURRENT = None
+HEADER_DEADLINE_SECONDS = 10.0
 
 
 def enabled(settings=None):
     if settings is not None and hasattr(settings, "egress_proxy_enabled"):
         return bool(settings.egress_proxy_enabled)
-    return os.getenv("CONVEYOR_EGRESS_PROXY", "").lower() in ("1", "true", "yes", "on")
+    return env_flag("CONVEYOR_EGRESS_PROXY")
 
 
 def allowlist(settings=None):
@@ -216,7 +219,7 @@ class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
         host, port = "", 0
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + HEADER_DEADLINE_SECONDS
             first = self._deadline_line(8193, deadline)
             if not first or len(first) > 8192:
                 raise ValueError("invalid_request")

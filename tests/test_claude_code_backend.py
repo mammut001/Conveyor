@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import faulthandler
 import io
+import json
 import os
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -12,9 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from conveyor.core.config import Settings
+from conveyor.core.redaction import redact_text
 from runner.claude_code import ClaudeCodeBackend
 from runner.providers import create_agent_backend
-from runner.types import Job, JobMode, JobState
+from runner.types import Job, JobMode, JobState, StreamedProse
 
 
 def _settings(root: Path) -> Settings:
@@ -43,6 +46,17 @@ class ClaudeCodeBackendTests(unittest.TestCase):
         })
         self.assertEqual(progress, "hello")
         self.assertEqual(result, "")
+
+    def test_text_delta_keeps_its_whitespace(self) -> None:
+        for text in (" checked", "\n\n", "  indented"):
+            with self.subTest(text=text):
+                parsed = ClaudeCodeBackend._parse_claude_event({
+                    "type": "stream_event",
+                    "event": {"delta": {"type": "text_delta", "text": text}},
+                })
+                self.assertEqual(parsed.progress, text)
+                self.assertEqual(parsed.payload, {"text": text})
+                self.assertEqual(parsed.kind, "assistant.delta")
 
     def test_thinking_delta_is_not_exposed(self) -> None:
         progress, result = ClaudeCodeBackend._claude_event({
@@ -158,6 +172,231 @@ class ClaudeCodeBackendTests(unittest.TestCase):
             self.assertNotIn("dangerous-command", log)
             self.assertNotIn("secret output", log)
             self.assertIn("🔧 Edit...", progress)
+
+    def test_streamed_delta_progress_is_marked_as_already_stored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-deltas"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "deltas = ['I', ' checked', ' the', ' login file.']\n"
+                "for piece in deltas:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                "'result': ''.join(deltas)}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-deltas", JobMode.FIX, "check", "unused", external_id="queue-1")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+            updates: list[str] = []
+
+            async def run() -> None:
+                async def on_progress(value: str) -> None:
+                    updates.append(value)
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            # The delta's event is stored by the reader, so progress() only
+            # needs the visible piece; it is flagged to skip the store.
+            self.assertEqual([str(value) for value in updates], ["I", "checked", "the", "login file."])
+            for value in updates:
+                self.assertIsInstance(value, StreamedProse)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, "I checked the login file.")
+
+    def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
+        pieces = ["先看这个密钥 ", "sk-ab", "cdefghijklmnopqrstuvwxyz0123", " 然后继续"]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-split-secret"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"pieces = {pieces!r}\n"
+                "for piece in pieces:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                f"'result': {full!r}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-split-secret", JobMode.FIX, "check", "unused", external_id="queue-2")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            async def run() -> None:
+                async def on_progress(_value: str) -> None:
+                    pass
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            conn = sqlite3.connect(_settings(root).codex_memory_root / "state" / "job_queue.sqlite3")
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM agent_events WHERE job_id = ? "
+                    "AND kind = 'assistant.delta' ORDER BY sequence",
+                    ("queue-2",),
+                ).fetchall()
+            finally:
+                conn.close()
+            stored = "".join(json.loads(row[0])["text"] for row in rows)
+            self.assertEqual(stored, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", stored)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", logged)
+
+    def test_split_secrets_never_reach_job_log(self) -> None:
+        pieces = [
+            "password: ",
+            "hunter2secret",
+            " and ghp_ABCDEFGHIJ",
+            "KLMNOPQRSTUVWXYZ0123456789",
+        ]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-log-split-secret"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"pieces = {pieces!r}\n"
+                "for piece in pieces:\n"
+                "    print(json.dumps({'type': 'stream_event', 'event': "
+                "{'delta': {'type': 'text_delta', 'text': piece}}}), flush=True)\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+                f"'result': {full!r}}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-log-split", JobMode.FIX, "check", "unused")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            async def run() -> None:
+                async def on_progress(_value: str) -> None:
+                    pass
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            raw_log = job.log_path.read_text(encoding="utf-8")
+            for fragment in ("hunter2secret", "ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ0123456789"):
+                self.assertNotIn(fragment, raw_log)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in raw_log.splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            parsed = ClaudeCodeBackend._parse_claude_event({
+                "type": "stream_event",
+                "event": {"delta": {"type": "text_delta", "text": "hunter2secret"}},
+            })
+            self.assertIsNone(ClaudeCodeBackend._safe_log_record(parsed))
+
+    def test_prose_flushes_before_tool_and_retry_progress_and_batches_deltas(self) -> None:
+        script_events = [
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Let me look at"}}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": " the config"}}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": " file."}}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "我先看一下配置文件，然后再修改登录逻辑。"}}},
+            {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 3},
+            {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "继续"}}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit", "input": {}}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude-order"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                f"for event in {script_events!r}:\n"
+                "    print(json.dumps(event, ensure_ascii=False), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            settings = _settings(root)
+            backend = ClaudeCodeBackend(settings)
+            backend.claude_bin = str(fake)
+            job = Job("job-order", JobMode.FIX, "check", "unused", external_id="queue-order")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+
+            from conveyor.agents.agent_events import emit_event
+
+            async def run() -> None:
+                async def on_progress(value: str) -> None:
+                    # Mirror handlers/jobs.py: non-StreamedProse progress is stored.
+                    if not isinstance(value, StreamedProse):
+                        emit_event(settings, "assistant.delta", str(job.external_id), {"text": value})
+                await backend._run_codex_attempt(job, on_progress)
+
+            asyncio.run(run())
+            self.assertEqual(job.return_code, 0, job.error)
+            conn = sqlite3.connect(settings.codex_memory_root / "state" / "job_queue.sqlite3")
+            try:
+                rows = conn.execute(
+                    "SELECT kind, payload_json FROM agent_events WHERE job_id = ? ORDER BY sequence",
+                    ("queue-order",),
+                ).fetchall()
+            finally:
+                conn.close()
+        deltas = [json.loads(p)["text"] for k, p in rows if k == "assistant.delta"]
+        joined = "".join(deltas)
+        self.assertEqual(
+            joined,
+            "Let me look at the config file.🔧 Read..."
+            "我先看一下配置文件，然后再修改登录逻辑。Claude retrying (1/3)…"
+            "继续🔧 Edit...",
+        )
+        # First delta flushes immediately (last_delta_emit starts at 0.0, as in
+        # Pi); the next two batch together ahead of the tool label.
+        self.assertEqual(
+            deltas,
+            [
+                "Let me look ",
+                "at the config file.",
+                "🔧 Read...",
+                "我先看一下配置文件，然后再修改登录逻辑。",
+                "Claude retrying (1/3)…",
+                "继续",
+                "🔧 Edit...",
+            ],
+        )
 
     def test_full_fix_lifecycle_isolated_until_apply_and_discard(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

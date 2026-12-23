@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from conveyor.core.action_result import ActionResult
 from conveyor.core.redaction import redact_text, truncate
 
 MEMORY_FILENAME = "MEMORY.md"
@@ -123,15 +124,15 @@ async def discard_last_job(self) -> str:
 
 async def discard_job(self, job_id: str | None, worktree_path: Path | None) -> str:
     if not worktree_path or not worktree_path.exists():
-        return "No job worktree to discard."
+        return ActionResult("No job worktree to discard.", ok=False)
 
     try:
         store, active = _active_refinement(self, worktree_path)
     except RuntimeError as exc:
-        return str(exc)
+        return ActionResult(str(exc), ok=False)
     guard = store.begin_mutation(worktree_path) if active and store is not None else None
     if guard is not None and guard.running_conflict:
-        return "A refinement job is still running in this worktree. Cancel or let it finish before Discard."
+        return ActionResult("A refinement job is still running in this worktree. Cancel or let it finish before Discard.", ok=False)
 
     closed = None
     try:
@@ -148,7 +149,7 @@ async def discard_job(self, job_id: str | None, worktree_path: Path | None) -> s
             guard.release()
 
     _emit_refinement_closed(self, closed, state="discarded", reason="discard")
-    return f"Discarded worktree for {job_id}."
+    return ActionResult(f"Discarded worktree for {job_id}.", ok=True)
 
 
 async def apply_last_job(self) -> str:
@@ -175,14 +176,14 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
     )
 
     if not worktree_path or not worktree_path.exists():
-        return "No job worktree to apply."
+        return ActionResult("No job worktree to apply.", ok=False)
     # The paths are validated first and the patch is generated afterwards; an
     # agent still writing to this worktree could slip unchecked changes in
     # between. Apply only finished jobs.
     current = getattr(self, "current_job", None)
     if (current is not None and job_id and str(getattr(current, "id", "")) == str(job_id)
             and getattr(getattr(current, "state", None), "value", "") == "running"):
-        return f"Job {job_id} is still running; wait for it to finish (or /cancel it) before applying."
+        return ActionResult(f"Job {job_id} is still running; wait for it to finish (or /cancel it) before applying.", ok=False)
     # The repository the worktree belongs to: the configured workspace, or
     # the project folder of the agent whose job this is.
     from runner.worktree import _repo_root_for, _worktree_belongs_to
@@ -191,12 +192,12 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
     # it does not know; applying there would put another repo's changes (an
     # unregistered agent folder, an edited job.json) into the wrong project.
     if not await _worktree_belongs_to(self, worktree_path, apply_root):
-        return "This worktree does not belong to a registered repository; refusing to apply."
+        return ActionResult("This worktree does not belong to a registered repository; refusing to apply.", ok=False)
 
     try:
         store, active = _active_refinement(self, worktree_path)
     except RuntimeError as exc:
-        return str(exc)
+        return ActionResult(str(exc), ok=False)
     lock_path = self.settings.codex_task_root / "locks" / "apply.lock"
     with file_lock(lock_path):
         # Acquire after apply.lock so every Apply process uses the same lock
@@ -205,21 +206,21 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
         # path rolls back, keeping the chain active.
         guard = store.begin_mutation(worktree_path) if active and store is not None else None
         if guard is not None and guard.running_conflict:
-            return "A refinement job is still running in this worktree. Wait for it to finish before Apply."
+            return ActionResult("A refinement job is still running in this worktree. Wait for it to finish before Apply.", ok=False)
 
         try:
             root_status = await self._git(
                 ["status", "--short"], cwd=apply_root, check=False
             )
             if root_status.strip():
-                return "Main workspace has uncommitted changes. I will not apply over a dirty repo."
+                return ActionResult("Main workspace has uncommitted changes. I will not apply over a dirty repo.", ok=False)
 
             tracked_result = collect_tracked_changed_files(worktree_path)
             if not tracked_result.ok:
-                return f"Refused to apply job {job_id}: could not collect changed files safely."
+                return ActionResult(f"Refused to apply job {job_id}: could not collect changed files safely.", ok=False)
             untracked_result = collect_untracked_files(worktree_path)
             if not untracked_result.ok:
-                return f"Refused to apply job {job_id}: could not collect changed files safely."
+                return ActionResult(f"Refused to apply job {job_id}: could not collect changed files safely.", ok=False)
 
             tracked_files = tracked_result.paths
             untracked_files = untracked_result.paths
@@ -232,9 +233,10 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                     worktree_path=worktree_path,
                 )
                 if not val_tracked.allowed:
-                    return (
+                    return ActionResult(
                         f"Refused to apply job {job_id}: blocked high-risk paths: "
-                        f"{val_tracked.reason}"
+                        f"{val_tracked.reason}",
+                        ok=False,
                     )
 
             if untracked_files:
@@ -245,15 +247,16 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                     worktree_path=worktree_path,
                 )
                 if not val_untracked.allowed:
-                    return (
+                    return ActionResult(
                         f"Refused to apply job {job_id}: blocked high-risk paths: "
-                        f"{val_untracked.reason}"
+                        f"{val_untracked.reason}",
+                        ok=False,
                     )
 
             validated_untracked = set(untracked_files)
             memory_pathspec = f":(exclude){MEMORY_FILENAME}"
             if not tracked_files and not untracked_files:
-                return f"Job {job_id} has no changes to apply."
+                return ActionResult(f"Job {job_id} has no changes to apply.", ok=False)
 
             patch = await self._git(
                 ["diff", "--binary", "HEAD", "--", ".", memory_pathspec],
@@ -268,11 +271,11 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                 target = apply_root / relative
                 source = worktree_path / relative
                 if target.exists() or target.is_symlink():
-                    return f"Refused to apply job {job_id}: untracked target exists: {relative}"
+                    return ActionResult(f"Refused to apply job {job_id}: untracked target exists: {relative}", ok=False)
                 if root_real not in target.parent.resolve().parents and target.parent.resolve() != root_real:
-                    return f"Refused to apply job {job_id}: unsafe target parent: {relative}"
+                    return ActionResult(f"Refused to apply job {job_id}: unsafe target parent: {relative}", ok=False)
                 if tree_real not in source.parent.resolve().parents and source.parent.resolve() != tree_real:
-                    return f"Refused to apply job {job_id}: unsafe source parent: {relative}"
+                    return ActionResult(f"Refused to apply job {job_id}: unsafe source parent: {relative}", ok=False)
 
             async def _apply_patch(*, reverse: bool = False, check_only: bool = False):
                 flags = ["--binary"]
@@ -304,10 +307,10 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                     ["status", "--short"], cwd=apply_root, check=False
                 )
                 if root_status_pre.strip():
-                    return "Main workspace has uncommitted changes. I will not apply over a dirty repo."
+                    return ActionResult("Main workspace has uncommitted changes. I will not apply over a dirty repo.", ok=False)
                 code, detail = await _apply_patch(check_only=True)
                 if code != 0:
-                    return f"Refused to apply job {job_id}: preflight patch failed: {detail}"
+                    return ActionResult(f"Refused to apply job {job_id}: preflight patch failed: {detail}", ok=False)
 
             patch_applied = False
             copied_paths: list[str] = []
@@ -341,9 +344,10 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                     closed = guard.close(state="applied", reason=f"applied from {job_id}")
                     guard = None
                 _emit_refinement_closed(self, closed, state="applied", reason="apply")
-                return (
+                return ActionResult(
                     f"Applied {job_id}. Copied {copied} new files. Review main repo before committing.\n\n"
-                    f"Workspace status:\n{safe_summary}"
+                    f"Workspace status:\n{safe_summary}",
+                    ok=True,
                 )
             except (Exception, asyncio.CancelledError) as exc:
                 # CancelledError is not a normal Exception on Python 3.11.
@@ -380,14 +384,16 @@ async def _apply_job_locked(self, job_id: str | None, worktree_path: Path | None
                         )
                     raise
                 if rollback.startswith("FAILED") or not untracked_rollback_ok:
-                    return (
+                    return ActionResult(
                         f"Apply failed for {job_id}; tracked rollback: {rollback}; "
                         f"untracked cleanup: {'ok' if untracked_rollback_ok else 'FAILED'}. "
-                        "Main workspace requires manual review before retrying."
+                        "Main workspace requires manual review before retrying.",
+                        ok=False,
                     )
-                return (
+                return ActionResult(
                     f"Apply failed for {job_id}: {type(exc).__name__}. "
-                    f"Rollback: {rollback}. Refinement remains open."
+                    f"Rollback: {rollback}. Refinement remains open.",
+                    ok=False,
                 )
         finally:
             if guard is not None:

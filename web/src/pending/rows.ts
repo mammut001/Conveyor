@@ -5,6 +5,34 @@ export type PendingActionKind = 'approve' | 'reject' | 'open' | 'reply'
 
 export type PendingAction = { kind: PendingActionKind; label: '批准' | '拒绝' | '去看' | '回复' }
 
+/** The browser form the server will submit, as the server sent it. */
+export type PendingG3Preview = {
+  url: string
+  method: string
+  target: string
+  fields: [string, string][]
+  screenshot: string
+  hash: string
+}
+
+/** An outbound draft: decided through the draft endpoint, never /approve. */
+export type PendingDraftCard = {
+  toolName: string
+  draft: Record<string, string>
+  hash: string
+  /** The server's own value, epoch seconds or an ISO string. */
+  expiresAt?: number | string
+  saveOnly: boolean
+  repoEditable: boolean
+}
+
+export type PendingDetail = {
+  label: string
+  value: string
+  /** Shown in a block that scrolls, instead of one clipped line. */
+  long?: boolean
+}
+
 export type PendingRow = {
   key: string
   source: PendingSource
@@ -24,6 +52,16 @@ export type PendingRow = {
   goalId?: string
   repoId?: string
   browserId?: string
+  /** browser.g3_dispatch only: the exact form the server holds. */
+  preview?: PendingG3Preview
+  /** A read-only incident: the outcome is unknown, so nothing may be approved or retried. */
+  reconciliation?: boolean
+  /** Why 批准 cannot be pressed, when the preview is missing or unreadable. */
+  approveBlocked?: string
+  /** draft_card rows: send / deny through /api/approval-inbox/<id>/draft. */
+  draftCard?: PendingDraftCard
+  /** Anything else the API said, reachable from the row. */
+  extra?: PendingDetail[]
 }
 
 const CJK = /[\u3400-\u9fff]/
@@ -118,6 +156,101 @@ const APPROVAL_WHO: Record<string, string> = {
   chat: '对话', routine: '定时任务', webhook: '外部通知', job: '任务', telegram: 'Telegram', feishu: '飞书',
 }
 
+const DETAIL_LABELS: Record<string, string> = {
+  kind: '类型', action: '操作', job_id: '任务编号', tool_name: '工具', danger: '风险',
+  arg: '参数', draft: '草稿', routine_id: '定时任务编号', session_id: '会话',
+  source: '来源', origin_channel: '来源渠道', redacted: '已遮盖', editable: '可编辑',
+  expires_at: '过期时间',
+}
+
+const DETAIL_VALUES: Record<string, Record<string, string>> = {
+  action: { apply: '应用改动', discard: '放弃改动' },
+  danger: { write: '会写入', write_safe: '安全写入' },
+  kind: { tool: '工具', job: '任务', relay: '中继', reconciliation: '结果不确定' },
+}
+
+/** A draft field keeps its Chinese name when 查看详情 shows it. */
+const DRAFT_LABELS: Record<string, string> = {
+  to: '收件人', cc: '抄送', bcc: '密送', subject: '主题', body: '正文',
+  repo: '仓库', number: '编号', title: '标题', payload: '内容',
+}
+
+/** Preview the server will submit. Values are shown exactly as sent, masked ones stay masked. */
+function g3Preview(item: Record<string, unknown>): PendingG3Preview | null {
+  const raw = asRecord(item.g3_preview)
+  const hash = typeof item.g3_hash === 'string' ? item.g3_hash : ''
+  const screenshot = typeof item.g3_screenshot === 'string' ? item.g3_screenshot : ''
+  if (!raw || !hash || !screenshot) return null
+  const fields = Array.isArray(raw.fields)
+    ? raw.fields.filter(Array.isArray).map(pair => [String(pair[0] ?? ''), String(pair[1] ?? '')] as [string, string])
+    : []
+  return {
+    url: String(raw.url || ''),
+    method: String(raw.method || ''),
+    target: String(raw.target || ''),
+    fields,
+    screenshot,
+    hash,
+  }
+}
+
+function draftCardOf(item: Record<string, unknown>): PendingDraftCard | null {
+  const draft = asRecord(item.draft)
+  const hash = typeof item.draft_hash === 'string' ? item.draft_hash : ''
+  if (!draft || !hash) return null
+  const values: Record<string, string> = {}
+  for (const [name, value] of Object.entries(draft)) values[name] = String(value ?? '')
+  return {
+    toolName: String(item.tool_name || ''),
+    draft: values,
+    hash,
+    expiresAt: typeof item.expires_at === 'number' || typeof item.expires_at === 'string' ? item.expires_at : undefined,
+    saveOnly: item.save_only === true,
+    repoEditable: item.repo_editable === true,
+  }
+}
+
+function formatDetailTime(value: unknown): string {
+  const ms = timeMs(value)
+  if (!ms) return ''
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** Everything the API said that the row does not already show. */
+function otherDetails(item: Record<string, unknown>, withDraft: boolean): PendingDetail[] {
+  const skip = new Set([
+    'id', 'summary', 'created_at', 'g3_preview', 'g3_hash', 'g3_screenshot',
+    'draft_hash', 'draft_card', 'save_only', 'repo_editable',
+  ])
+  const details: PendingDetail[] = []
+  const add = (label: string, text: string) => {
+    if (!text.trim()) return
+    details.push({ label, value: text, long: text.includes('\n') || text.length > 60 })
+  }
+  for (const [name, value] of Object.entries(item)) {
+    if (skip.has(name) || value == null || value === '') continue
+    if (name === 'draft') {
+      // A draft card shows every field as an editable input, so only list a plain draft here.
+      const draft = asRecord(value)
+      if (!draft || withDraft) continue
+      for (const [field, fieldValue] of Object.entries(draft)) {
+        if (fieldValue == null || fieldValue === '') continue
+        add(DRAFT_LABELS[field] || field, String(fieldValue))
+      }
+      continue
+    }
+    if (typeof value === 'object') continue
+    const text = typeof value === 'boolean'
+      ? (value ? '是' : '否')
+      : name.endsWith('_at')
+        ? (formatDetailTime(value) || String(value))
+        : String(value)
+    add(DETAIL_LABELS[name] || name, DETAIL_VALUES[name]?.[text] || text)
+  }
+  return details
+}
+
 export function rowsFromApprovals(items: unknown): PendingRow[] {
   const rows: PendingRow[] = []
   for (const item of asList(items)) {
@@ -125,7 +258,19 @@ export function rowsFromApprovals(items: unknown): PendingRow[] {
     if (!id) continue
     const source = String(item.source || '')
     const who = String(item.routine_name || APPROVAL_WHO[source] || '一项操作')
-    const said = spoken(String(item.summary || item.tool_name || ''), '有一项操作等你确认。')
+    const card = draftCardOf(item)
+    const preview = g3Preview(item)
+    // A reconciliation incident may already have gone out, so it is read-only: no 批准 / 拒绝.
+    const reconciliation = item.kind === 'reconciliation'
+    const summary = String(item.summary || '')
+    // The server's warning is English; the row speaks Chinese and keeps the original in 技术细节.
+    const said = reconciliation
+      ? { line: '结果不确定，请到对方那里核对，不要重试。', technical: CJK.test(summary) ? undefined : clip(summary, 180) || undefined }
+      : spoken(summary || String(item.tool_name || ''), '有一项操作等你确认。')
+    // The server checks the hash and the screenshot before it submits, so 批准 needs both.
+    const blocked = !reconciliation && item.tool_name === 'browser.g3_dispatch' && !preview
+      ? '预览数据缺失，不能批准；请拒绝后重新准备。'
+      : undefined
     rows.push({
       key: `approval:${id}`,
       source: 'approval',
@@ -135,10 +280,16 @@ export function rowsFromApprovals(items: unknown): PendingRow[] {
       technical: said.technical,
       at: timeMs(item.created_at),
       open: true,
-      primary: { kind: 'approve', label: '批准' },
-      secondary: { kind: 'reject', label: '拒绝' },
+      reconciliation,
+      // A draft card carries its own 发送 / 拒绝发送 buttons and its own endpoint.
+      primary: card || reconciliation ? undefined : { kind: 'approve', label: '批准' },
+      secondary: card || reconciliation ? undefined : { kind: 'reject', label: '拒绝' },
       domId: `pwa-review-${id}`,
       approvalId: id,
+      preview: preview || undefined,
+      approveBlocked: blocked,
+      draftCard: card || undefined,
+      extra: otherDetails(item, Boolean(card)),
     })
   }
   return rows
@@ -222,7 +373,8 @@ export function splitRows(rows: PendingRow[]): { open: PendingRow[]; history: Pe
 /** Force rows the user already handled into 历史, and keep ones the server dropped. */
 export function applyHandled(live: PendingRow[], handled: PendingRow[]): PendingRow[] {
   const outcomes = new Map(handled.map(row => [row.key, row.outcome || '已处理']))
-  const merged = live.map(row => outcomes.has(row.key)
+  // A live reconciliation incident means the outcome is uncertain; never hide it behind an earlier click.
+  const merged = live.map(row => outcomes.has(row.key) && !row.reconciliation
     ? { ...row, open: false, outcome: outcomes.get(row.key), primary: undefined, secondary: undefined }
     : row)
   const keys = new Set(merged.map(row => row.key))

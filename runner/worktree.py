@@ -472,6 +472,58 @@ async def cleanup_job_worktree(self, job: Job) -> None:
     await self._remove_worktree(job.worktree_path)
 
 
+def _protected_worktree_paths(self, *, fail_on_scan_error: bool = False) -> set[Path]:
+    """Resolved worktree paths referenced by live jobs or recorded job metadata."""
+    protected_paths: set[Path] = set()
+
+    if hasattr(self, "_last_worktree_path"):
+        try:
+            last_wt = self._last_worktree_path()
+            if last_wt:
+                protected_paths.add(Path(last_wt).resolve())
+        except Exception:
+            pass
+    if getattr(self, "last_job", None) and getattr(self.last_job, "worktree_path", None):
+        protected_paths.add(Path(self.last_job.worktree_path).resolve())
+
+    if hasattr(self, "job_records"):
+        try:
+            records = self.job_records(10000)
+        except Exception:
+            if fail_on_scan_error:
+                raise
+            records = ()
+        for record in records:
+            # Any job whose metadata still exists may be awaiting
+            # /diff, /apply or /discard, so its worktree is referenced.
+            if record.worktree_path:
+                try:
+                    protected_paths.add(Path(record.worktree_path).resolve())
+                except OSError:
+                    pass
+
+    if getattr(self, "current_job", None) and getattr(self.current_job, "worktree_path", None):
+        protected_paths.add(Path(self.current_job.worktree_path).resolve())
+
+    return protected_paths
+
+
+def _open_refinement_store(self):
+    from conveyor.core.refinement_store import RefinementStore
+
+    return RefinementStore(self.settings)
+
+
+def _has_active_refinement(store, path: Path) -> bool:
+    """True when *path* has an active refinement chain or the lookup fails."""
+    if store is None:
+        return False
+    try:
+        return store.active_for_worktree(path) is not None
+    except Exception:
+        return True
+
+
 async def reconcile_orphans(
     self,
     *,
@@ -479,7 +531,6 @@ async def reconcile_orphans(
     ttl_seconds: int = 24 * 3600,
 ) -> dict:
     import logging
-    from conveyor.core.refinement_store import RefinementStore
 
     logger = logging.getLogger("conveyor.worktree")
 
@@ -495,34 +546,11 @@ async def reconcile_orphans(
     if not worktrees_root.exists() or not worktrees_root.is_dir():
         return {"orphans": [], "removed": [], "dry_run": dry_run}
 
-    protected_paths: set[Path] = set()
-
-    if hasattr(self, "_last_worktree_path"):
-        try:
-            last_wt = self._last_worktree_path()
-            if last_wt:
-                protected_paths.add(Path(last_wt).resolve())
-        except Exception:
-            pass
-    if getattr(self, "last_job", None) and getattr(self.last_job, "worktree_path", None):
-        protected_paths.add(Path(self.last_job.worktree_path).resolve())
-
-    if hasattr(self, "job_records"):
-        try:
-            for record in self.job_records(10000):
-                # Any job whose metadata still exists may be awaiting
-                # /diff, /apply or /discard, so its worktree is referenced.
-                if record.worktree_path:
-                    protected_paths.add(Path(record.worktree_path).resolve())
-        except Exception:
-            pass
-
-    if getattr(self, "current_job", None) and getattr(self.current_job, "worktree_path", None):
-        protected_paths.add(Path(self.current_job.worktree_path).resolve())
+    protected_paths = _protected_worktree_paths(self)
 
     store = None
     try:
-        store = RefinementStore(self.settings)
+        store = _open_refinement_store(self)
     except Exception:
         pass
 
@@ -556,12 +584,8 @@ async def reconcile_orphans(
         if resolved_child in protected_paths or child in protected_paths:
             continue
 
-        if store is not None:
-            try:
-                if store.active_for_worktree(child) is not None:
-                    continue
-            except Exception:
-                continue
+        if _has_active_refinement(store, child):
+            continue
 
         try:
             mtime = child.stat().st_mtime

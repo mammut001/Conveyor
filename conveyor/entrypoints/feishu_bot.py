@@ -27,9 +27,10 @@ from channel.auth import is_allowed
 from channel.feishu import FeishuOutbound, fetch_reply, inbound_from_event
 from channel.feishu_cards import action_to_command, extract_card_action
 from channel.feishu_audio import audio_enabled, handle_audio, is_audio_message
+from channel import feishu_live
 from channel.types import InboundMessage
 from conveyor.core.config import load_feishu_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from handlers.context import is_addressed_to_bot
 from handlers.tools.runner import cancel_pending, execute_confirmed
 from conveyor.core.logging_setup import configure_logging
@@ -210,13 +211,11 @@ def _stale_card_job(runner: Any, inbound: Any, action: str, card_job_id: Any) ->
 # ---- Shared channel holder -------------------------------------------------
 
 # FeishuChannel is created in main(); the card callback handler is
-# registered before the channel is connected, so we expose the
-# channel through a module-level holder for late binding.
-_channel_holder: dict[str, Any] = {}
-
-
+# registered before the channel is connected, so the channel is exposed
+# through channel.feishu_live for late binding. It lives outside this
+# entrypoint so importing it elsewhere never re-runs the entrypoint.
 def _get_channel() -> Any:
-    return _channel_holder.get("channel")
+    return feishu_live.get_channel()
 
 
 class ConfigurationError(RuntimeError):
@@ -241,7 +240,7 @@ async def main() -> None:
         app_id=settings.lark_app_id,
         app_secret=settings.lark_app_secret,
     )
-    _channel_holder["channel"] = channel
+    feishu_live.set_channel(channel)
     port = FeishuOutbound(channel)
 
     async def on_message(msg) -> None:

@@ -149,14 +149,15 @@ async def browse_site_adapter(settings, arg, *, operator_id, **_kwargs):
 
 async def approve_and_browse(settings, arg, *, operator_id):
     """ONLY execute from the confirmed approval-inbox action."""
+    from conveyor.core.action_result import ActionResult
     try:
         if not enabled():
             raise ExternalPolicyDenied("g2_disabled")
         url, actions = _input(arg)
         from personal_tools.browser_approval_scope import grant_confirmed
         grant_confirmed(settings, operator_id, url, actions)
-        return await _browse_granted(settings, arg, operator_id)
+        return ActionResult(await _browse_granted(settings, arg, operator_id), ok=True)
     except ExternalPolicyDenied as exc:
-        return f"browser denied: {exc}"
+        return ActionResult(f"browser denied: {exc}", ok=False)
     except (OSError, sqlite3.Error, TimeoutError):
-        return "browser denied: g2_unavailable"
+        return ActionResult("browser denied: g2_unavailable", ok=False)

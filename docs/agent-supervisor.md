@@ -226,7 +226,7 @@ python3 scripts/seed_antigravity_supervisor_skill.py --state-dir /tmp/isolated-s
 
 ## Web API, 202 Dispatch & Cancellation UI
 
-Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor_service.py`). The worker claims queued tasks and runs `run_supervisor_flow`, at most 2 flows at a time:
+Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor/service/` (`conveyor/agents/supervisor_service.py` still imports)). The worker claims queued tasks and runs `run_supervisor_flow` (实现在 `conveyor/agents/supervisor/runtime/`，`conveyor/agents/agent_supervisor.py` 仍可导入), at most 2 flows at a time:
 
 - `POST /api/supervisor/tasks`: Creates a task in `pending_dispatch`.
 - `POST /api/supervisor/tasks/<id>/dispatch`: Claims the task, acquires worktree lock, and enqueues supervisor execution. Returns `202 Accepted`:
@@ -507,7 +507,9 @@ Rules (all enforced in code, each failure is a blocker with a Chinese message):
    git config is never touched); (b) nothing ahead → `409 nothing_to_merge`; (c) in the main checkout
    `git merge --no-ff --no-verify --no-edit -m "合并 <source_branch>（Conveyor）" <source_branch>` — on a
    non-zero exit the merge is aborted, the main checkout is verified back at its previous HEAD and clean, and
-   `409 merge_conflict` is returned together with the conflicting paths; (d) an audit row is written to
+   `409 merge_conflict` is returned together with the conflicting paths — or, when git reported no conflicting
+   path (an untracked file in the way, a lock, …), the matching honest code (`target_untracked_files`,
+   `merge_failed` with git's first line); (d) an audit row is written to
    `supervisor_merges` (`id`, `worktree_id`, `repo_id`, `source_branch`, `target_branch`, `merge_commit`,
    `created_at`) in `supervisor_web.sqlite3`.
 8. Merges are serialized per repository (module-level lock registry) and hold the worktree's runtime lock for

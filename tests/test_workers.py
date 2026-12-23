@@ -174,6 +174,82 @@ def _make_msg(text: str = "test task"):
     )
 
 
+class _WaitLock:
+    """Counts threads inside the context, including one blocked on acquire."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._meta = threading.Lock()
+        self.inside = 0
+        self.second_inside = threading.Event()
+
+    def __enter__(self) -> "_WaitLock":
+        with self._meta:
+            self.inside += 1
+            if self.inside >= 2:
+                self.second_inside.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._lock.release()
+        finally:
+            with self._meta:
+                self.inside -= 1
+
+
+def _detection_row(auth: str = "ok") -> dict:
+    return {"installed": True, "version": "1", "path": "/bin/x", "auth": auth}
+
+
+def _overlapping_detect(force_second: bool) -> tuple[list[str], dict, dict]:
+    """Two detect_all_workers calls that overlap. The first holds the probe lock."""
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+    errors: list[str] = []
+    results: dict[str, dict] = {}
+    in_probe = threading.Event()
+    proxy = _WaitLock()
+    original_lock = workers._detection_lock
+    workers._detection_lock = proxy
+
+    def fake(worker_def: dict) -> dict:
+        in_probe.set()
+        if not proxy.second_inside.wait(2):
+            errors.append("second caller did not wait for the in-flight probe")
+        with calls_lock:
+            calls.append(worker_def["id"])
+        return _detection_row()
+
+    def run(slot: str, force: bool) -> None:
+        try:
+            results[slot] = workers.detect_all_workers(force=force)
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    first = threading.Thread(target=run, args=("first", False), daemon=True)
+    second = threading.Thread(target=run, args=("second", force_second), daemon=True)
+    try:
+        with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+            first.start()
+            if not in_probe.wait(2):
+                errors.append("first probe did not start")
+            second.start()
+            first.join(2)
+            second.join(2)
+            if first.is_alive() or second.is_alive():
+                errors.append("detect_all_workers did not finish")
+    finally:
+        proxy.second_inside.set()
+        first.join(2)
+        second.join(2)
+        workers._detection_lock = original_lock
+    if errors:
+        raise AssertionError("; ".join(errors))
+    return calls, results["first"], results["second"]
+
+
 class WorkerUnitTests(unittest.TestCase):
     def setUp(self) -> None:
         workers.clear_detection_cache()
@@ -400,6 +476,199 @@ class WorkerUnitTests(unittest.TestCase):
         workers.detect_all_workers(force=True)
         self.assertGreater(mock_run.call_count, initial_calls)
 
+    def _stale_cache(self) -> dict:
+        old = {"old": {"installed": True, "version": "0", "path": "/bin/old", "auth": "ok"}}
+        workers._detection_cache = old
+        workers._detection_cached_at = time.time() - 120
+        return old
+
+    def _wait_refresh_done(self) -> None:
+        deadline = time.time() + 2
+        while workers._detection_refreshing and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(workers._detection_refreshing)
+
+    def test_stale_ok_serves_old_cache_and_refreshes_once_in_background(self) -> None:
+        old = self._stale_cache()
+        release = threading.Event()
+        calls: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            calls.append(worker_def["id"])
+            release.wait(2)
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                first = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                second = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                self.assertIs(first, old)
+                self.assertIs(second, old)
+                release.set()
+                self._wait_refresh_done()
+        finally:
+            release.set()
+        self.assertEqual(sorted(calls), sorted(item["id"] for item in workers.CATALOG))
+        self.assertNotIn("old", workers._detection_cache)
+
+    def test_stale_ok_is_opt_in(self) -> None:
+        old = self._stale_cache()
+        fresh = {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+        with patch("conveyor.agents.workers.detect_worker", return_value=fresh):
+            result = asyncio.run(workers.async_detect_all_workers())
+        self.assertIsNot(result, old)
+        self.assertNotIn("old", result)
+
+    def test_stale_ok_with_an_empty_cache_probes_and_waits(self) -> None:
+        fresh = {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+        with patch("conveyor.agents.workers.detect_worker", return_value=fresh):
+            result = asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+        self.assertEqual(set(result), {item["id"] for item in workers.CATALOG})
+
+    def test_background_refresh_started_before_a_clear_does_not_write_back(self) -> None:
+        self._stale_cache()
+        release = threading.Event()
+        started = threading.Event()
+
+        def fake(worker_def: dict) -> dict:
+            started.set()
+            release.wait(2)
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": "ok"}
+
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                asyncio.run(workers.async_detect_all_workers(stale_ok=True))
+                self.assertTrue(started.wait(2))
+                workers.clear_detection_cache()
+                release.set()
+                self._wait_refresh_done()
+        finally:
+            release.set()
+        self.assertEqual(workers._detection_cache, {})
+
+    def test_detect_all_workers_probes_in_parallel_and_keeps_catalog_order(self) -> None:
+        ids = [item["id"] for item in workers.CATALOG]
+        started = {wid: threading.Event() for wid in ids}
+        go = {wid: threading.Event() for wid in ids}
+        finished = {wid: threading.Event() for wid in ids}
+        errors: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            wid = worker_def["id"]
+            started[wid].set()
+            if not go[wid].wait(2):
+                errors.append(f"not released: {wid}")
+            finished[wid].set()
+            return {"installed": False, "version": None, "path": None, "auth": "unknown"}
+
+        def release() -> None:
+            # Finish last-to-first so completion order is not catalog order.
+            for wid in reversed(ids):
+                if not started[wid].wait(2):
+                    errors.append(f"did not start: {wid}")
+                    for event in go.values():
+                        event.set()
+                    return
+                go[wid].set()
+                if not finished[wid].wait(2):
+                    errors.append(f"did not finish: {wid}")
+                    for event in go.values():
+                        event.set()
+                    return
+
+        releaser = threading.Thread(target=release, daemon=True)
+        releaser.start()
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                result = workers.detect_all_workers()
+        finally:
+            for event in go.values():
+                event.set()
+            releaser.join(2)
+        self.assertFalse(releaser.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(list(result), ids)
+
+    def test_concurrent_callers_share_one_probe(self) -> None:
+        calls, first, second = _overlapping_detect(force_second=False)
+        ids = [item["id"] for item in workers.CATALOG]
+        self.assertEqual(len(calls), len(ids))
+        self.assertEqual(list(first), ids)
+        self.assertEqual(first, second)
+
+    def test_force_probes_again_after_waiting_for_the_lock(self) -> None:
+        calls, first, second = _overlapping_detect(force_second=True)
+        ids = [item["id"] for item in workers.CATALOG]
+        self.assertEqual(len(calls), 2 * len(ids))
+        self.assertEqual(list(first), ids)
+        self.assertEqual(list(second), ids)
+
+    def test_clear_during_probe_does_not_cache_needs_login(self) -> None:
+        ids = [item["id"] for item in workers.CATALOG]
+        entered = 0
+        entered_lock = threading.Lock()
+        all_in = threading.Event()
+        release = threading.Event()
+        errors: list[str] = []
+
+        def fake(worker_def: dict) -> dict:
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                current = entered
+                if current == len(ids):
+                    all_in.set()
+            if current <= len(ids):
+                if not release.wait(2):
+                    errors.append("probe was not released")
+                auth = "needs_login"
+            else:
+                auth = "ok"
+            return {"installed": True, "version": "1", "path": "/bin/x", "auth": auth}
+
+        holder: dict = {}
+
+        def poll() -> None:
+            try:
+                holder["first"] = workers.detect_all_workers()
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        poller = threading.Thread(target=poll, daemon=True)
+        clearer: threading.Thread | None = None
+        try:
+            with patch("conveyor.agents.workers.detect_worker", side_effect=fake):
+                poller.start()
+                self.assertTrue(all_in.wait(2), "probe did not start")
+                clear_done = threading.Event()
+
+                def do_clear() -> None:
+                    workers.clear_detection_cache()
+                    clear_done.set()
+
+                clearer = threading.Thread(target=do_clear, daemon=True)
+                clearer.start()
+                self.assertTrue(
+                    clear_done.wait(2),
+                    "clear_detection_cache blocked on the in-flight probe",
+                )
+                release.set()
+                poller.join(2)
+                self.assertFalse(poller.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(holder["first"][ids[0]]["auth"], "needs_login")
+                self.assertEqual(workers._detection_cache, {})
+                second = workers.detect_all_workers()
+                self.assertEqual([second[wid]["auth"] for wid in ids], ["ok"] * len(ids))
+                cached_calls = entered
+                self.assertEqual(workers.detect_all_workers(), second)
+                self.assertEqual(entered, cached_calls)
+        finally:
+            release.set()
+            poller.join(2)
+            if clearer is not None:
+                clearer.join(2)
+
     def test_real_agy_quota_message(self) -> None:
         # Captured from a real agy run that ran out of quota (2026-11-08).
         text = ("error: Individual quota reached. Please upgrade your subscription to "
@@ -435,6 +704,70 @@ class WorkerUnitTests(unittest.TestCase):
         # Non-quota error
         self.assertIsNone(workers.classify_failure("SyntaxError: invalid syntax on line 12"))
         self.assertIsNone(workers.classify_failure("Process exited with code 1"))
+
+    def test_real_cli_quota_messages_are_quota(self) -> None:
+        # The wordings the worker CLIs really print once a provider is out of
+        # quota. Missing any of them leaves the worker uncooled, so the pool
+        # picks it again and fails the same way.
+        table = [
+            # agy
+            "You've reached your quota limit. Resets 3:00 PM.",
+            "You've reached your %s quota limit.",
+            "You have exhausted your quota on this model.",
+            "Quota limit reached",
+            # Claude Code
+            "API Error: Request rejected (429)",
+            # Pi
+            "模型服务额度已用完（stepfun）: 402 You exceeded your current quota",
+            # OpenAI-style providers
+            "429 You exceeded your current quota, please check your plan and billing details.",
+            "insufficient_quota",
+            "429 status code (no body)",
+            "status code 429",
+            "last status: 429",
+            "HTTP/1.1 429",
+            "error 429",
+            "429 high demand",
+            # rate limit wordings and error codes
+            "Error: rate limit reached, retry later",
+            "provider said rate-limit",
+            "you are being rate limited",
+            "rate_limit_error",
+            "rate_limit_exceeded",
+            "rate_limited",
+        ]
+        for text in table:
+            result = workers.classify_failure(text)
+            self.assertIsNotNone(result, text)
+            self.assertEqual(result[0], "quota", text)
+
+    def test_bare_number_and_word_are_not_quota(self) -> None:
+        # A 429 inside other text and "quota" inside a file name are ordinary failures.
+        table = [
+            ("AssertionError: expected 3 at line 1429", False),
+            ("FAILED tests/test_quota.py::test_x", False),
+            ("error: quota.py failed on line 4290", False),
+            ("traceback at sup-1798016646-429abc/worktree", False),
+            ("FAILED tests/test_rate_limit.py::test_x", False),
+            ("handlers/rate_limit.py:12: AssertionError", False),
+            ("tests/test_rate_limited.py::test_backoff", False),
+            ("moderate limit was too low", False),
+            ("HTTP 429", True),
+            ("status 429", True),
+            ("429 Too Many Requests", True),
+            ("OpenAI: rate limit reached", True),
+            ("quota exceeded", True),
+            ("quota exhausted", True),
+            ("quota reached", True),
+            ("usage limit reached", True),
+        ]
+        for text, expected in table:
+            result = workers.classify_failure(text)
+            if expected:
+                self.assertIsNotNone(result, text)
+                self.assertEqual(result[0], "quota", text)
+            else:
+                self.assertIsNone(result, text)
 
     def test_state_persistence_and_cooling(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -504,6 +837,60 @@ class WorkerUnitTests(unittest.TestCase):
                 self.assertEqual(workers.pick_worker(settings)["id"], "grok")
                 workers.mark_cooling(settings, "grok", reset_seconds=300)
                 self.assertIsNone(workers.pick_worker(settings))
+
+    def test_install_timeout_with_bytes_output_reports_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            exc = subprocess.TimeoutExpired(cmd=["npm", "install", "-g", "@openai/codex"], timeout=300)
+            exc.stdout = b"added 1 package\n"
+            exc.stderr = b"warning: deprecated\n"
+            with patch("subprocess.run", side_effect=exc):
+                result = workers.install_worker(settings, "codex")
+            self.assertFalse(result["ok"])
+            self.assertIn("Command timed out after 300s", result["output"])
+            self.assertIn("added 1 package", result["output"])
+
+    def test_cooling_mark_and_threshold_save_do_not_lose_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            workers.set_worker_threshold(settings, "codex", 90)
+            real_load = workers.load_workers_state
+            inside_write = threading.Event()
+            release = threading.Event()
+            saver_done = threading.Event()
+
+            def parked_load(settings_arg):
+                state = real_load(settings_arg)
+                if threading.current_thread().name == "cooler":
+                    # Park between load and save, the window the lock must cover.
+                    inside_write.set()
+                    release.wait(5)
+                return state
+
+            def cool() -> None:
+                workers.mark_cooling(settings, "claude-code", reset_seconds=600)
+
+            def save_threshold() -> None:
+                workers.set_worker_threshold(settings, "claude-code", 42)
+                saver_done.set()
+
+            with patch.object(workers, "load_workers_state", parked_load), \
+                    patch("conveyor.agents.workers.detect_all_workers", return_value={}):
+                cooler = threading.Thread(target=cool, name="cooler")
+                cooler.start()
+                self.assertTrue(inside_write.wait(5))
+                saver = threading.Thread(target=save_threshold)
+                saver.start()
+                # While the cooling write is in flight, the threshold save waits.
+                self.assertFalse(saver_done.wait(0.2))
+                release.set()
+                cooler.join(5)
+                saver.join(5)
+
+            state = workers.load_workers_state(settings)
+            self.assertIn("claude-code", state["cooling"])
+            self.assertEqual(state["thresholds"].get("claude-code"), 42)
+            self.assertEqual(state["thresholds"].get("codex"), 90)
 
 
 class WorkerModelsUnitTests(unittest.TestCase):
@@ -781,6 +1168,91 @@ class WorkersLoginUnitTests(unittest.TestCase):
                 self.assertEqual(cancel_res["message"], "已取消")
                 mock_proc.terminate.assert_called()
                 os.close(test_pipe)
+
+    def test_cancel_does_not_let_reader_steal_reused_fd(self) -> None:
+        # cancel used to close master_fd after select had already reported data.
+        # The next socket with that number then lost its bytes to the old reader.
+        woke = threading.Event()
+        go = threading.Event()
+        real_select = workers_login.select.select
+
+        def wrapped_select(rlist, wlist, xlist, timeout=None):
+            ready = real_select(rlist, wlist, xlist, timeout)
+            if ready[0]:
+                woke.set()
+                go.wait(2.0)
+            return ready
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir))
+            s_master, s_slave = socket.socketpair()
+            master_fd = s_master.detach()
+            slave_fd = s_slave.detach()
+            test_pipe = os.dup(slave_fd)
+            left = right = None
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            mock_proc.wait.return_value = 0
+
+            try:
+                with patch("pty.openpty", return_value=(master_fd, slave_fd)), \
+                     patch("subprocess.Popen", return_value=mock_proc), \
+                     patch("conveyor.agents.workers.detect_worker", return_value={"installed": True, "version": "1.0", "path": "/bin/agy", "auth": "ok"}), \
+                     patch.object(workers_login, "select", SimpleNamespace(select=wrapped_select)):
+
+                    workers_login.start_login_session(settings, "agy")
+                    os.write(test_pipe, b"Visit https://example.test/login\n")
+                    self.assertTrue(woke.wait(timeout=2.0))
+
+                    original = os.fstat(master_fd)
+                    session = workers_login._active_sessions["agy"]
+                    cancel_res = session.cancel()
+                    self.assertEqual(cancel_res["state"], "failed")
+                    self.assertEqual(cancel_res["message"], "已取消")
+
+                    left, right = socket.socketpair()
+                    try:
+                        now = os.fstat(master_fd)
+                        closed_or_reused = (now.st_dev, now.st_ino) != (original.st_dev, original.st_ino)
+                    except OSError:
+                        closed_or_reused = True
+                    if closed_or_reused:
+                        # Reader still holds this number. Park the new read end on it.
+                        if left.fileno() == master_fd:
+                            left, right = right, left
+                        elif right.fileno() != master_fd:
+                            os.dup2(right.fileno(), master_fd)
+                            right.close()
+                            right = socket.socket(fileno=master_fd)
+
+                    payload = b"new-socket-payload"
+                    left.sendall(payload)
+                    go.set()
+                    session.thread.join(timeout=1.0)
+                    self.assertFalse(session.thread.is_alive())
+                    right.settimeout(0.2)
+                    try:
+                        got = right.recv(1024)
+                    except TimeoutError:
+                        got = b""
+                    self.assertEqual(got, payload)
+            finally:
+                go.set()
+                sess = workers_login._active_sessions.get("agy")
+                if sess is not None:
+                    sess.cancel()
+                for sock in (left, right):
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                try:
+                    os.close(test_pipe)
+                except OSError:
+                    pass
+                if sess is not None and sess.thread is not None:
+                    sess.thread.join(timeout=1.0)
 
     def test_login_exit_0_without_url_already_logged_in(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

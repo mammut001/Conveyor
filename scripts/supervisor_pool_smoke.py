@@ -245,11 +245,12 @@ def main() -> int:
         (settings.codex_memory_root / "state").mkdir(parents=True, exist_ok=True)
 
         # Pool order: claude-code first, then agy, then pi.
-        state = workers.load_workers_state(settings)
-        state["order"] = ["claude-code", "agy", "pi"] + [
-            w for w in state["order"] if w not in ("claude-code", "agy", "pi")
-        ]
-        workers.save_workers_state(settings, state)
+        with workers.workers_state_lock(settings):
+            state = workers.load_workers_state(settings)
+            state["order"] = ["claude-code", "agy", "pi"] + [
+                w for w in state["order"] if w not in ("claude-code", "agy", "pi")
+            ]
+            workers.save_workers_state(settings, state)
 
         # 3. Real lifecycle: create -> worktree -> queue (roles -> pool) -> claim -> flow.
         goal = "Add feature.txt with the smoke feature line"
@@ -366,9 +367,10 @@ def main() -> int:
 
         # 8. Cool agy and verify PoolExecutor delegates read and write roles to PiExecutor.
         workers.mark_cooling(settings, "agy", 3600, reason="smoke")
-        state_pi = workers.load_workers_state(settings)
-        state_pi.setdefault("models", {})["pi"] = "pool-model-pi-cannot-use"
-        workers.save_workers_state(settings, state_pi)
+        with workers.workers_state_lock(settings):
+            state_pi = workers.load_workers_state(settings)
+            state_pi.setdefault("models", {})["pi"] = "pool-model-pi-cannot-use"
+            workers.save_workers_state(settings, state_pi)
         pool_ex = ags.get_executor(settings, "pool")
         pi_read = asyncio.run(pool_ex.run(
             role=ags.RoleConfig(

@@ -138,6 +138,9 @@ async def append_memo(
     content = (content or "").strip()
     if not content:
         raise ValueError("Memo content is empty.")
+    # MEMORY.md is line-based: a pasted multi-line note has to stay one
+    # bullet, or de-dup, reclassify_unfiled and _extract_section all break.
+    content = " ".join(content.split())
     worktree = await self._ensure_today_worktree()
     memory_path = self._memory_path(worktree)
     existing = ""

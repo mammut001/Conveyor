@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, Iterable
 from typing import Any
 
+from conveyor.core.env_flags import env_flag
+
 logger = logging.getLogger("conveyor.security")
 
 BASE = frozenset({
@@ -53,7 +55,7 @@ _PROVIDER = re.compile(
 def enabled(settings: Any = None) -> bool:
     if settings is not None and hasattr(settings, "env_isolation"):
         return bool(settings.env_isolation)
-    return os.environ.get("CONVEYOR_ENV_ISOLATION", "").strip().lower() in ("1", "true", "yes", "on")
+    return env_flag("CONVEYOR_ENV_ISOLATION")
 
 
 def allowed_grant(name: str) -> bool:
@@ -89,7 +91,7 @@ def build_child_env(
         if key in src:
             out[key] = str(src[key])
         elif secrets_file is not None:
-            from conveyor.web.console_secrets import read_secret
+            from conveyor.core.secret_store import read_secret
             stored = read_secret(secrets_file, key)
             if stored is not None:
                 out[key] = stored
@@ -122,7 +124,7 @@ def model_grants(settings: Any, *, claude: bool = False) -> set[str]:
 def agent_env(settings: Any, source: Mapping[str, str] | None = None,
               *, claude: bool = False, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
     """Codex/Claude child env (call only while opt-in isolation is enabled)."""
-    from conveyor.web.console_secrets import path_for
+    from conveyor.core.secret_store import path_for
     secrets_path = getattr(settings, "secrets_file", None)
     if secrets_path is None and getattr(settings, "codex_memory_root", None) is not None:
         secrets_path = path_for(settings)

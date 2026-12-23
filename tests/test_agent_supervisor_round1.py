@@ -62,16 +62,18 @@ def git_run(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def make_disposable_repo(tmp: Path) -> tuple[Path, Path, str]:
+    from tests.git_repo_template import init_repo
+
     repo = tmp / "repo"
-    repo.mkdir()
-    git_run(repo, "init", "-q")
-    git_run(repo, "config", "user.email", "test@example.invalid")
-    git_run(repo, "config", "user.name", "Supervisor Test")
-    (repo / "module.py").write_text("value = 1\n", encoding="utf-8")
-    (repo / "script.sh").write_text("#!/bin/sh\necho baseline\n", encoding="utf-8")
-    git_run(repo, "add", ".")
-    git_run(repo, "commit", "-qm", "baseline")
-    head = git_run(repo, "rev-parse", "HEAD").stdout.decode("ascii").strip()
+    head = init_repo(
+        repo,
+        {
+            "module.py": "value = 1\n",
+            "script.sh": "#!/bin/sh\necho baseline\n",
+        },
+        "baseline",
+        user_email="test@example.invalid",
+    )
     wt = tmp / "wt"
     git_run(repo, "worktree", "add", "--detach", str(wt), head)
     return repo, wt, head

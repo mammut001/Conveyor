@@ -6,13 +6,13 @@ all requested capabilities against *both* current Agents before execution.
 from __future__ import annotations
 
 import json
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import SimpleNamespace
 
 from conveyor.agents import agent_context as ac
 from conveyor.agents import agent_mailbox as mailbox
+from conveyor.core.env_flags import env_flag
 
 
 NAME = "agent.delegate"
@@ -36,8 +36,7 @@ def approved_token(token: str):
 
 def enabled(settings) -> bool:
     return (mailbox.enabled(settings) and
-            os.environ.get("CONVEYOR_AGENT_DELEGATION", "").lower()
-            in ("1", "true", "yes", "on"))
+            env_flag("CONVEYOR_AGENT_DELEGATION"))
 
 
 def spec(settings):

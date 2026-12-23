@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -27,8 +28,15 @@ MEMORY_FILENAME = "MEMORY.md"
 # be removed by GC. "supervisor" holds every supervisor-managed worktree (active
 # goals and unmerged work), see conveyor/agents/supervisor_service.py.
 PROTECTED_WORKTREE_DIRS = frozenset({"supervisor"})
+# Covers the gap between `git worktree add` and job.json being written.
+LEGACY_WORKTREE_MIN_AGE_SECONDS = 24 * 3600
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
+from runner.worktree import (
+    _has_active_refinement,
+    _open_refinement_store,
+    _protected_worktree_paths,
+)
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 async def clean_old_jobs(self, keep: int = 20) -> str:
     # Per-job log dirs only. Daily worktrees are shared across jobs, so
@@ -39,6 +47,8 @@ async def clean_old_jobs(self, keep: int = 20) -> str:
     stale = records[keep:]
     removed_logs = 0
     for record in stale:
+        if record.state == "running":
+            continue
         if record.log_dir.exists():
             shutil.rmtree(record.log_dir, ignore_errors=True)
             removed_logs += 1
@@ -72,9 +82,47 @@ async def clean_old_worktrees(self, keep_days: int = 7) -> str:
     keep = daily[:keep_days]
     remove = daily[keep_days:]
     removed_legacy = 0
-    for wt in legacy:
-        await self._remove_worktree(wt)
-        removed_legacy += 1
+    kept_in_use = 0
+    if legacy:
+        now = time.time()
+        try:
+            protected_paths = _protected_worktree_paths(self, fail_on_scan_error=True)
+        except Exception:
+            # Fail closed: if job metadata cannot be scanned, remove no legacy entries.
+            kept_in_use += len(legacy)
+            protected_paths = None
+        if protected_paths is not None:
+            try:
+                store = _open_refinement_store(self)
+                store_ok = True
+            except Exception:
+                store = None
+                store_ok = False
+            if not store_ok:
+                kept_in_use += len(legacy)
+            else:
+                for wt in legacy:
+                    try:
+                        resolved_wt = wt.resolve()
+                    except OSError:
+                        kept_in_use += 1
+                        continue
+                    if resolved_wt in protected_paths or wt in protected_paths:
+                        kept_in_use += 1
+                        continue
+                    if _has_active_refinement(store, wt):
+                        kept_in_use += 1
+                        continue
+                    try:
+                        mtime = wt.stat().st_mtime
+                    except OSError:
+                        kept_in_use += 1
+                        continue
+                    if (now - mtime) <= LEGACY_WORKTREE_MIN_AGE_SECONDS:
+                        kept_in_use += 1
+                        continue
+                    await self._remove_worktree(wt)
+                    removed_legacy += 1
     removed_daily = 0
     skipped_uncompressed = 0
     for _, wt in remove:
@@ -89,4 +137,6 @@ async def clean_old_worktrees(self, keep_days: int = 7) -> str:
     )
     if skipped_uncompressed:
         msg += f" Skipped {skipped_uncompressed} uncompressed (still has {MEMORY_FILENAME}; run compress to archive)."
+    if kept_in_use:
+        msg += f" Kept {kept_in_use} job worktrees still in use."
     return msg

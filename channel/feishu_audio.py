@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -21,6 +20,7 @@ from channel.feishu_ffmpeg_policy import opus_to_ogg_command
 from channel.auth import is_allowed
 from channel.types import InboundMessage
 from handlers.context import is_addressed_to_bot
+from conveyor.core.env_flags import env_flag
 from conveyor.channels.voice_transcription import (
     VoiceError, enabled as stt_enabled, max_bytes, max_seconds,
     temporary_audio, transcribe_async,
@@ -118,10 +118,7 @@ async def download_bounded_resource(
 
 
 def audio_enabled() -> bool:
-    return (
-        stt_enabled()
-        and os.getenv("CONVEYOR_FEISHU_AUDIO", "").lower() in ("1", "true", "yes")
-    )
+    return stt_enabled() and env_flag("CONVEYOR_FEISHU_AUDIO")
 
 
 def is_audio_message(event: Any) -> bool:

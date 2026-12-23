@@ -136,6 +136,7 @@ async function openSettings(page: Page) {
 
 test.describe('r4 onboarding QA fixes (e2e/r4-onboard-fix.spec.ts)', () => {
   test('F1: typed model settings survive the 3-second refresh poll', async ({ page }) => {
+    await page.clock.install()
     await setupMocks(page, { modelConfigured: true })
     await page.goto('/#tasks')
     await page.locator('.setup-checklist-card').waitFor()
@@ -145,7 +146,9 @@ test.describe('r4 onboarding QA fixes (e2e/r4-onboard-fix.spec.ts)', () => {
     await dialog.locator('#provider-base_url').fill('http://127.0.0.1:18795/v1')
     await dialog.locator('#provider-model').fill('fake-model')
     // Let at least one poll (every 3 s) land while the owner has unsaved edits.
-    await page.waitForTimeout(3_500)
+    const pollResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/config/provider')
+    await page.clock.runFor(3_500)
+    await pollResponse
     await expect(dialog.locator('#provider-base_url')).toHaveValue('http://127.0.0.1:18795/v1')
     await expect(dialog.locator('#provider-model')).toHaveValue('fake-model')
   })

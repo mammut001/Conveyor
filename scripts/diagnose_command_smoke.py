@@ -130,7 +130,7 @@ async def _test_diag_command_unchanged() -> CheckResult:
     try:
         port = FakeOutbound()
         with mock.patch(
-            "handlers.commands.diagnostics_report",
+            "handlers.command_groups.host_reports.diagnostics_report",
             return_value="diag report ok",
         ) as diag:
             handled = await run_command("diag", _msg("/diag"), port, mock.Mock(), _settings(), "")

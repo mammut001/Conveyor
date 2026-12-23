@@ -200,7 +200,7 @@ def _collect_facts(settings: Settings, project: ProjectProfileRow, operator_id: 
     # Reminders facts
     try:
         store = PersonalToolsStore(settings)
-        reminders = store.list_reminders(operator_id, limit=5)
+        reminders = store.list_reminders(operator_id, limit=5, status="pending")
         if reminders:
             lines = [f"• {r.text[:60]}" for r in reminders[:3]]
             facts.append(f"[提醒]\n" + "\n".join(lines))

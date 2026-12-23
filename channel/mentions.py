@@ -24,5 +24,7 @@ def strip_mention(text: str, name: str) -> str:
     """Remove ``@name`` mentions (case-insensitive) and tidy whitespace."""
     if not text or not name:
         return (text or "").strip()
-    stripped = _pattern(name).sub(" ", text)
-    return re.sub(r"[ \t]{2,}", " ", stripped).strip()
+    # Tidy only the spaces around the removed mention: indentation elsewhere
+    # (a pasted code block) must survive.
+    pattern = _pattern(name)
+    return re.sub(r"[ \t]*" + pattern.pattern + r"[ \t]*", " ", text, flags=pattern.flags).strip()

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -106,14 +107,9 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo_dir)
-    _git("config", "user.email", "usage@test.local", cwd=repo_dir)
-    _git("config", "user.name", "Usage Test", cwd=repo_dir)
-    (repo_dir / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git("add", "app.py", cwd=repo_dir)
-    _git("commit", "-qm", "initial", cwd=repo_dir)
-    return _git("rev-parse", "HEAD", cwd=repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"app.py": "VALUE = 1\n"}, "initial")
 
 
 def _write_fake(path: Path, template: str) -> Path:
@@ -294,7 +290,7 @@ class GoalUsageTests(_UsageCase):
             {"n": 1, "task_id": str(first["id"])},
             {"n": 2, "task_id": str(second["id"])},
         ]
-        with patch.object(goals, "_iterations", lambda *_a, **_kw: iterations):
+        with patch_goal("_iterations", "store", new=lambda *_a, **_kw: iterations):
             enriched = goals.get_goal(self.settings, str(goal["id"]))
             listed = {g["id"]: g for g in goals.list_goals(self.settings)}[str(goal["id"])]
 
@@ -423,7 +419,7 @@ class UsageRecordingSinceTests(_UsageCase):
         self._insert_execution(str(second["id"]), "ex-hist-3", before)
         iterations = [{"n": 1, "task_id": str(first["id"])},
                       {"n": 2, "task_id": str(second["id"])}]
-        with patch.object(goals, "_iterations", lambda *_a, **_kw: iterations):
+        with patch_goal("_iterations", "store", new=lambda *_a, **_kw: iterations):
             detail = goals.get_goal(self.settings, str(goal["id"]))
         self.assertEqual(detail["usage"], {
             "input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0,
@@ -443,7 +439,7 @@ class UsageRecordingSinceTests(_UsageCase):
         before, _at, after = self._around_stamp()
         self._insert_execution(task_id, "ex-hist", before)
         self._insert_execution(task_id, "ex-reported", after, usage=(30000, 4000, 0))
-        with patch.object(goals, "_iterations",
+        with patch_goal("_iterations", "store", new=
                           lambda *_a, **_kw: [{"n": 1, "task_id": task_id}]):
             detail = goals.get_goal(self.settings, str(goal["id"]))
         self.assertEqual(detail["usage"]["runs_with_usage"], 1)
@@ -604,7 +600,7 @@ class UsageCopyTests(_UsageCase):
         self.assertTrue(self._run_pi(str(task["id"]), ANALYST,
                                      {"input": 30000, "output": 4000,
                                       "cacheRead": 0}).success)
-        with patch.object(goals, "_iterations",
+        with patch_goal("_iterations", "store", new=
                           lambda *_a, **_kw: [{"n": 1, "task_id": str(task["id"])}]):
             text = self._report(goal)
         self.assertIn("用了约 3.4 万 token", text)

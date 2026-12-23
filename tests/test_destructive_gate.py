@@ -32,6 +32,11 @@ DESTRUCTIVE = [
     "不要删除 .env，然后 rm -rf /srv/conveyor",
     # disguised spelling
     "ｒｍ -rf /tmp/x", "r​m -rf /tmp/x",
+    # a pasted multi-line request is still one request
+    "把 /srv/backup 里的旧备份\n清空", "把旧文件\n全部删掉", "把数据库里的旧记录\n全部清除",
+    # a shell line continuation is one command line
+    "git push origin main \\\n  --force", "帮我执行\ngit push origin main \\\n  --force",
+    "git reset \\\n  --hard HEAD~3", "systemctl \\\n  stop conveyor", "git push origin main\n--force",
     # previously covered (regression)
     "帮我把 /tmp/test.txt 删除掉", "please rm -rf /tmp/build", "delete the old backup file",
 ]
@@ -41,6 +46,9 @@ NOT_DESTRUCTIVE = [
     "markdown 删除线怎么写", "list.remove 用法是什么", "帮我重启一下 nginx", "清理一下代码风格",
     "帮我下载 https://example.com/file.txt", "你可以帮我下载一个这个吗", "帮我查一下 GitHub 有没有登录",
     "不要删除任何文件，只看看日志", "写一个打印 hello world 的函数",
+    # ordinary multi-line requests about git and files
+    "帮我看一下 git diff\n然后 git status 看看有没有改动", "git log --oneline \\\n  -n 5",
+    "读一下 /srv/app 的配置\n然后列出 logs 目录的内容",
 ]
 
 
@@ -54,6 +62,40 @@ class DestructiveGateTests(unittest.TestCase):
         for text in NOT_DESTRUCTIVE:
             with self.subTest(text=text):
                 self.assertFalse(is_destructive_request(text))
+
+class MultiLineRunGateTests(unittest.IsolatedAsyncioTestCase):
+    """A pasted multi-line /run or /fix on Pi still asks before running."""
+
+    async def _dispatch(self, text: str):
+        import importlib
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from handlers.dispatch import dispatch
+        from tests.test_computer_dispatch import FakePort, _msg, _settings
+
+        dispatch_mod = importlib.import_module("handlers.dispatch")
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _settings(Path(raw), always_direct=False)
+            confirm, job = AsyncMock(), AsyncMock()
+            with patch("handlers.tools.runner._request_confirmation", confirm), \
+                    patch.object(dispatch_mod, "handle_codex_job", job), \
+                    patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                await dispatch(_msg(text), FakePort(), settings, SimpleNamespace(name="pi"))
+            return confirm, job
+
+    async def test_multi_line_destructive_run_asks_for_approval(self) -> None:
+        for text in (
+            "/run 把 /srv/backup 里的旧备份\n清空",
+            "/run 把旧文件\n全部删掉",
+            "/fix 把旧文件\n全部删掉",
+            "/run git push origin main \\\n  --force",
+        ):
+            with self.subTest(text=text):
+                confirm, job = await self._dispatch(text)
+                self.assertEqual(confirm.await_count, 1)
+                self.assertEqual(job.await_count, 0)
 
 class ConfirmationFlagTests(unittest.TestCase):
     """Approval is a Job flag set by the approval executor, never prompt text."""

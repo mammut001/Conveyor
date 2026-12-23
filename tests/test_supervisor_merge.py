@@ -96,15 +96,13 @@ def _head(worktree: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git(repo_dir, "init", "-b", "main")
-    _git(repo_dir, "config", "user.email", "test@example.com")
-    _git(repo_dir, "config", "user.name", "Supervisor Test")
-    (repo_dir / "README.md").write_text("# Disposable Merge Repo\n", encoding="utf-8")
-    (repo_dir / "tracked.txt").write_text("tracked baseline\n", encoding="utf-8")
-    _git(repo_dir, "add", "-A")
-    _git(repo_dir, "commit", "-qm", "initial commit")
-    return _head(repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(
+        repo_dir,
+        {"README.md": "# Disposable Merge Repo\n", "tracked.txt": "tracked baseline\n"},
+        "initial commit",
+    )
 
 
 class _FakeHandler:
@@ -211,6 +209,27 @@ class MergePreviewTests(_MergeFixture):
             self.assertEqual(
                 set(entry), {"path", "status", "additions", "deletions"}, entry
             )
+
+    def test_preview_skips_diff_text_and_the_extra_risk_scan(self) -> None:
+        self._worktree_change_uncommitted()
+        seen: list[list[str]] = []
+        real_git = merge_mod.diff_mod._git
+
+        def _recording_git(settings: Any, worktree: str, args: list[str], **kwargs: Any):
+            seen.append(list(args))
+            return real_git(settings, worktree, args, **kwargs)
+
+        def _rescan(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("the preview already scanned this worktree")
+
+        with patch.object(merge_mod.diff_mod, "_git", _recording_git), \
+                patch.object(merge_mod.diff_mod, "repo_exec_risks", _rescan):
+            payload = self._preview()
+
+        self.assertEqual(
+            {entry["path"] for entry in payload["files"]}, {"tracked.txt", "calc.py"}
+        )
+        self.assertFalse([args for args in seen if "--no-color" in args], seen)
 
     def test_preview_counts_commits_ahead(self) -> None:
         self._worktree_change_committed()
@@ -710,6 +729,422 @@ class MergeExecutionTests(_MergeFixture):
         self.assertIsNot(first, merge_mod._repo_merge_lock("repo-b"))
 
 
+class MergeUntrackedObstacleTests(_MergeFixture):
+    """An untracked file the merge would overwrite is a blocker, not a conflict."""
+
+    def _assert_main_untouched(self, head_before: str, untracked: Path) -> None:
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(
+            _git(self.repo_dir, "status", "--porcelain", "--untracked-files=no").strip(), ""
+        )
+        self.assertTrue(untracked.exists(), "the owner's file must still be there")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_preview_blocks_an_untracked_file_and_the_merge_says_why(self) -> None:
+        self._worktree_change_committed()
+        owner_file = self.repo_dir / "calc.py"
+        owner_file.write_text("owner's own notes\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual(
+            [b["code"] for b in payload["blockers"]], ["target_untracked_files"]
+        )
+        self.assertIn("calc.py", payload["blockers"][0]["message"])
+
+        # Bypassing the preview check: git refuses, and the answer says so
+        # instead of claiming a conflict the executor could resolve.
+        with patch.object(merge_mod, "_untracked_overwrite_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "target_untracked_files")
+        self.assertIn("calc.py", exc.to_payload().get("error", ""))
+        self.assertIn("已经撤销", exc.to_payload().get("error", ""))
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_clash_inside_a_new_untracked_directory_is_seen(self) -> None:
+        (self.wt_path / "pkg").mkdir()
+        (self.wt_path / "pkg" / "mod.py").write_text("value = 1\n", encoding="utf-8")
+        self._worktree_change_committed()
+        owner_dir = self.repo_dir / "pkg"
+        owner_dir.mkdir()
+        owner_file = owner_dir / "mod.py"
+        owner_file.write_text("owner's version\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        # git lists every untracked file individually so only exact paths clash.
+        self.assertEqual(
+            [p for p in merge_mod._untracked_paths(self.settings, str(self.repo_dir))],
+            ["pkg/mod.py"],
+        )
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual(
+            [b["code"] for b in payload["blockers"]], ["target_untracked_files"]
+        )
+        self.assertIn("pkg/mod.py", payload["blockers"][0]["message"])
+
+        with patch.object(merge_mod, "_untracked_overwrite_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+        self.assertEqual(ctx.exception.to_payload().get("code"), "target_untracked_files")
+        self.assertIn("pkg/mod.py", ctx.exception.to_payload().get("error", ""))
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_different_file_inside_shared_untracked_directory_does_not_block(self) -> None:
+        (self.wt_path / "docs").mkdir()
+        (self.wt_path / "docs" / "new.md").write_text("from branch\n", encoding="utf-8")
+        self._worktree_change_committed()
+        owner_dir = self.repo_dir / "docs"
+        owner_dir.mkdir()
+        owner_file = owner_dir / "mine.txt"
+        owner_file.write_text("owner's notes\n", encoding="utf-8")
+
+        self.assertEqual(
+            merge_mod._clashing_untracked(str(self.repo_dir), ["docs/"], {"docs/new.md"}), [],
+        )
+        payload = self._preview()
+        self.assertTrue(payload["can_merge"], payload)
+        self.assertEqual(payload["blockers"], [])
+
+        result = self._merge({"confirm": True})
+        self.assertTrue(result["merged"])
+        self.assertEqual((owner_dir / "new.md").read_text(encoding="utf-8"), "from branch\n")
+        self.assertEqual(owner_file.read_text(encoding="utf-8"), "owner's notes\n")
+
+    def test_same_name_file_inside_untracked_nested_repo_blocks(self) -> None:
+        """git lists a nested repository as `vendor/lib/`; the owner's a.py still clashes."""
+        (self.wt_path / "vendor" / "lib").mkdir(parents=True)
+        (self.wt_path / "vendor" / "lib" / "a.py").write_text("from branch\n", encoding="utf-8")
+        self._worktree_change_committed()
+        nested = self.repo_dir / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        owner_file = nested / "a.py"
+        owner_file.write_text("owner's clone\n", encoding="utf-8")
+        head_before = _head(self.repo_dir)
+
+        payload = self._preview()
+        self.assertFalse(payload["can_merge"], payload)
+        self.assertEqual([b["code"] for b in payload["blockers"]], ["target_untracked_files"])
+        self.assertIn("vendor/lib/a.py", payload["blockers"][0]["message"])
+        self._assert_main_untouched(head_before, owner_file)
+
+    def test_nested_repo_without_the_added_file_does_not_block(self) -> None:
+        (self.wt_path / "vendor" / "lib").mkdir(parents=True)
+        (self.wt_path / "vendor" / "lib" / "a.py").write_text("from branch\n", encoding="utf-8")
+        self._worktree_change_committed()
+        nested = self.repo_dir / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        (nested / "b.py").write_text("owner's file\n", encoding="utf-8")
+
+        payload = self._preview()
+        self.assertTrue(payload["can_merge"], payload)
+        self.assertEqual(payload["blockers"], [])
+
+    def test_a_failure_that_is_not_a_conflict_reports_the_merge_code(self) -> None:
+        """git refused for its own reason (a stale index.lock): say what it said."""
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        lock = self.repo_dir / ".git" / "index.lock"
+        lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+        merge_stderrs: list[str] = []
+
+        def _recording_git(settings: Any, path: str, args: list[str], **kwargs: Any):
+            result = real_git(settings, path, args, **kwargs)
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_stderrs.append(result[2])
+            return result
+
+        try:
+            with patch.object(merge_mod, "_git", _recording_git):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
+        finally:
+            lock.unlink()
+
+        self.assertEqual(len(merge_stderrs), 1, merge_stderrs)
+        first_line = next(
+            (line.strip() for line in merge_stderrs[0].splitlines() if line.strip()),
+            "",
+        )
+        self.assertTrue(first_line, repr(merge_stderrs[0]))
+        expected_detail = merge_mod.redact_text(first_line)[:merge_mod.MAX_MESSAGE_CHARS]
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "merge_failed")
+        error = exc.to_payload().get("error", "")
+        prefix = "合并失败，已经撤销，主工作目录没有变化："
+        self.assertTrue(error.startswith(prefix), error)
+        self.assertEqual(error.removeprefix(prefix), expected_detail)
+        self.assertLessEqual(len(error), 300)
+        self.assertNotIn("冲突", error)
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_stale_lock_leaving_merge_head_is_cleaned_with_merge_quit(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        source_sha = _head(self.wt_path)
+        lock = self.repo_dir / ".git" / "index.lock"
+        merge_head = self.repo_dir / ".git" / "MERGE_HEAD"
+        lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+        abort_rcs: list[int] = []
+        quit_rcs: list[int] = []
+
+        def _older_git_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_head.write_text(f"{source_sha}\n", encoding="utf-8")
+                return 128, "", "error: Unable to write index.\n"
+            result = real_git(settings, path, args, **kwargs)
+            if args[:2] == ["merge", "--abort"]:
+                abort_rcs.append(result[0])
+            elif args[:2] == ["merge", "--quit"]:
+                quit_rcs.append(result[0])
+            return result
+
+        try:
+            with patch.object(merge_mod, "_git", _older_git_merge):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
+            self.assertTrue(lock.exists())
+        finally:
+            lock.unlink(missing_ok=True)
+            merge_head.unlink(missing_ok=True)
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 409)
+        self.assertEqual(exc.to_payload().get("code"), "merge_failed")
+        self.assertEqual(
+            exc.to_payload().get("error"),
+            "合并失败，已经撤销，主工作目录没有变化：error: Unable to write index.",
+        )
+        self.assertTrue(abort_rcs and abort_rcs[0] != 0, abort_rcs)
+        self.assertEqual(quit_rcs, [0])
+        self.assertFalse(merge_head.exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_failed_abort_and_quit_reports_merge_abort_failed(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        source_sha = _head(self.wt_path)
+        lock = self.repo_dir / ".git" / "index.lock"
+        merge_head = self.repo_dir / ".git" / "MERGE_HEAD"
+        lock.write_text("stale\n", encoding="utf-8")
+        real_git = merge_mod._git
+
+        def _stuck_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args and "--quit" not in args:
+                merge_head.write_text(f"{source_sha}\n", encoding="utf-8")
+                return 128, "", "error: Unable to write index.\n"
+            if args[:2] == ["merge", "--quit"]:
+                return 128, "", "fatal: unable to quit\n"
+            return real_git(settings, path, args, **kwargs)
+
+        try:
+            with patch.object(merge_mod, "_git", _stuck_merge):
+                with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                    self._merge({"confirm": True})
+            self.assertTrue(merge_head.exists())
+            self.assertTrue(lock.exists())
+        finally:
+            lock.unlink(missing_ok=True)
+            merge_head.unlink(missing_ok=True)
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 500)
+        self.assertEqual(exc.to_payload().get("code"), "merge_abort_failed")
+        error = exc.to_payload().get("error", "")
+        self.assertTrue(
+            error.startswith("合并失败，没能把主工作目录恢复原状，请手动检查并修复（"),
+            error,
+        )
+        self.assertIn("MERGE_HEAD", error)
+        self.assertIn("fatal: unable to quit", error)
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(merge_mod.list_merge_audit(self.settings), [])
+
+    def test_timeout_during_merge_leaves_no_merge_head(self) -> None:
+        self._worktree_change_committed()
+        head_before = _head(self.repo_dir)
+        real_git = merge_mod._git
+
+        def _timeout_on_merge(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args:
+                # A real merge that then times out: MERGE_HEAD is left behind.
+                real_git(
+                    settings, path,
+                    ["merge", "--no-ff", "--no-commit", "-m", "timed out", "refs/heads/goal-calc"],
+                )
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_on_merge):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertFalse((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").strip(), "")
+
+    def test_timeout_without_merge_head_reports_leftovers_and_lock(self) -> None:
+        self._worktree_change_committed()
+        real_git = merge_mod._git
+        abort_called = False
+        lock_file = self.repo_dir / ".git" / "index.lock"
+        leftover_file = self.repo_dir / "calc.py"
+
+        def _timeout_mid_checkout(settings: Any, path: str, args: list[str], **kwargs: Any):
+            nonlocal abort_called
+            if args[:1] == ["merge"] and "--abort" in args:
+                abort_called = True
+            if args[:1] == ["merge"] and "--abort" not in args:
+                lock_file.write_text("locked\n", encoding="utf-8")
+                leftover_file.write_text("half written\n", encoding="utf-8")
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_mid_checkout):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 500)
+        self.assertEqual(exc.to_payload().get("code"), "merge_abort_failed")
+        error = exc.to_payload().get("error", "")
+        self.assertIn("index.lock", error)
+        self.assertIn("calc.py", error)
+        self.assertIn("手动", error)
+        self.assertFalse(abort_called)
+        self.assertTrue(lock_file.exists())
+        self.assertTrue(leftover_file.exists())
+
+    def test_timeout_with_failed_abort_reports_abort_error(self) -> None:
+        self._worktree_change_committed()
+        real_git = merge_mod._git
+
+        def _timeout_and_fail_abort(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" in args:
+                return 128, "", "fatal: unable to abort"
+            if args[:1] == ["merge"] and "--abort" not in args:
+                real_git(
+                    settings, path,
+                    ["merge", "--no-ff", "--no-commit", "-m", "timed out", "refs/heads/goal-calc"],
+                )
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_and_fail_abort):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        exc = ctx.exception
+        self.assertEqual(exc.status, 500)
+        self.assertEqual(exc.to_payload().get("code"), "merge_abort_failed")
+        error = exc.to_payload().get("error", "")
+        self.assertIn("fatal: unable to abort", error)
+        self.assertIn("MERGE_HEAD", error)
+        self.assertTrue((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+
+    def test_timeout_when_head_moved_reports_abort_failed(self) -> None:
+        self._worktree_change_committed()
+        real_git = merge_mod._git
+
+        def _timeout_after_commit(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args:
+                real_git(
+                    settings, path,
+                    ["merge", "--no-ff", "--no-edit", "-m", "landed", "refs/heads/goal-calc"],
+                )
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_after_commit):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "merge_abort_failed")
+        self.assertIn("HEAD", ctx.exception.to_payload().get("error", ""))
+
+    def test_timeout_when_tracked_file_changed_reports_abort_failed(self) -> None:
+        self._worktree_change_committed()
+        real_git = merge_mod._git
+
+        def _timeout_with_tracked_edit(settings: Any, path: str, args: list[str], **kwargs: Any):
+            if args[:1] == ["merge"] and "--abort" not in args:
+                (self.repo_dir / "tracked.txt").write_text("partial\n", encoding="utf-8")
+                raise merge_mod.SupervisorMergeError(
+                    504, "git 操作超时", code="git_timeout",
+                )
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _timeout_with_tracked_edit):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "merge_abort_failed")
+        self.assertIn("已跟踪文件", ctx.exception.to_payload().get("error", ""))
+
+    def test_gentle_timeout_is_used_only_for_merge_call(self) -> None:
+        self._worktree_change_committed()
+        real_git = merge_mod._git
+        calls: list[tuple[list[str], float]] = []
+
+        def _spy(settings: Any, path: str, args: list[str], **kwargs: Any):
+            calls.append((list(args), float(kwargs.get("terminate_grace", 0.0))))
+            return real_git(settings, path, args, **kwargs)
+
+        with patch.object(merge_mod, "_git", _spy):
+            self._merge({"confirm": True})
+
+        grace_calls = [args for args, grace in calls if grace > 0]
+        self.assertEqual(len(grace_calls), 1)
+        self.assertEqual(grace_calls[0][0], "merge")
+        self.assertEqual(
+            [grace for args, grace in calls if args[:1] == ["merge"]][0],
+            merge_mod.GIT_TERMINATE_GRACE_SECONDS,
+        )
+
+    def test_a_merge_already_in_progress_is_not_aborted(self) -> None:
+        self._worktree_change_committed()
+        _git(self.repo_dir, "merge", "--no-ff", "--no-commit", "-m", "owner's merge", "goal-calc")
+        self.assertTrue((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        head_before = _head(self.repo_dir)
+
+        # The blocker gate would stop this earlier; reach the merge itself to
+        # prove it leaves a merge it did not start alone.
+        with patch.object(merge_mod, "_collect_blockers", lambda *a, **k: []):
+            with self.assertRaises(svc.SupervisorServiceError) as ctx:
+                self._merge({"confirm": True})
+
+        self.assertEqual(ctx.exception.to_payload().get("code"), "target_dirty")
+        self.assertIn("还没结束的合并", ctx.exception.to_payload().get("error", ""))
+        # The owner's own merge is still exactly where they left it.
+        self.assertTrue((self.repo_dir / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual(_head(self.repo_dir), head_before)
+
+
 class MergeBodyValidationTests(_MergeFixture):
     def test_confirm_is_required(self) -> None:
         for body in ({}, {"confirm": False}, {"confirm": "true"}, {"message": "x"}):
@@ -752,6 +1187,148 @@ class MergeGitHardeningTests(_MergeFixture):
         self.assertEqual(env["GIT_OPTIONAL_LOCKS"], "0")
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(env["GIT_EDITOR"], "true")
+
+    def test_git_gentle_timeout_sends_sigterm_before_sigkill(self) -> None:
+        from conveyor.agents.supervisor.merge import git as git_mod
+
+        class _FakeProc:
+            def __init__(self, outcomes: list[Any]) -> None:
+                self._outcomes = list(outcomes)
+                self.events: list[tuple[str, Any]] = []
+                self.returncode = 0
+
+            def __enter__(self) -> _FakeProc:
+                return self
+
+            def __exit__(self, *_exc: Any) -> None:
+                return None
+
+            def poll(self) -> int | None:
+                return None
+
+            def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+                self.events.append(("communicate", timeout))
+                outcome = self._outcomes.pop(0)
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return outcome
+
+            def terminate(self) -> None:
+                self.events.append(("terminate", None))
+
+            def kill(self) -> None:
+                self.events.append(("kill", None))
+
+        term_proc = _FakeProc([
+            subprocess.TimeoutExpired("git", 60.0),
+            (b"", b""),
+        ])
+        with patch.object(git_mod.subprocess, "Popen", return_value=term_proc):
+            with self.assertRaises(merge_mod.SupervisorMergeError) as ctx:
+                git_mod._git(
+                    self.settings, str(self.repo_dir), ["merge"], terminate_grace=5.0,
+                )
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertEqual(
+            term_proc.events,
+            [("communicate", 60.0), ("terminate", None), ("communicate", 5.0)],
+        )
+
+        kill_proc = _FakeProc([
+            subprocess.TimeoutExpired("git", 60.0),
+            subprocess.TimeoutExpired("git", 5.0),
+            (b"", b""),
+        ])
+        with patch.object(git_mod.subprocess, "Popen", return_value=kill_proc):
+            with self.assertRaises(merge_mod.SupervisorMergeError) as ctx:
+                git_mod._git(
+                    self.settings, str(self.repo_dir), ["merge"], terminate_grace=5.0,
+                )
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertEqual(
+            kill_proc.events,
+            [
+                ("communicate", 60.0),
+                ("terminate", None),
+                ("communicate", 5.0),
+                ("kill", None),
+                ("communicate", git_mod.GIT_PIPE_DRAIN_SECONDS),
+            ],
+        )
+
+    def test_git_gentle_timeout_returns_when_a_child_holds_the_pipes(self) -> None:
+        """A child of git that keeps stdout open must not hold the merge locks."""
+        from conveyor.agents.supervisor.merge import git as git_mod
+
+        class _Pipe:
+            def __init__(self, events: list[tuple[str, Any]], name: str) -> None:
+                self._events = events
+                self._name = name
+
+            def close(self) -> None:
+                self._events.append(("close", self._name))
+
+        class _HeldPipesProc:
+            def __init__(self) -> None:
+                self.events: list[tuple[str, Any]] = []
+                self.returncode = None
+                self.stdout = _Pipe(self.events, "stdout")
+                self.stderr = _Pipe(self.events, "stderr")
+
+            def __enter__(self) -> _HeldPipesProc:
+                return self
+
+            def __exit__(self, *_exc: Any) -> None:
+                return None
+
+            def poll(self) -> int | None:
+                return None
+
+            def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+                self.events.append(("communicate", timeout))
+                if timeout is None:
+                    raise AssertionError("waited without a bound for the held pipes")
+                raise subprocess.TimeoutExpired("git", timeout)
+
+            def terminate(self) -> None:
+                self.events.append(("terminate", None))
+
+            def kill(self) -> None:
+                self.events.append(("kill", None))
+                self.returncode = -9
+
+            def wait(self) -> int:
+                self.events.append(("wait", None))
+                return self.returncode
+
+        proc = _HeldPipesProc()
+        with patch.object(git_mod.subprocess, "Popen", return_value=proc):
+            with self.assertRaises(merge_mod.SupervisorMergeError) as ctx:
+                git_mod._git(
+                    self.settings, str(self.repo_dir), ["merge"], terminate_grace=5.0,
+                )
+        self.assertEqual(ctx.exception.to_payload().get("code"), "git_timeout")
+        self.assertEqual(
+            proc.events,
+            [
+                ("communicate", 60.0),
+                ("terminate", None),
+                ("communicate", 5.0),
+                ("kill", None),
+                ("communicate", git_mod.GIT_PIPE_DRAIN_SECONDS),
+                ("close", "stdout"),
+                ("close", "stderr"),
+                ("wait", None),
+            ],
+        )
+
+        with patch.object(
+            git_mod, "_run_with_gentle_timeout",
+            side_effect=AssertionError("unexpected gentle timeout"),
+        ):
+            rc, out, _err = git_mod._git(self.settings, str(self.repo_dir), ["rev-parse", "HEAD"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.strip())
 
     def test_conveyor_identity_leads_the_commit_subcommand(self) -> None:
         """`git commit -c user.name=…` would be read as `--reedit-message=…`."""

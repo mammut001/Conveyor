@@ -5,18 +5,17 @@ The only permitted operator is the configured allowlisted human owner.
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
 
 from conveyor.agents import agent_context
+from conveyor.core.env_flags import env_flag
 
 
 def enabled(settings):
     from conveyor.agents.agent_security import killed
     return bool(not killed(settings) and agent_context.enabled(settings) and
-        os.environ.get("CONVEYOR_AGENT_CHANNEL_ROUTING", "").lower()
-        in ("1", "true", "yes", "on"))
+        env_flag("CONVEYOR_AGENT_CHANNEL_ROUTING"))
 
 
 def _owner(settings, channel):
