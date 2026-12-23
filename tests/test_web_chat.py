@@ -348,7 +348,7 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(self._saved("multiline-progress"),
                          [("user", "找一下 foo"), ("assistant", "真正的答案")])
 
-    def _run_job_turn(self, answer, chat_id):
+    def _run_job_turn(self, answer, chat_id, progress_mode="compact", prose=None):
         import asyncio
         from types import SimpleNamespace as _NS
 
@@ -357,7 +357,7 @@ class WebChatTests(unittest.TestCase):
 
         settings = _NS(
             codex_memory_root=self.settings.codex_memory_root,
-            conveyor_progress_mode="compact",
+            conveyor_progress_mode=progress_mode,
             conveyor_session_enabled=False,
             conveyor_max_jobs_per_hour=100,
             conveyor_max_pending_jobs=10,
@@ -377,6 +377,8 @@ class WebChatTests(unittest.TestCase):
 
             async def start(self, _mode, _prompt, on_progress, **_options):
                 await on_progress("⏳ 收到，处理中...")
+                if prose:
+                    await on_progress(prose)
                 await on_progress(answer)
                 return job
 
@@ -385,6 +387,246 @@ class WebChatTests(unittest.TestCase):
         with patch("handlers.job_queue.get_job_queue", return_value=queue):
             asyncio.run(_execute_codex_job(msg, port, StubRunner(), JobMode.RUN, "重启服务"))
         return self._drain(port)
+
+    def _run_quota_retry_turn(self, answer, chat_id, progress_mode="compact"):
+        """The first worker runs out of quota; the second worker's answer must land."""
+        import asyncio
+        from types import SimpleNamespace as _NS
+
+        from handlers.jobs import _execute_codex_job
+        from runner import JobMode, JobState
+        from runner.pooled import PooledRunner
+
+        settings = _NS(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode=progress_mode,
+            conveyor_session_enabled=False,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+            workers_enabled=True,
+        )
+        port, msg = self._web_port(chat_id, "重启服务", settings)
+        failed = _NS(id="job-w1", state=JobState.FAILED, summary=None, error="quota",
+                     last_event=None, mode=JobMode.RUN)
+        done = _NS(id="job-w2", state=JobState.COMPLETED, summary=answer, error=None,
+                   last_event=None, mode=JobMode.RUN)
+
+        class StubPooled(PooledRunner):
+            def __init__(self):
+                self.settings = settings
+                self.starts = 0
+
+            async def handle_job_failure(self, job):
+                return ("W1", 429)
+
+            async def has_job_changes(self, job):
+                return False
+
+            async def peek_next_worker(self):
+                return {"label": "W2"}
+
+            async def start(self, _mode, _prompt, on_progress, **_options):
+                self.starts += 1
+                await on_progress("⏳ 收到，处理中...")
+                if self.starts == 1:
+                    return failed
+                await on_progress("我先看看代码。")
+                return done
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue):
+            asyncio.run(_execute_codex_job(msg, port, StubPooled(), JobMode.RUN, "重启服务"))
+        return self._drain(port)
+
+    def test_quota_retry_notice_does_not_hide_the_retried_answer(self):
+        for mode in ("compact", "verbose"):
+            with self.subTest(mode=mode):
+                chat_id = f"quota-retry-{mode}"
+                events = self._run_quota_retry_turn("真正的答案", chat_id, progress_mode=mode)
+                self.assertIn(("message", {"text": "当前执行者额度用完，已换用 W2 重试"}), events)
+                self.assertEqual(events[-1], ("message", {"text": "真正的答案"}), events)
+                saved = self._saved(chat_id)
+                self.assertEqual(saved[0], ("user", "重启服务"))
+                self.assertEqual(saved[-1], ("assistant", "真正的答案"))
+
+    def test_verbose_prose_line_does_not_hide_the_answer(self):
+        events = self._run_job_turn("真正的答案", "verbose-prose", progress_mode="verbose",
+                                    prose="我先看看代码。")
+        self.assertEqual(events[-1], ("message", {"text": "真正的答案"}), events)
+        self.assertEqual(self._saved("verbose-prose"),
+                         [("user", "重启服务"), ("assistant", "真正的答案")])
+
+    def _run_job_with_port(self, port, msg, job, progress_lines, *, progress_mode="verbose"):
+        import asyncio
+        from types import SimpleNamespace as _NS
+
+        from handlers.jobs import _execute_codex_job
+        from runner import JobMode
+
+        settings = _NS(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode=progress_mode,
+            conveyor_session_enabled=True,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+        )
+
+        class StubRunner:
+            name = "codex"
+
+            def __init__(self):
+                self.settings = settings
+                self.current_job = None
+
+            async def start(self, _mode, _prompt, on_progress, **_options):
+                for line in progress_lines:
+                    await on_progress(line)
+                return job
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue):
+            asyncio.run(_execute_codex_job(msg, port, StubRunner(), JobMode.RUN, msg.text))
+
+    def test_failed_job_matching_last_progress_delivers_failure_on_web_port(self):
+        from types import SimpleNamespace as _NS
+        from runner import JobMode, JobState
+
+        port, msg = self._web_port("job-err-dup", "重启服务")
+        job = _NS(id="job-err", state=JobState.FAILED, summary=None,
+                  error="X 不可用", last_event=None, mode=JobMode.RUN)
+        self._run_job_with_port(port, msg, job, ["⏳ 收到，处理中...", "X 不可用"])
+        events = self._drain(port)
+        messages = [e for e in events if e[0] == "message"]
+        self.assertEqual(messages, [("message", {"text": "X 不可用", "failure": {"detail": ""}})])
+        self.assertEqual(events[-1], messages[0])
+        self.assertEqual(self._saved("job-err-dup"),
+                         [("user", "重启服务"), ("assistant", "X 不可用")])
+
+    def test_failed_job_matching_last_progress_skips_duplicate_on_telegram_port(self):
+        from types import SimpleNamespace as _NS
+        from runner import JobMode, JobState
+
+        class TelegramLikePort:
+            supports_inline_buttons = False
+            supports_attachments = False
+
+            def __init__(self):
+                self.edits = []
+                self.sent = []
+
+            async def reply(self, _msg, text):
+                return "ph-1"
+
+            async def edit_progress(self, _msg, _ph, text):
+                self.edits.append(text)
+                return True
+
+            async def send_new(self, _msg, text):
+                self.sent.append(text)
+                return "msg-2"
+
+        port = TelegramLikePort()
+        msg = InboundMessage(channel="telegram", operator_id="1", chat_id="tg-err",
+                             message_id="1", text="重启服务")
+        job = _NS(id="job-err-tg", state=JobState.FAILED, summary=None,
+                  error="X 不可用", last_event=None, mode=JobMode.RUN)
+        self._run_job_with_port(port, msg, job, ["⏳ 收到，处理中...", "X 不可用"])
+        self.assertIn("X 不可用", port.edits)
+        self.assertEqual(port.sent, [])
+
+    def test_wrapped_web_port_delivers_and_saves_answer_once(self):
+        import asyncio
+        from types import SimpleNamespace as _NS
+        from unittest.mock import MagicMock
+
+        from channel.types import port_defines
+        from conveyor.agents.goal_loop import RecordingPort
+        from conveyor.channels.approval_relay import PrefixedOutboundPort
+        from runner import JobMode, JobState
+
+        self.assertFalse(port_defines(MagicMock(), "deliver_final"))
+        self.assertFalse(port_defines(RecordingPort(MagicMock()), "deliver_final"))
+
+        # RecordingPort around WebChatPort (job turn)
+        inner, msg = self._web_port("wrap-record-job", "重启服务")
+        wrapped = RecordingPort(inner)
+        job = _NS(id="job-rec", state=JobState.COMPLETED, summary="真正的答案",
+                  error=None, last_event=None, mode=JobMode.RUN)
+        self._run_job_with_port(wrapped, msg, job, ["⏳ 收到，处理中...", "真正的答案"])
+        events = self._drain(inner)
+        self.assertEqual([e for e in events if e[0] == "message"],
+                         [("message", {"text": "真正的答案"})])
+        self.assertEqual(wrapped.last_text, "真正的答案")
+        self.assertEqual(self._saved("wrap-record-job"),
+                         [("user", "重启服务"), ("assistant", "真正的答案")])
+
+        # PrefixedOutboundPort around WebChatPort (job turn)
+        prefix = "✅ 已在 Telegram 批准"
+        inner_p, msg_p = self._web_port("wrap-prefix-job", "重启服务")
+        wrapped_p = PrefixedOutboundPort(inner_p, prefix)
+        job_p = _NS(id="job-pref", state=JobState.COMPLETED, summary="真正的答案",
+                    error=None, last_event=None, mode=JobMode.RUN)
+        self._run_job_with_port(wrapped_p, msg_p, job_p, ["⏳ 收到，处理中...", "真正的答案"])
+        events_p = self._drain(inner_p)
+        expected = f"{prefix}\n\n真正的答案"
+        self.assertEqual([e for e in events_p if e[0] == "message"],
+                         [("message", {"text": expected})])
+        self.assertEqual(self._saved("wrap-prefix-job"),
+                         [("user", "重启服务"), ("assistant", expected)])
+
+        # Both wrappers through ask_chat
+        self.settings.chat_tools_enabled = False
+        async def fake_stream(_config, _messages):
+            yield "聊天答案"
+
+        for chat_id, make_wrapper, want_text in (
+            ("wrap-record-chat", RecordingPort, "聊天答案"),
+            ("wrap-prefix-chat", lambda p: PrefixedOutboundPort(p, prefix), f"{prefix}\n\n聊天答案"),
+        ):
+            with self.subTest(chat_id=chat_id):
+                base, cmsg = self._web_port(chat_id, "你好")
+                wport = make_wrapper(base)
+                with patch("runner.chat_client.stream_chat", side_effect=fake_stream):
+                    from handlers.chat import ask_chat
+                    asyncio.run(ask_chat(cmsg, wport, self.settings, question="你好"))
+                cevents = self._drain(base)
+                self.assertEqual([e for e in cevents if e[0] == "message"],
+                                 [("message", {"text": want_text})])
+                self.assertEqual(self._saved(chat_id),
+                                 [("user", "你好"), ("assistant", want_text)])
+                if isinstance(wport, RecordingPort):
+                    self.assertEqual(wport.last_text, "聊天答案")
+
+    def test_wrapped_web_port_delivers_failure_matching_last_progress(self):
+        from types import SimpleNamespace as _NS
+        from conveyor.agents.goal_loop import RecordingPort
+        from conveyor.channels.approval_relay import PrefixedOutboundPort
+        from runner import JobMode, JobState
+
+        prefix = "✅ 已在 Telegram 批准"
+        for chat_id, make_wrapper, want_text in (
+            ("wrap-rec-err", RecordingPort, "X 不可用"),
+            ("wrap-pref-err", lambda p: PrefixedOutboundPort(p, prefix), f"{prefix}\n\nX 不可用"),
+        ):
+            with self.subTest(chat_id=chat_id):
+                base, msg = self._web_port(chat_id, "重启服务")
+                wport = make_wrapper(base)
+                job = _NS(id=f"job-{chat_id}", state=JobState.FAILED, summary=None,
+                          error="X 不可用", last_event=None, mode=JobMode.RUN)
+                self._run_job_with_port(wport, msg, job, ["⏳ 收到，处理中...", "X 不可用"])
+                events = self._drain(base)
+                self.assertEqual(
+                    [e for e in events if e[0] == "message"],
+                    [("message", {"text": want_text, "failure": {"detail": ""}})],
+                )
+                self.assertEqual(self._saved(chat_id),
+                                 [("user", "重启服务"), ("assistant", want_text)])
 
     def test_agent_job_answer_starting_with_a_progress_emoji_is_saved(self):
         """The job's last progress may look like a status line; its answer still lands."""
