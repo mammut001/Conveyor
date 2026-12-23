@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 
 _LOCK = threading.RLock()
 _CURRENT = None
+HEADER_DEADLINE_SECONDS = 10.0
 
 
 def enabled(settings=None):
@@ -216,7 +217,7 @@ class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
         host, port = "", 0
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + HEADER_DEADLINE_SECONDS
             first = self._deadline_line(8193, deadline)
             if not first or len(first) > 8192:
                 raise ValueError("invalid_request")

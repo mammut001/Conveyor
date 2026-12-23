@@ -132,10 +132,11 @@ test('startup does not burst /api/jobs, pauses while hidden, and refreshes on vi
   test.setTimeout(30_000)
   const trackers = await install(page)
 
+  await page.clock.install()
   await page.goto('/')
   await expect(page.locator('main.app-shell')).toBeVisible()
 
-  await page.waitForTimeout(2000)
+  await page.clock.runFor(2000)
   expect(trackers.jobsRequests).toBeGreaterThanOrEqual(1)
   // No hash opens 任务. The work list reads /api/jobs once, on top of the existing poll.
   expect(trackers.jobsRequests).toBeLessThanOrEqual(3)
@@ -145,7 +146,9 @@ test('startup does not burst /api/jobs, pauses while hidden, and refreshes on vi
     document.dispatchEvent(new Event('visibilitychange'))
   })
   trackers.jobsRequests = 0
-  await page.waitForTimeout(7000)
+  for (let i = 0; i < 7; i += 1) {
+    await page.clock.runFor(1000)
+  }
   expect(trackers.jobsRequests).toBe(0)
 
   await page.evaluate(() => {
@@ -158,12 +161,17 @@ test('startup does not burst /api/jobs, pauses while hidden, and refreshes on vi
 test('对话 refreshes the session transcript every 15 s, not every 3 s (R79)', async ({ page }) => {
   test.setTimeout(40_000)
   const trackers = await install(page)
+  await page.clock.install()
   await page.goto('/')
   await expect(page.locator('main.app-shell')).toBeVisible()
-  await page.waitForTimeout(2000)
+  await page.clock.runFor(2000)
   trackers.sessionDetailRequests = 0
   trackers.jobsRequests = 0
-  await page.waitForTimeout(9500)
+  // Step 1 s at a time so mocked responses settle between ticks (otherwise in-flight dedup hides polls).
+  for (let i = 0; i < 9; i += 1) {
+    await page.clock.runFor(1000)
+  }
+  await page.clock.runFor(500)
   // ~3 ticks: jobs keeps its 3 s poll, the transcript waits for the 5th tick.
   expect(trackers.jobsRequests).toBeGreaterThanOrEqual(2)
   expect(trackers.sessionDetailRequests).toBeLessThanOrEqual(1)

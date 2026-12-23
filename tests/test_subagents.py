@@ -420,13 +420,15 @@ class TestSubagentsSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(max_seen, 2)
 
     async def test_timeout_of_one_subagent_while_others_succeed(self) -> None:
+        # Never set, so the slow child blocks until wait_for cancels it.
+        slow_gate = asyncio.Event()
+
         async def fake_complete(config, messages, tools=None):
             # Inspect prompt to see which task this is
             prompt = str(messages[-1].get("content") or "")
             if "slow" in prompt:
-                await asyncio.sleep(0.3)
+                await slow_gate.wait()
                 return {"role": "assistant", "content": "slow finished"}
-            await asyncio.sleep(0.01)
             return {"role": "assistant", "content": "fast finished"}
 
         settings = _make_settings(self.tmp_path, subagents_timeout_seconds=10)  # clamped, will override in test
@@ -441,8 +443,8 @@ class TestSubagentsSuite(unittest.IsolatedAsyncioTestCase):
         real_wait_for = asyncio.wait_for
 
         async def custom_wait_for(coro, timeout):
-            # Use small 0.05s timeout: 0.01s tasks succeed, 0.3s task times out
-            return await real_wait_for(coro, timeout=0.05)
+            # Fixed bound: fast children return immediately, so only the blocked child times out.
+            return await real_wait_for(coro, timeout=0.5)
 
         with patch("handlers.subagents.complete_chat", side_effect=fake_complete):
             with patch("handlers.subagents.asyncio.wait_for", side_effect=custom_wait_for):

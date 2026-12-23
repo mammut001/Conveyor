@@ -104,14 +104,9 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo_dir)
-    _git("config", "user.email", "val@test.local", cwd=repo_dir)
-    _git("config", "user.name", "Val Test", cwd=repo_dir)
-    (repo_dir / "README.md").write_text("# repo\n", encoding="utf-8")
-    _git("add", "README.md", cwd=repo_dir)
-    _git("commit", "-qm", "initial", cwd=repo_dir)
-    return _git("rev-parse", "HEAD", cwd=repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"README.md": "# repo\n"}, "initial")
 
 
 def _ids(candidates: list[dict[str, Any]]) -> list[str]:

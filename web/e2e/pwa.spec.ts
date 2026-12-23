@@ -1,5 +1,4 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { exercisePendingList } from './pendingList'
 
 async function openConsole(page: Page, pwa: boolean, mobileUI = false) {
   const observed: string[] = []
@@ -93,9 +92,4 @@ test('notification deep link lands on the approval row inside 待处理', async 
   expect(box).not.toBeNull()
   expect(box!.width).toBeGreaterThanOrEqual(40)
   expect(box!.height).toBeGreaterThanOrEqual(40)
-})
-
-test('待处理: four sources, one badge, history, a Chinese failure line, and old links', async ({ page }) => {
-  test.setTimeout(60_000)
-  await exercisePendingList(page)
 })

@@ -233,28 +233,31 @@ class ProxyTests(unittest.TestCase):
             protected_ports={port}), (None, "protected_port"))
 
     def test_single_header_byte_trickle_has_absolute_deadline(self):
-        """One byte each 0.5s must not keep a header line alive past ~10s."""
-        proxy = self.proxy()
-        addr = ("127.0.0.1", proxy.server.server_address[1])
-        started = time.monotonic()
-        with socket.create_connection(addr, timeout=3) as sock:
-            sock.settimeout(2)
-            sock.sendall(b"GET http://not-allowed.example/ HTTP/1.1\r\n"
-                         b"Host: not-allowed.example\r\nX-Slow: ")
-            while time.monotonic() - started < 11.5:
-                readable, _, _ = select.select([sock], [], [], 0.5)
-                if readable:
-                    answer = sock.recv(4096)
-                    self.assertTrue(not answer or answer.startswith(b"HTTP/1.1 400"),
-                                    repr(answer))
-                    break
-                try:
-                    sock.sendall(b"x")
-                except OSError:
-                    break  # The proxy has closed this timed-out connection.
-            else:
-                self.fail("single-line byte trickle bypassed the 10s header deadline")
-        self.assertLess(time.monotonic() - started, 11.5)
+        """One byte each 0.5s must not keep a header line alive past the deadline."""
+        deadline = 1.5
+        limit = deadline + 1.5
+        with patch.object(egress_proxy, "HEADER_DEADLINE_SECONDS", deadline):
+            proxy = self.proxy()
+            addr = ("127.0.0.1", proxy.server.server_address[1])
+            started = time.monotonic()
+            with socket.create_connection(addr, timeout=3) as sock:
+                sock.settimeout(2)
+                sock.sendall(b"GET http://not-allowed.example/ HTTP/1.1\r\n"
+                             b"Host: not-allowed.example\r\nX-Slow: ")
+                while time.monotonic() - started < limit:
+                    readable, _, _ = select.select([sock], [], [], 0.5)
+                    if readable:
+                        answer = sock.recv(4096)
+                        self.assertTrue(not answer or answer.startswith(b"HTTP/1.1 400"),
+                                        repr(answer))
+                        break
+                    try:
+                        sock.sendall(b"x")
+                    except OSError:
+                        break  # The proxy has closed this timed-out connection.
+                else:
+                    self.fail(f"single-line byte trickle bypassed the {deadline}s header deadline")
+            self.assertLess(time.monotonic() - started, limit)
 
     def test_64_trickling_headers_release_slots_after_deadline(self):
         """All 64 active handlers must expire; the next request gets 403, not 503."""
@@ -296,6 +299,7 @@ class ProxyTests(unittest.TestCase):
 
     def test_deadline_and_connection_slots_are_bounded(self):
         import time
+        self.assertEqual(egress_proxy.HEADER_DEADLINE_SECONDS, 10.0)
         handler = SimpleNamespace()
         with self.assertRaisesRegex(ValueError, "header_deadline"):
             egress_proxy._Handler._deadline_line(handler, 8193, time.monotonic() - 1)
