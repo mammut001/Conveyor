@@ -234,6 +234,21 @@ class PersonalToolsStore:
             ).fetchall()
         return [_reminder_from_row(r) for r in rows]
 
+    def get_reminder(self, reminder_id: int) -> ReminderRow | None:
+        """Fetch a single reminder row by id."""
+        with _connect(self._settings) as conn:
+            row = conn.execute(
+                """
+                SELECT id, operator_id, text, due_at, status, created_at,
+                       channel, chat_id, delivered_at, delivery_status,
+                       delivery_error, retry_count
+                FROM reminders
+                WHERE id = ?
+                """,
+                (reminder_id,),
+            ).fetchone()
+        return _reminder_from_row(row) if row else None
+
     def mark_reminder_done(self, reminder_id: int, delivered_at: str) -> bool:
         with _connect(self._settings) as conn:
             cur = conn.execute(

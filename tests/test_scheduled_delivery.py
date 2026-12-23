@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -185,6 +185,190 @@ class ChineseReminderParseTest(unittest.TestCase):
                     self.assertEqual((got[0], got[1].astimezone(tz).strftime("%m-%d %H:%M")), (body, when))
             self.assertIsNone(rp.parse_reminder_text("普通的一句话", tz_name="Asia/Shanghai"))
             self.assertIsNone(rp.parse_reminder_text("3:30 meeting", tz_name="Asia/Shanghai"))
+
+
+class ReminderRetryAndOrderingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        from dataclasses import replace
+        from personal_tools.store import PersonalToolsStore
+        from tests.test_long_term_memory import _settings
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.settings = replace(
+            _settings(Path(self.tmp.name)),
+            telegram_bot_token="t",
+            telegram_allowed_user_id=42,
+            user_timezone="Asia/Shanghai",
+        )
+        self.store = PersonalToolsStore(self.settings)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run_tick(self, send_mock, *, briefing_exc=None, patrol_fn=None):
+        from scripts.scheduler_tick import run_tick
+
+        briefing_patch = (
+            patch("personal_tools.briefing.briefing_check_and_send", side_effect=briefing_exc)
+            if briefing_exc is not None
+            else patch("personal_tools.briefing.briefing_check_and_send", return_value=0)
+        )
+        patrol_patch = (
+            patch("personal_tools.sentry.run_sentry_patrol", side_effect=patrol_fn)
+            if patrol_fn is not None
+            else patch("personal_tools.sentry.run_sentry_patrol", return_value=([], None))
+        )
+        with (
+            patch("scripts.scheduler_tick.load_settings", return_value=self.settings),
+            patch("scripts.telegram_api.send_message", send_mock),
+            briefing_patch,
+            patch("personal_tools.topic_watch.check_topic_watches_and_send", return_value=0),
+            patrol_patch,
+        ):
+            return run_tick()
+
+    def test_five_urlerror_ticks_then_success_delivers_once(self) -> None:
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        due = datetime.now(timezone.utc) - timedelta(minutes=2)
+        row = self.store.create_reminder("op", "吃药", due, channel="telegram", chat_id="42")
+
+        send_fail = MagicMock(side_effect=urllib.error.URLError("network down"))
+        for _ in range(5):
+            self.assertEqual(self._run_tick(send_fail), (0, 1))
+            saved = self.store.get_reminder(row.id)
+            self.assertEqual(saved.status, "pending")
+            self.assertEqual(saved.delivery_status, "failed")
+            self.assertEqual(saved.retry_count, 0)
+
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok), (1, 0))
+        self.assertEqual(send_ok.call_count, 1)
+        self.assertNotIn("网络恢复后补发", send_ok.call_args.args[1])
+        saved = self.store.get_reminder(row.id)
+        self.assertEqual(saved.status, "done")
+        self.assertEqual(saved.delivery_status, "delivered")
+
+        self.assertEqual(self._run_tick(send_ok), (0, 0))
+        self.assertEqual(send_ok.call_count, 1)
+
+    def test_plain_oserror_is_transient(self) -> None:
+        from unittest.mock import MagicMock
+
+        due = datetime.now(timezone.utc) - timedelta(minutes=1)
+        row = self.store.create_reminder("op", "喝水", due, channel="telegram", chat_id="42")
+
+        send_fail = MagicMock(side_effect=OSError("Network is unreachable"))
+        for _ in range(3):
+            self.assertEqual(self._run_tick(send_fail), (0, 1))
+        saved = self.store.get_reminder(row.id)
+        self.assertEqual(saved.retry_count, 0)
+        self.assertEqual(saved.status, "pending")
+
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok), (1, 0))
+        self.assertEqual(self.store.get_reminder(row.id).status, "done")
+
+    def test_http_400_stops_after_three_attempts(self) -> None:
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        due = datetime.now(timezone.utc) - timedelta(minutes=2)
+        row = self.store.create_reminder("op", "坏消息", due, channel="telegram", chat_id="42")
+        bad_req = urllib.error.HTTPError("https://api.telegram.org", 400, "Bad Request", None, None)
+        send_fail = MagicMock(side_effect=bad_req)
+
+        for expected_retry in (1, 2, 3):
+            self.assertEqual(self._run_tick(send_fail), (0, 1))
+            saved = self.store.get_reminder(row.id)
+            self.assertEqual(saved.retry_count, expected_retry)
+            self.assertEqual(saved.status, "pending")
+            self.assertEqual(saved.delivery_status, "failed")
+
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok), (0, 0))
+        send_ok.assert_not_called()
+
+    def test_transient_failure_over_24h_late_stops_retries(self) -> None:
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        due = datetime.now(timezone.utc) - timedelta(hours=25)
+        row = self.store.create_reminder("op", "过期提醒", due, channel="telegram", chat_id="42")
+        send_fail = MagicMock(side_effect=urllib.error.URLError("still down"))
+
+        with self.assertLogs("scheduler_tick", level="ERROR") as logs:
+            self.assertEqual(self._run_tick(send_fail), (0, 1))
+        self.assertTrue(any("24h" in msg for msg in logs.output))
+        saved = self.store.get_reminder(row.id)
+        self.assertEqual(saved.retry_count, 3)
+        self.assertEqual(saved.delivery_status, "failed")
+
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok), (0, 0))
+        send_ok.assert_not_called()
+
+    def test_late_reminder_appends_original_time_in_user_timezone(self) -> None:
+        from unittest.mock import MagicMock
+        from zoneinfo import ZoneInfo
+
+        due = (datetime.now(timezone.utc) - timedelta(minutes=15)).replace(microsecond=0)
+        self.store.create_reminder("op", "交报告", due, channel="telegram", chat_id="42")
+        expected_local = due.astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M")
+
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok), (1, 0))
+        self.assertIn(f"（原定 {expected_local}，网络恢复后补发）", send_ok.call_args.args[1])
+
+    def test_reminder_cancelled_between_listing_and_sending_is_skipped(self) -> None:
+        from unittest.mock import MagicMock
+        from personal_tools.store import PersonalToolsStore
+
+        due = datetime.now(timezone.utc) - timedelta(minutes=1)
+        row = self.store.create_reminder("op", "已取消", due, channel="telegram", chat_id="42")
+        orig_list = PersonalToolsStore.list_due_deliverable_reminders
+
+        def list_then_cancel(store_self, **kwargs):
+            rows = orig_list(store_self, **kwargs)
+            store_self.cancel_reminder("op", row.id)
+            return rows
+
+        send_ok = MagicMock()
+        with patch.object(PersonalToolsStore, "list_due_deliverable_reminders", list_then_cancel):
+            self.assertEqual(self._run_tick(send_ok), (0, 0))
+        send_ok.assert_not_called()
+        self.assertEqual(self.store.get_reminder(row.id).status, "cancelled")
+
+    def test_reminders_are_sent_before_patrol_runs(self) -> None:
+        due = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.store.create_reminder("op", "吃药", due, channel="telegram", chat_id="42")
+        order: list[str] = []
+
+        def fake_send(*args, **kwargs):
+            order.append("send_reminder")
+
+        def fake_patrol(*args, **kwargs):
+            order.append("sentry_patrol")
+            return [], None
+
+        self.assertEqual(self._run_tick(fake_send, patrol_fn=fake_patrol), (1, 0))
+        self.assertEqual(order, ["send_reminder", "sentry_patrol"])
+
+    def test_briefing_exception_does_not_affect_reminders(self) -> None:
+        from unittest.mock import MagicMock
+
+        due = datetime.now(timezone.utc) - timedelta(minutes=1)
+        row = self.store.create_reminder("op", "吃药", due, channel="telegram", chat_id="42")
+        send_ok = MagicMock()
+        self.assertEqual(self._run_tick(send_ok, briefing_exc=RuntimeError("boom")), (1, 0))
+        self.assertEqual(send_ok.call_count, 1)
+        self.assertEqual(self.store.get_reminder(row.id).status, "done")
+
+    def test_transient_send_error_alias(self) -> None:
+        from personal_tools import sentry
+
+        self.assertIs(sentry._is_transient_send_error, sentry.is_transient_send_error)
 
 
 if __name__ == "__main__":
