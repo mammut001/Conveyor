@@ -30,11 +30,17 @@ def _build_created_project_card(
     session_id: str,
     repo: dict[str, Any],
     worktree: dict[str, Any] | None,
+    *,
+    description: str = "",
 ) -> tuple[str, dict[str, Any]]:
     repo_name = str(repo.get("name") or "")
     repo_id = str(repo.get("id") or "")
     wt_id = str((worktree or _first_managed_worktree(repo) or {}).get("id") or "")
     text = f"已创建项目 {repo_name}（空的 Git 仓库），可以开始了。"
+    prefill_server_payload: dict[str, Any] = {"repo_id": repo_id, "repo_name": repo_name}
+    clean_desc = (description or "").strip()
+    if clean_desc:
+        prefill_server_payload["description"] = clean_desc
     card = create_action_card(
         settings,
         session_id=session_id,
@@ -53,7 +59,7 @@ def _build_created_project_card(
                 "action": "prefill_timed_goal",
                 "style": "secondary",
                 "client_payload": {"repo_id": repo_id, "repo_name": repo_name},
-                "server_payload": {"repo_id": repo_id, "repo_name": repo_name},
+                "server_payload": prefill_server_payload,
             },
         ],
     )

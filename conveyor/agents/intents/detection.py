@@ -8,6 +8,7 @@ from dataclasses import dataclass
 MIN_DURATION_MINUTES = 30
 MAX_DURATION_MINUTES = 1440
 MAX_GOAL_TITLE_CHARS = 24
+MAX_PROJECT_DESCRIPTION_CHARS = 300
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,23 @@ _ZH_CREATE_NAMED_AFTER_NOUN_RE = re.compile(
 _EN_CREATE_RE = re.compile(
     rf"(?:^|\b)(?:create|make|init(?:ialize)?|new)\s+(?:a\s+|an\s+|new\s+)?(?:github\s+)?(?:repo|repository|project)"
     rf"(?:\s+(?:named|called)\s+{_NAME_TOKEN}|\s+([A-Za-z0-9][A-Za-z0-9._-]{{0,79}}))?",
+    re.IGNORECASE,
+)
+_CREATE_STRIP_ART = r"(?:(?:一个|个)?\s*(?:新的|新)|一个|个)?"
+_ZH_CREATE_PHRASE_RE = re.compile(
+    rf"{_CREATE_PREFIX}{_CREATE_VERB}\s*{_CREATE_STRIP_ART}\s*{_REPO_NOUN}",
+    re.IGNORECASE,
+)
+_EN_CREATE_PHRASE_RE = re.compile(
+    rf"(?:^|\b)(?:create|make|init(?:ialize)?|new)\s+(?:a\s+|an\s+|new\s+)?(?:github\s+)?(?:repo|repository|project)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_NAME_PHRASE_RE = re.compile(
+    rf"(?:^|[，,;；:：\s])(?:名字(?:叫|为|是)|名称(?:为|是)|名为|named|called|name\s*[:=]?)\s*{_NAME_TOKEN}",
+    re.IGNORECASE,
+)
+_CLAUSE_CALL_NAME_RE = re.compile(
+    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?[A-Za-z0-9][A-Za-z0-9._-]{{0,79}}[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
     re.IGNORECASE,
 )
 
@@ -317,6 +335,50 @@ def _extract_goal_text(text: str, *, verb_span: tuple[int, int]) -> str:
     return _strip_goal_edges(before)
 
 
+def _extract_project_description(
+    text: str,
+    *,
+    project_name: str | None = None,
+    create_span: tuple[int, int] | None = None,
+) -> str:
+    """Extract the 'what to build' description left after removing create/name phrases."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if create_span is not None:
+        cleaned = f"{raw[:create_span[0]]}，{raw[create_span[1]:]}"
+    else:
+        cleaned = raw
+        for pattern in (
+            _ZH_CREATE_NAMED_BEFORE_NOUN_RE,
+            _ZH_CREATE_NAME_BETWEEN_RE,
+            _ZH_CREATE_NAMED_AFTER_NOUN_RE,
+            _EN_CREATE_RE,
+            _ZH_CREATE_PHRASE_RE,
+            _EN_CREATE_PHRASE_RE,
+        ):
+            m = pattern.search(cleaned)
+            if m:
+                cleaned = f"{cleaned[:m.start()]}，{cleaned[m.end():]}"
+                break
+    if project_name:
+        cleaned = re.sub(
+            rf"(?:^|[，,;；:：\s]){_NAME_INTRO}\s*[`\"'「『]?{re.escape(project_name)}[`\"'」』]?",
+            "，",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    cleaned = _EXPLICIT_NAME_PHRASE_RE.sub("，", cleaned)
+    cleaned = _CLAUSE_CALL_NAME_RE.sub("，", cleaned)
+    cleaned = re.sub(r"[，,;；]\s*(?:[，,;；]\s*)+", "，", cleaned)
+    cleaned = _strip_goal_edges(cleaned)
+    if len(cleaned) < 2 or not any(ch.isalnum() for ch in cleaned):
+        return ""
+    if len(cleaned) > MAX_PROJECT_DESCRIPTION_CHARS:
+        cleaned = cleaned[:MAX_PROJECT_DESCRIPTION_CHARS].rstrip()
+    return cleaned
+
+
 def detect_intent(text: str) -> Intent | None:
     """Deterministically detect ``create_project`` or ``start_timed_goal`` from user text."""
     raw = (text or "").strip()
@@ -345,7 +407,11 @@ def detect_intent(text: str) -> Intent | None:
                 kind="create_project",
                 project_name=candidate,
                 duration_minutes=None,
-                goal_text="",
+                goal_text=_extract_project_description(
+                    raw,
+                    project_name=candidate,
+                    create_span=m.span(),
+                ),
                 mentions_github=mentions_github,
             )
 
@@ -417,3 +483,40 @@ def detect_status_intent(text: str) -> str | None:
     if _STATUS_PROGRESS_ZH_RE.search(raw) or _STATUS_PROGRESS_EN_RE.search(raw):
         return "progress"
     return None
+
+
+_RUNNING_ACTIVITY_QUESTION_RE = re.compile(
+    r"^(?:你在干嘛|在忙什么|你在做什么|现在在跑什么)[?？!！。，,、~～….\s]*$"
+)
+
+
+def is_activity_question(text: str) -> bool:
+    """Return True when the whole message asks what is currently running/being done."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    return bool(_RUNNING_ACTIVITY_QUESTION_RE.fullmatch(raw))
+
+
+_SCHEDULE_SYSTEM_TERM_RE = re.compile(
+    r"服务器|系统|\bsystemd\b|\bcron\b|\btimers?\b",
+    re.IGNORECASE,
+)
+_SCHEDULE_LIST_TARGET = r"(?:定时任务|提醒)(?:[和及与、](?:定时任务|提醒))?"
+_SCHEDULE_LIST_QUESTION_RE = re.compile(
+    rf"^(?:"
+    rf"(?:现在)?(?:我)?(?:现在)?(?:都)?(?:还)?有哪些{_SCHEDULE_LIST_TARGET}"
+    rf"|(?:现在)?(?:我)?(?:现在)?(?:还)?有(?:没有)?{_SCHEDULE_LIST_TARGET}"
+    rf"|(?:现在)?列出(?:我的)?{_SCHEDULE_LIST_TARGET}"
+    rf")(?:吗)?[?？!！。，,、~～….\s]*$"
+)
+
+
+def is_schedule_list_question(text: str) -> bool:
+    """Return True when the whole message asks to list Conveyor's routines/reminders."""
+    raw = (text or "").strip()
+    if not raw or raw.startswith("/"):
+        return False
+    if _SCHEDULE_SYSTEM_TERM_RE.search(raw):
+        return False
+    return bool(_SCHEDULE_LIST_QUESTION_RE.fullmatch(raw))

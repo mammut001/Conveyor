@@ -192,6 +192,36 @@ class DetectIntentTests(unittest.TestCase):
             "fix v1.5 layout",
         )
 
+    def test_extract_project_description(self) -> None:
+        cases = [
+            ("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomodoro", "做一个番茄钟小网页"),
+            ("帮我创建一个 repo 叫 todo-app，做一个待办应用", "做一个待办应用"),
+            ("帮我创建一个 repo 叫 todo-app", ""),
+            ("帮我创建一个项目，名字叫 sim-pomodoro", ""),
+            ("帮我创建一个项目，做一个番茄钟小网页，叫 sim-pomodoro", "做一个番茄钟小网页"),
+            ("帮我创建一个 repo 叫 todo-app，做一个叫番茄钟的小网页", "做一个叫番茄钟的小网页"),
+            ("帮我建一个叫 portal-web 的项目，用于管理后台", "用于管理后台"),
+            ("帮我创建一个项目，。！", ""),
+            ("帮我创建一个项目，的", ""),
+            ("create a repo named cool-app to build a timer", "build a timer"),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(chat_intents._extract_project_description(text), expected)
+
+        long_desc = "a" * 350
+        extracted = chat_intents._extract_project_description(f"帮我创建一个项目，做 {long_desc}")
+        self.assertEqual(len(extracted), chat_intents.MAX_PROJECT_DESCRIPTION_CHARS)
+        self.assertTrue(extracted.startswith("做 a"))
+
+    def test_is_activity_question_exact_match_only(self) -> None:
+        for text in ("你在干嘛", "你在干嘛？", "在忙什么", "在忙什么?", "你在做什么。", "现在在跑什么！", "  你在干嘛  "):
+            with self.subTest(text=text):
+                self.assertTrue(chat_intents.is_activity_question(text))
+        for text in ("", "你在干嘛，帮我查日志", "我想知道你在做什么功能", "我不在忙什么", "现在在跑什么测试"):
+            with self.subTest(text=text):
+                self.assertFalse(chat_intents.is_activity_question(text))
+
     def test_classify_intent_fallback_strict_json_and_error_safety(self) -> None:
         with tempfile.TemporaryDirectory(prefix="conveyor-ci-cls-") as tmp:
             settings = _make_settings(Path(tmp) / "env")
@@ -479,6 +509,11 @@ class ChatIntentsFlowTests(unittest.TestCase):
         act_status, act_res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
         self.assertEqual(act_status, HTTPStatus.OK)
         self.assertTrue(act_res["card"]["used"])
+        self.assertEqual(act_res["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            act_res["client_action"],
+            {"type": "prefill_chat", "text": "在 nav-demo 上持续改进 2 小时："},
+        )
 
         # ...yet navigation-only 打开项目 STILL stays usable afterwards!
         nav_after_status, nav_after_res = chat_intents.execute_action(None, self.settings, open_btn["id"])
@@ -1140,3 +1175,394 @@ class ChatIntentsDeciderTests(unittest.TestCase):
         self.assertTrue(handled)
         tg_card = tg_port.events[0][1]["action_card"]
         self.assertEqual([b["label"] for b in tg_card["buttons"]], ["1 小时", "3 小时", "10 小时", "取消"])
+
+    def test_create_project_prefill_keeps_description_single_and_two_step(self) -> None:
+        # 1. Single-message create carries description in server_payload & prefill text.
+        port = self._run("帮我创建一个 repo 叫 sim-pomodoro，做一个番茄钟小网页")[1]
+        card = port.events[0][1]["action_card"]
+        prefill_btn = next(b for b in card["buttons"] if b["action"] == "prefill_timed_goal")
+        self.assertNotIn("description", prefill_btn["payload"])
+        status, res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(res["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            res["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomodoro 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+        # 2. Two-message flow (decider picks create_project without name, then owner sends name).
+        with patch.object(
+            chat_intents.intent_decider,
+            "decide_intent",
+            return_value=Decision("create_project", 0.95, {"create_project": 0.95}, "gemini", 80),
+        ):
+            handled_ask, ask_port = self._run("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomo-2")
+        self.assertTrue(handled_ask)
+        self.assertEqual(ask_port.events[0][1]["text"], "项目叫什么名字？（英文字母、数字、短横线）")
+        handled_create, created_port = self._run("sim-pomo-2")
+        self.assertTrue(handled_create)
+        card2 = created_port.events[0][1]["action_card"]
+        prefill_btn2 = next(b for b in card2["buttons"] if b["action"] == "prefill_timed_goal")
+        status2, res2 = chat_intents.execute_action(None, self.settings, prefill_btn2["id"])
+        self.assertEqual(status2, HTTPStatus.OK)
+        self.assertEqual(res2["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            res2["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomo-2 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+        # 3. GitHub mention keeps description through the confirmation button.
+        handled_gh, gh_port = self._run("帮我建一个 GitHub repo 叫 gh-pomo，做一个番茄钟小网页")
+        self.assertTrue(handled_gh)
+        gh_confirm_btn = gh_port.events[0][1]["action_card"]["buttons"][0]
+        gh_status, gh_res = chat_intents.execute_action(None, self.settings, gh_confirm_btn["id"])
+        self.assertEqual(gh_status, HTTPStatus.OK)
+        gh_created_card = gh_res["follow_up_message"]["action_card"]
+        gh_prefill_btn = next(b for b in gh_created_card["buttons"] if b["action"] == "prefill_timed_goal")
+        _, gh_prefill_res = chat_intents.execute_action(None, self.settings, gh_prefill_btn["id"])
+        self.assertEqual(
+            gh_prefill_res["client_action"],
+            {"type": "prefill_chat", "text": "在 gh-pomo 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+    def test_progress_prefers_recent_repo_and_prefixes_when_recent_has_no_active_goal(self) -> None:
+        c_other = svc.create_managed_project(self.settings, name="conveyor-testbed")
+        c_recent = svc.create_managed_project(self.settings, name="sim-pomodoro")
+        r_other = c_other["repository"]
+        w_other = next(w for w in r_other["worktrees"] if w["managed"] and not w["is_main"])
+        r_recent = c_recent["repository"]
+        w_recent = next(w for w in r_recent["worktrees"] if w["managed"] and not w["is_main"])
+
+        # Only conveyor-testbed has an active goal; sim-pomodoro is this session's recent project.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": r_other["id"],
+            "worktree_id": w_other["id"],
+            "outcome": "修测试",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        chat_intents._set_recent_repo(self.settings, self.session_id, r_recent["id"])
+
+        handled, port = self._run("做到哪了")
+        self.assertTrue(handled)
+        text = port.events[0][1]["text"]
+        self.assertTrue(text.startswith("sim-pomodoro 还没有在跑的目标。conveyor-testbed"))
+        # Recent repo must not be overwritten by the fallback mention.
+        self.assertEqual(
+            chat_intents._get_session_state(self.settings, self.session_id)["recent_repo_id"],
+            r_recent["id"],
+        )
+
+        # Once sim-pomodoro itself has an active goal, answer about it directly without prefix.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": r_recent["id"],
+            "worktree_id": w_recent["id"],
+            "outcome": "做番茄钟",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        handled2, port2 = self._run("做到哪了")
+        self.assertTrue(handled2)
+        text2 = port2.events[0][1]["text"]
+        self.assertTrue(text2.startswith("sim-pomodoro（"))
+        self.assertNotIn("还没有在跑的目标", text2)
+
+    def test_activity_question_replies_only_when_goal_is_running(self) -> None:
+        # No goals -> unhandled and does not consult decider.
+        with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+            handled, port = self._run("你在干嘛")
+        self.assertFalse(handled)
+        self.assertEqual(port.events, [])
+        spy_decide.assert_not_called()
+
+        # Non-running active state (waiting_user) -> still unhandled.
+        c = svc.create_managed_project(self.settings, name="sim-pomodoro")
+        repo = c["repository"]
+        wt = next(w for w in repo["worktrees"] if w["managed"] and not w["is_main"])
+        with patch.object(
+            goals_mod,
+            "list_goals",
+            return_value=[{"id": "g-wait", "repo_id": repo["id"], "worktree_id": wt["id"], "state": "waiting_user"}],
+        ):
+            with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+                handled_wait, _ = self._run("你在干嘛")
+        self.assertFalse(handled_wait)
+        spy_decide.assert_not_called()
+
+        # Real running goal -> handled with the progress line.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": repo["id"],
+            "worktree_id": wt["id"],
+            "outcome": "做番茄钟",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        for q in ("你在干嘛", "在忙什么？", "你在做什么", "现在在跑什么！"):
+            with self.subTest(question=q):
+                with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+                    handled_run, run_port = self._run(q)
+                self.assertTrue(handled_run)
+                spy_decide.assert_not_called()
+                self.assertIn("sim-pomodoro", run_port.events[0][1]["text"])
+                self.assertEqual(run_port.events[0][1]["action_card"]["buttons"][0]["label"], "查看进度")
+
+        # Longer sentence containing those words is not intercepted as an activity question.
+        with patch.object(chat_intents.intent_decider, "decide_intent", return_value=None) as spy_decide:
+            handled_long, _ = self._run("你在干嘛，帮我查一下日志")
+        self.assertFalse(handled_long)
+        spy_decide.assert_called_once()
+
+
+class ScheduleListIntentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="conveyor-ci-sched-")
+        self.root = Path(self._tmp.name)
+        self.settings = replace(
+            _make_settings(self.root / "env", supervisor_enabled=False),
+            user_timezone="Asia/Shanghai",
+            telegram_allowed_user_id=42,
+        )
+        self.session_id = "web:web-console:sched-session"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _run(self, text: str, settings: Any = None) -> tuple[bool, _MemoryPort]:
+        target = settings if settings is not None else self.settings
+        port = _MemoryPort(target, self.session_id)
+        msg = InboundMessage(
+            channel="web",
+            operator_id="web-console",
+            chat_id="sched-session",
+            message_id="m1",
+            text=text,
+            chat_type="p2p",
+        )
+        handled = asyncio.run(chat_intents.maybe_handle_web_chat(msg, port, target, text))
+        return handled, port
+
+    def test_detection_matches_short_schedule_questions(self) -> None:
+        positives = [
+            "我有哪些定时任务",
+            "我有哪些定时任务？",
+            "有哪些定时任务",
+            "我现在有哪些定时任务",
+            "现在我有哪些定时任务",
+            "我都有哪些定时任务",
+            "我现在都有哪些定时任务吗？",
+            "现在都有哪些定时任务?",
+            "我有哪些提醒",
+            "有哪些提醒",
+            "我都有哪些提醒",
+            "现在还有提醒吗",
+            "现在还有提醒吗？",
+            "现在还有提醒",
+            "还有提醒吗",
+            "我还有提醒吗",
+            "还有没有提醒",
+            "现在还有定时任务吗",
+            "列出我的提醒",
+            "列出我的提醒。",
+            "列出我的定时任务",
+            "现在列出我的提醒",
+            "列出提醒",
+            "列出定时任务",
+            "我有哪些定时任务和提醒？",
+            "  我有哪些定时任务  ",
+        ]
+        for text in positives:
+            with self.subTest(text=text):
+                self.assertTrue(chat_intents.is_schedule_list_question(text))
+
+    def test_detection_excludes_system_long_and_mutating_requests(self) -> None:
+        negatives = [
+            "",
+            "   ",
+            "/reminders",
+            "/我有哪些提醒",
+            "服务器有哪些定时任务",
+            "系统的定时任务有哪些",
+            "我有哪些系统提醒",
+            "我有哪些 systemd timer",
+            "SYSTEMD timer",
+            "有哪些 cron",
+            "有哪些 cron 任务",
+            "我有哪些 timer",
+            "服务器现在还有提醒吗",
+            "我有哪些定时任务，顺便帮我查一下日志",
+            "列出我的提醒并把第一个取消",
+            "我想知道我有哪些定时任务才能决定怎么改",
+            "帮我创建一个定时任务",
+            "新建定时任务",
+            "修改我的定时任务",
+            "取消我的提醒",
+            "删除提醒 1",
+            "暂停定时任务",
+            "帮我加个提醒",
+            "昨天我有哪些提醒",
+            "定时任务",
+            "提醒",
+        ]
+        for text in negatives:
+            with self.subTest(text=text):
+                self.assertFalse(chat_intents.is_schedule_list_question(text))
+                # 「暂停定时任务」 hits the existing stop status intent, not schedule listing.
+                if chat_intents.detect_status_intent(text) is not None:
+                    continue
+                with patch.object(chat_intents.intent_decider, "decide_intent", return_value=None) as spy:
+                    handled, port = self._run(text)
+                self.assertFalse(handled)
+                self.assertEqual(port.events, [])
+                if text.strip() and not text.strip().startswith("/"):
+                    spy.assert_called_once()
+
+    def test_empty_state_answers_without_decider_even_when_supervisor_off(self) -> None:
+        for text in (
+            "我有哪些定时任务",
+            "有哪些定时任务",
+            "我有哪些提醒",
+            "现在还有提醒吗",
+            "列出我的提醒",
+        ):
+            with self.subTest(text=text):
+                with patch.object(chat_intents.intent_decider, "decide_intent") as spy:
+                    handled, port = self._run(text)
+                self.assertTrue(handled)
+                spy.assert_not_called()
+                self.assertEqual(port.events[0][1]["text"], "现在没有定时任务，也没有待发的提醒。")
+
+    def test_both_kinds_present_shows_owner_pending_reminders_and_routine_state(self) -> None:
+        from datetime import timezone
+        from conveyor.automation import routines_store
+        from personal_tools.store import PersonalToolsStore
+
+        now = datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc)
+        routines_store.create_routine(
+            self.settings,
+            name="每日简报",
+            schedule="0 9 * * *",
+            prompt="汇报今天安排",
+            now=now,
+        )
+        paused = routines_store.create_routine(
+            self.settings,
+            name="周报草稿",
+            schedule="0 18 * * 5",
+            prompt="写周报",
+            now=now,
+        )
+        routines_store.pause_routine(self.settings, paused["id"], now=now)
+
+        store = PersonalToolsStore(self.settings)
+        # 02:30 UTC == 10:30 Asia/Shanghai
+        pending_rem = store.create_reminder(
+            "42",
+            "交月度报告",
+            datetime(2026, 12, 25, 2, 30, tzinfo=timezone.utc),
+        )
+        cancelled_rem = store.create_reminder(
+            "42",
+            "已取消的提醒",
+            datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc),
+        )
+        store.cancel_reminder("42", cancelled_rem.id)
+        store.create_reminder(
+            "99",
+            "别人的提醒",
+            datetime(2026, 12, 25, 4, 0, tzinfo=timezone.utc),
+        )
+
+        with patch.object(chat_intents.intent_decider, "decide_intent") as spy:
+            handled, port = self._run("我有哪些定时任务？")
+        self.assertTrue(handled)
+        spy.assert_not_called()
+        reply = port.events[0][1]["text"]
+
+        self.assertIn("每日简报", reply)
+        self.assertIn("启用中", reply)
+        self.assertIn("0 9 * * *", reply)
+        # 01:00 UTC is already 09:00 CST, so the next 0 9 * * * fire is the next day.
+        self.assertIn("2026-12-25 09:00 CST", reply)
+
+        self.assertIn("周报草稿", reply)
+        self.assertIn("已暂停", reply)
+        self.assertIn("0 18 * * 5", reply)
+        self.assertIn("下次：—", reply)
+
+        self.assertIn(f"#{pending_rem.id}", reply)
+        self.assertIn("10:30", reply)
+        self.assertIn("交月度报告", reply)
+        self.assertNotIn("已取消的提醒", reply)
+        self.assertNotIn("别人的提醒", reply)
+
+    def test_one_store_failing_still_shows_the_other(self) -> None:
+        from datetime import timezone
+        from conveyor.automation import routines_store
+        from personal_tools.store import PersonalToolsStore
+
+        now = datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc)
+        routines_store.create_routine(
+            self.settings,
+            name="每日简报",
+            schedule="0 9 * * *",
+            prompt="汇报今天安排",
+            now=now,
+        )
+        rem = PersonalToolsStore(self.settings).create_reminder(
+            "42",
+            "交月度报告",
+            datetime(2026, 12, 25, 2, 30, tzinfo=timezone.utc),
+        )
+
+        with (
+            patch.object(routines_store, "list_routines", side_effect=RuntimeError("db broken")),
+            self.assertLogs(chat_intents.logger, level="ERROR"),
+        ):
+            handled, port = self._run("我有哪些提醒")
+        self.assertTrue(handled)
+        text = port.events[0][1]["text"]
+        self.assertIn("定时任务", text)
+        self.assertIn("失败", text)
+        self.assertIn(f"#{rem.id}", text)
+        self.assertIn("交月度报告", text)
+
+        with (
+            patch.object(PersonalToolsStore, "list_reminders", side_effect=RuntimeError("db broken")),
+            self.assertLogs(chat_intents.logger, level="ERROR"),
+        ):
+            handled2, port2 = self._run("我有哪些定时任务")
+        self.assertTrue(handled2)
+        text2 = port2.events[0][1]["text"]
+        self.assertIn("每日简报", text2)
+        self.assertIn("提醒", text2)
+        self.assertIn("失败", text2)
+
+        with (
+            patch.object(routines_store, "list_routines", side_effect=RuntimeError("db broken")),
+            patch.object(PersonalToolsStore, "list_reminders", side_effect=RuntimeError("db broken")),
+            self.assertLogs(chat_intents.logger, level="ERROR"),
+        ):
+            handled3, port3 = self._run("现在还有提醒吗")
+        self.assertTrue(handled3)
+        text3 = port3.events[0][1]["text"]
+        self.assertIn("定时任务", text3)
+        self.assertIn("提醒", text3)
+        self.assertNotIn("现在没有定时任务，也没有待发的提醒。", text3)
+
+    def test_missing_owner_id_still_lists_routines(self) -> None:
+        from datetime import timezone
+        from conveyor.automation import routines_store
+
+        routines_store.create_routine(
+            self.settings,
+            name="晨间检查",
+            schedule="30 8 * * *",
+            prompt="检查服务",
+            now=datetime(2026, 12, 24, 0, 0, tzinfo=timezone.utc),
+        )
+        no_owner = replace(self.settings, telegram_allowed_user_id=None)
+        handled, port = self._run("列出我的提醒", settings=no_owner)
+        self.assertTrue(handled)
+        reply = port.events[0][1]["text"]
+        self.assertIn("晨间检查", reply)
+        self.assertIn("待发提醒：没有。", reply)

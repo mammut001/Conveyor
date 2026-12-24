@@ -19,6 +19,7 @@ from .detection import (
     _TIMED_VERB_DURATION_RE,
     Intent,
     _extract_goal_text,
+    _extract_project_description,
     _parse_duration_match,
     _short_goal_title,
     _strip_goal_edges,
@@ -45,6 +46,16 @@ from .store import (
 _ACTIVE_GOAL_STATES = ("running", "waiting_user", "waiting_quota")
 
 
+def _has_running_goal(settings: Any) -> bool:
+    if not svc.is_enabled(settings):
+        return False
+    try:
+        goals = goals_mod.list_goals(settings)
+    except svc.SupervisorServiceError:
+        return False
+    return any(g.get("state") == "running" for g in goals)
+
+
 def _handle_progress_intent(
     settings: Any,
     session_id: str,
@@ -61,6 +72,7 @@ def _handle_progress_intent(
 
     matched_repo = _match_repo_mentioned_in_text(repos, raw_text)
     selected_goal: dict[str, Any] | None = None
+    no_goal_prefix = ""
 
     if matched_repo is not None:
         repo_goals = [g for g in goals if g.get("repo_id") == matched_repo.get("id")]
@@ -68,7 +80,17 @@ def _handle_progress_intent(
         selected_goal = active_repo_goals[0] if active_repo_goals else (repo_goals[0] if repo_goals else None)
     else:
         active_goals = [g for g in goals if g.get("state") in _ACTIVE_GOAL_STATES]
-        if active_goals:
+        recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
+        recent_repo = _find_repo_by_id(repos, recent_id) if recent_id else None
+        if recent_id:
+            recent_active = [g for g in active_goals if g.get("repo_id") == recent_id]
+            if recent_active:
+                selected_goal = recent_active[0]
+            elif active_goals:
+                selected_goal = active_goals[0]
+                if recent_repo is not None and recent_repo.get("name"):
+                    no_goal_prefix = f"{recent_repo['name']} 还没有在跑的目标。"
+        elif active_goals:
             selected_goal = active_goals[0]
 
     if selected_goal is None:
@@ -83,7 +105,7 @@ def _handle_progress_intent(
     repo_name = str((repo or {}).get("name") or detail.get("title") or "项目")
     repo_id = str(detail.get("repo_id") or "")
     wt_id = str(detail.get("worktree_id") or "")
-    if repo_id:
+    if repo_id and not no_goal_prefix:
         _set_recent_repo(settings, session_id, repo_id)
 
     state = str(detail.get("state") or "")
@@ -119,6 +141,8 @@ def _handle_progress_intent(
         text = f"{line1}\n最近一轮：{last_round_title}"
     else:
         text = line1
+    if no_goal_prefix:
+        text = f"{no_goal_prefix}{text}"
 
     card = create_action_card(
         settings,
@@ -356,6 +380,7 @@ def _dispatch_decider_choice(
             Intent(
                 kind="create_project",
                 project_name=None,
+                goal_text=_extract_project_description(raw_text),
                 mentions_github=bool(_GITHUB_RE.search(raw_text)),
             ),
         )

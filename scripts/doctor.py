@@ -19,9 +19,9 @@ from scripts.harness_common import (
     check_systemd_active,
     latest_attempt_file,
     latest_final_file,
-    latest_job_dir,
     print_results,
 )
+from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 from scripts.telegram_api import send_message
 
 
@@ -57,10 +57,28 @@ def check_runtime_dirs(settings) -> list[CheckResult]:
     return results
 
 
+_UNFINISHED_JOB_STATES = frozenset({"cancelled", "running", "queued", "interrupted"})
+
+
+def _latest_finished_job_dir(candidates: list[Path]) -> Path | None:
+    for job_dir in sorted(candidates, key=job_sort_time, reverse=True):
+        metadata = load_job_metadata(job_dir)
+        state = metadata_text(metadata, "state").strip().lower() if metadata else ""
+        if state in _UNFINISHED_JOB_STATES:
+            continue
+        return job_dir
+    return None
+
+
 def check_latest_job(settings) -> list[CheckResult]:
-    job_dir = latest_job_dir(settings)
-    if not job_dir:
+    logs_root = settings.codex_task_root / "logs"
+    candidates = [path for path in logs_root.iterdir() if path.is_dir()] if logs_root.exists() else []
+    if not candidates:
         return [CheckResult("latest job", False, "no logs found")]
+
+    job_dir = _latest_finished_job_dir(candidates)
+    if not job_dir:
+        return [CheckResult("latest job", True, "no finished job to check")]
 
     results = [CheckResult("latest job", True, str(job_dir))]
     attempt = latest_attempt_file(job_dir)
