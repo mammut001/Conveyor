@@ -106,3 +106,8 @@
 .work-back {
   padding: 8px 12px;
 }
+
+.work-list .work-old-toggle {
+  align-self: flex-start;
+  min-height: 40px;
+}

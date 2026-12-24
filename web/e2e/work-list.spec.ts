@@ -2,6 +2,9 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 
 const TOKEN = 'work-list-e2e-token-not-a-secret'
 
+const DAY_MS = 24 * 60 * 60 * 1000
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString()
+
 const RUNNING_JOB = {
   id: 'job-running-1',
   state: 'running',
@@ -37,6 +40,10 @@ async function install(page: Page, options: Options = {}) {
     sessionsEtag: '"sessions-v1"',
     workflowsStatus: 409,
     goalsStatus: 409,
+    supervisorStatus: 409,
+    goals: [] as unknown[],
+    tasks: [] as unknown[],
+    repositories: [] as unknown[],
   }
 
   await page.addInitScript((tokenValue: string) => {
@@ -95,13 +102,15 @@ async function install(page: Page, options: Options = {}) {
     if (path === '/api/supervisor/goals') {
       if (isWorkList) seen.push({ path, ifNoneMatch, status: state.goalsStatus })
       if (state.goalsStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
-      return json({ goals: [], count: 0 }, 200)
+      return json({ goals: state.goals, count: state.goals.length }, 200)
     }
     if (path === '/api/supervisor/tasks') {
-      return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      if (state.supervisorStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      return json({ tasks: state.tasks }, 200)
     }
     if (path === '/api/supervisor/repositories') {
-      return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      if (state.supervisorStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      return json({ repositories: state.repositories }, 200)
     }
     return json({ error: `unhandled: ${req.method()} ${path}` }, 404)
   })
@@ -202,8 +211,8 @@ test('hides redundant next text but keeps it when it adds detail', async ({ page
       chat_id: 'work-chat',
       operator_id: 'web-console',
       prompt_preview: '失败的改动',
-      created_at: '2026-11-08T04:00:00.000Z',
-      updated_at: '2026-11-08T04:00:00.000Z',
+      created_at: daysAgo(0),
+      updated_at: daysAgo(0),
       metadata: {},
     },
     {
@@ -215,8 +224,8 @@ test('hides redundant next text but keeps it when it adds detail', async ({ page
       operator_id: 'web-console',
       prompt_preview: '等看的改动',
       changed_files: ['web/src/App.tsx'],
-      created_at: '2026-11-08T03:00:00.000Z',
-      updated_at: '2026-11-08T03:00:00.000Z',
+      created_at: daysAgo(0.1),
+      updated_at: daysAgo(0.1),
       metadata: {},
     },
   ]
@@ -230,4 +239,108 @@ test('hides redundant next text but keeps it when it adds detail', async ({ page
   const doneRow = page.getByRole('button', { name: '打开：等看的改动' })
   await expect(doneRow.locator('.work-row-status')).toHaveText('已完成')
   await expect(doneRow.locator('.work-row-next')).toHaveText('等你看差异')
+})
+
+test('40 today failed tasks cap the work list at 40% and keep supervisor workspace reachable', async ({ page }) => {
+  const { state } = await install(page, { supervisor: true })
+  state.jobs = []
+  state.goalsStatus = 200
+  state.supervisorStatus = 200
+  state.repositories = [{ id: 'repo-1', name: 'demo-repo', worktrees: [] }]
+  const now = daysAgo(0)
+  state.tasks = Array.from({ length: 40 }, (_, i) => ({
+    id: `task-failed-${i}`,
+    state: 'failed',
+    goal: `今天失败的任务 ${i + 1}`,
+    created_at: now,
+    updated_at: now,
+    metadata: { repo_id: 'repo-1' },
+  }))
+
+  await page.goto('/#code')
+  const workPage = page.locator('.work-page')
+  const list = page.locator('.work-list')
+  const workspace = page.locator('.sup-workspace')
+  await expect(list.locator('.work-item')).toHaveCount(40)
+  await expect(workspace).toBeVisible()
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const [pageBox, listBox, wsBox, scroll] = await Promise.all([
+      workPage.boundingBox(),
+      list.boundingBox(),
+      workspace.boundingBox(),
+      list.evaluate(el => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        overflowY: getComputedStyle(el).overflowY,
+      })),
+    ])
+    expect(pageBox).not.toBeNull()
+    expect(listBox).not.toBeNull()
+    expect(wsBox).not.toBeNull()
+    expect(listBox!.height).toBeLessThanOrEqual(pageBox!.height * 0.4 + 2)
+    expect(scroll.overflowY).toBe('auto')
+    expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight)
+    expect(wsBox!.height).toBeGreaterThanOrEqual(200)
+    expect(wsBox!.y).toBeGreaterThanOrEqual(0)
+    expect(wsBox!.y + wsBox!.height).toBeLessThanOrEqual(viewport.height + 1)
+  }
+})
+
+test('folds old failed rows behind a button while keeping today failed and old running rows visible', async ({ page }) => {
+  await page.clock.install()
+  const { state } = await install(page)
+  const tenDaysAgo = daysAgo(10)
+  const today = daysAgo(0)
+  state.jobs = [
+    {
+      id: 'job-old-failed',
+      state: 'failed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'work-chat',
+      operator_id: 'web-console',
+      prompt_preview: '十天前失败的改动',
+      created_at: tenDaysAgo,
+      updated_at: tenDaysAgo,
+      metadata: {},
+    },
+    {
+      id: 'job-today-failed',
+      state: 'failed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'work-chat',
+      operator_id: 'web-console',
+      prompt_preview: '今天失败的改动',
+      created_at: today,
+      updated_at: today,
+      metadata: {},
+    },
+    {
+      id: 'job-old-running',
+      state: 'running',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'work-chat',
+      operator_id: 'web-console',
+      prompt_preview: '十天前还在跑的改动',
+      created_at: tenDaysAgo,
+      updated_at: tenDaysAgo,
+      metadata: {},
+    },
+  ]
+  await page.goto('/#tasks')
+
+  const list = page.locator('.work-list')
+  await expect(list.getByRole('button', { name: '打开：今天失败的改动' })).toBeVisible()
+  await expect(list.getByRole('button', { name: '打开：十天前还在跑的改动' })).toBeVisible()
+  await expect(list.getByRole('button', { name: '打开：十天前失败的改动' })).toHaveCount(0)
+
+  const toggle = list.getByRole('button', { name: '以前没做完的 1 个' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(list.getByRole('button', { name: '打开：十天前失败的改动' })).toBeVisible()
 })
