@@ -189,3 +189,45 @@ test('a source returning 409 shows no rows and no note', async ({ page }) => {
   await expect(list.locator('.work-note')).toHaveCount(0)
   await expect(list.locator('.work-empty')).toHaveText('现在没有在跑的工作')
 })
+
+test('hides redundant next text but keeps it when it adds detail', async ({ page }) => {
+  await page.clock.install()
+  const { state } = await install(page)
+  state.jobs = [
+    {
+      id: 'job-failed-1',
+      state: 'failed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'work-chat',
+      operator_id: 'web-console',
+      prompt_preview: '失败的改动',
+      created_at: '2026-11-08T04:00:00.000Z',
+      updated_at: '2026-11-08T04:00:00.000Z',
+      metadata: {},
+    },
+    {
+      id: 'job-done-1',
+      state: 'completed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'work-chat',
+      operator_id: 'web-console',
+      prompt_preview: '等看的改动',
+      changed_files: ['web/src/App.tsx'],
+      created_at: '2026-11-08T03:00:00.000Z',
+      updated_at: '2026-11-08T03:00:00.000Z',
+      metadata: {},
+    },
+  ]
+  await page.goto('/#tasks')
+
+  const failedRow = page.getByRole('button', { name: '打开：失败的改动' })
+  await expect(failedRow.locator('.work-row-status')).toHaveText('失败')
+  await expect(failedRow.locator('.work-row-next')).toHaveCount(0)
+  await expect(failedRow).not.toContainText('失败了')
+
+  const doneRow = page.getByRole('button', { name: '打开：等看的改动' })
+  await expect(doneRow.locator('.work-row-status')).toHaveText('已完成')
+  await expect(doneRow.locator('.work-row-next')).toHaveText('等你看差异')
+})

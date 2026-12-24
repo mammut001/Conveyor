@@ -227,3 +227,45 @@ test('#workflows selects the waiting workflow row and keeps it on one page', asy
   expect(box).not.toBeNull()
   expect(box!.height).toBeGreaterThanOrEqual(40)
 })
+
+test('409 on the workflow list shows a calm Chinese notice without form or English error', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('conveyor-token', 'workflow-disabled-token-0001')
+  })
+  await page.route('**/api/**', async (route: Route) => {
+    const path = new URL(route.request().url()).pathname
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (path === '/api/system/status') {
+      return json({
+        uptime_seconds: 120, load_average: [0.1, 0.1, 0.1], cpu_count: 2,
+        memory: { total: null, available: null },
+        disk: { total: 1024, used: 0, free: 1024 },
+        queue: { depth: 0, paused: false, states: {} },
+        channels: { telegram: { configured: false }, feishu: { configured: false } },
+        nodes: [],
+        features: { workflows: false, agents: false, agent_supervisor: false },
+      })
+    }
+    if (path === '/api/workflows' && route.request().method() === 'GET') {
+      return json({ error: 'workflows are disabled', code: 'workflows_disabled' }, 409)
+    }
+    if (path === '/api/sessions') return json({ sessions: [] })
+    if (path === '/api/jobs') return json({ jobs: [] })
+    if (path === '/api/agents') return json({ enabled: false, agents: [] })
+    if (path === '/api/approvals') return json({ approvals: [] })
+    if (path === '/api/nodes') return json({ nodes: [] })
+    if (path === '/api/computer/status') return json({ armed: false, arm_remaining_seconds: 0, screenshots: [] })
+    return json({})
+  })
+
+  await page.goto('/#workflows')
+  const panel = page.locator('.workflow-panel')
+  const notice = panel.getByRole('status')
+  await expect(notice).toHaveText('工作流没有开启。需要的话，在服务器上设置 CONVEYOR_WORKFLOWS_ENABLED=true 后重启。')
+  await expect(panel).toHaveText('工作流没有开启。需要的话，在服务器上设置 CONVEYOR_WORKFLOWS_ENABLED=true 后重启。')
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(panel.locator('#workflow-create-form')).toHaveCount(0)
+  await expect(panel.locator('.workflow-empty')).toHaveCount(0)
+  await expect(panel).not.toContainText('workflows are disabled')
+})

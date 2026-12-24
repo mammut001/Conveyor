@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import './workList.css'
 import { createConditionalReader, HttpStatusError } from '../conditionalGet'
 import {
-  defaultWorkKey, groupWorkRows, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
+  defaultWorkKey, groupWorkRows, hasDistinctNext, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
   type WorkRow,
 } from '../work/rows'
 
@@ -181,7 +181,7 @@ export function WorkList({
                 >
                   <span className="work-row-title">{row.title}</span>
                   <span className="work-row-status">{row.status}</span>
-                  <span className="work-row-next">{row.next}</span>
+                  {hasDistinctNext(row.status, row.next) && <span className="work-row-next">{row.next}</span>}
                 </button>
                 {row.chat && row.sessionId && (
                   <button type="button" className="work-back shell-button" onClick={() => onBackToChat(row.sessionId || '')}>

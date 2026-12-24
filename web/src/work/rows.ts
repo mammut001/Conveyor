@@ -295,6 +295,13 @@ export function groupWorkRows(rows: WorkRow[]): WorkGroup[] {
   return groups.map(({ name, rows: list }) => ({ name, rows: list }))
 }
 
+/** True when `next` adds information beyond `status`. */
+export function hasDistinctNext(status: string, next: string): boolean {
+  const s = status.trim()
+  const n = next.trim()
+  return Boolean(n && n !== s && n !== `${s}了`)
+}
+
 /** Which row the current hash should point at, before the owner picks one. */
 export function defaultWorkKey(view: string, rows: WorkRow[], sessionId?: string): string {
   if (view === 'tasks') {
