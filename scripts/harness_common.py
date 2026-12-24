@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable
 
 from conveyor.core.config import Settings
+from conveyor.core.provider_config import provider_headers
 from scripts.job_metadata import job_sort_time
 
 
@@ -96,16 +97,17 @@ def check_provider_models(settings: Settings) -> CheckResult:
     model = settings.codex_model or config_model
     request = urllib.request.Request(
         f"{base_url}/models",
-        headers={"Authorization": f"Bearer {key}"},
+        headers=provider_headers(base_url, key),
     )
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.load(response)
     except urllib.error.HTTPError as exc:
-        body = exc.read(300).decode("utf-8", "replace")
+        body = exc.read(300).decode("utf-8", "replace").replace(key, "[REDACTED]")
         return CheckResult("provider", False, f"{base_url}/models HTTP {exc.code}: {body}")
     except Exception as exc:
-        return CheckResult("provider", False, f"{base_url}/models failed: {exc}")
+        detail = str(exc).replace(key, "[REDACTED]")
+        return CheckResult("provider", False, f"{base_url}/models failed: {detail}")
 
     model_ids = {item.get("id") for item in data.get("data", []) if isinstance(item, dict)}
     if model and model not in model_ids:
@@ -256,7 +258,7 @@ def check_chat_provider(settings: Settings) -> CheckResult | None:
     model = config.model
     request = urllib.request.Request(
         f"{base_url}/models",
-        headers={"Authorization": f"Bearer {config.api_key}"},
+        headers=provider_headers(base_url, config.api_key),
     )
     try:
         with urllib.request.urlopen(request, timeout=15) as response:

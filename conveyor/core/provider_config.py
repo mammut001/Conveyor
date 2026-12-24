@@ -583,6 +583,22 @@ class _ModelsNotFound(ProviderModelsError):
     """The provider answered HTTP 404 for the models path."""
 
 
+def provider_headers(base_url: str, secret: str | None) -> dict[str, str]:
+    """Return HTTP headers for probing a provider's OpenAI-compatible endpoints."""
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Conveyor/1.0",
+    }
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    if urlparse(str(base_url or "")).hostname == "api.anthropic.com":
+        # Anthropic's native header names; its OpenAI-compatible endpoint also accepts the Bearer token above.
+        if secret:
+            headers["x-api-key"] = secret
+        headers["anthropic-version"] = "2023-06-01"
+    return headers
+
+
 def fetch_provider_models(settings: Any, draft: dict[str, Any] | None = None) -> list[dict[str, str]]:
     """List models of a provider (see fetch_provider_models_with_hint)."""
     models, _suggested = fetch_provider_models_with_hint(settings, draft)
@@ -673,17 +689,7 @@ def fetch_provider_models_with_hint(
         raise ProviderModelsError("远程供应商 Base URL 必须使用 HTTPS")
 
     models_url = f"{base_url}/models"
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "Conveyor/1.0",
-    }
-    if secret:
-        headers["Authorization"] = f"Bearer {secret}"
-    if parsed.hostname == "api.anthropic.com":
-        # Anthropic's native header names; its OpenAI-compatible endpoint also accepts the Bearer token above.
-        if secret:
-            headers["x-api-key"] = secret
-        headers["anthropic-version"] = "2023-06-01"
+    headers = provider_headers(base_url, secret)
 
     suggested: str | None = None
     try:
