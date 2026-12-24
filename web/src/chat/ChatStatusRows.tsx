@@ -90,6 +90,7 @@ export function ChatStatusRows({
       <div className="chat-thinking" role="status">
         <Avatar agentColor={agentColor} />
         <span>还在回复，好了会自动显示…</span>
+        {stopButton}
       </div>
     )}
 

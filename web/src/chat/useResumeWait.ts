@@ -7,6 +7,47 @@ const RESUME_WAIT_LIMIT_MS = 10 * 60 * 1000;
 const RESUME_POLL_INTERVAL_MS = 3000;
 const RESUME_TICK_TIMEOUT_MS = 15 * 1000;
 
+type ResumeWaitState = {
+  sessionId: string;
+  jobId: string;
+  /** True when following a specific job id (e.g. after background/queued handoff). */
+  byId: boolean;
+};
+
+function jobHasSession(job: any): boolean {
+  return Boolean(
+    (typeof job?.chat_id === 'string' && job.chat_id)
+    || (typeof job?.session_id === 'string' && job.session_id)
+    || (typeof job?.metadata?.session_id === 'string' && job.metadata.session_id),
+  );
+}
+
+function jobMatchesSession(job: any, sessionId: string): boolean {
+  const operatorId = typeof job?.operator_id === 'string' ? job.operator_id : '';
+  if (operatorId && sessionId.startsWith('web:') && !sessionId.startsWith(`web:${operatorId}:`)) {
+    return false;
+  }
+  const jobSession = typeof job?.session_id === 'string' && job.session_id
+    ? job.session_id
+    : typeof job?.metadata?.session_id === 'string'
+      ? job.metadata.session_id
+      : '';
+  const jobChatId = typeof job?.chat_id === 'string' ? job.chat_id : '';
+  const prefix = operatorId ? `web:${operatorId}:` : 'web:web-console:';
+  if (jobChatId) {
+    const sourceChatId = sessionId.startsWith(prefix)
+      ? sessionId.slice(prefix.length)
+      : sessionId.startsWith('web:web-console:')
+        ? sessionId.slice('web:web-console:'.length)
+        : sessionId;
+    return jobChatId === sourceChatId;
+  }
+  if (jobSession) {
+    return jobSession === sessionId || jobSession.startsWith(`${sessionId}:conversation:`);
+  }
+  return true;
+}
+
 export function useResumeWait({
   sessionId,
   busy,
@@ -24,19 +65,31 @@ export function useResumeWait({
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   loadHistory: (sid: string) => Promise<HistoryMessage[] | null>;
 }) {
-  const [resumeWaiting, setResumeWaiting] = useState(false);
+  const [resumeWait, setResumeWait] = useState<ResumeWaitState | null>(null);
   // The effect below only runs while a session is open, so a late answer for a
   // conversation the owner has left must not raise the wait in the new one.
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
 
+  const startResumeWait = useCallback((jobId: string, sid?: string) => {
+    const targetSession = sid || sessionIdRef.current;
+    if (!jobId || !targetSession || sessionIdRef.current !== targetSession) return;
+    setResumeWait({ sessionId: targetSession, jobId, byId: true });
+  }, []);
+
   const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
-    const lastMessage = [...msgs].reverse().find(m => !m.notice);
-    if (!lastMessage || lastMessage.role !== 'user') return;
-    const now = new Date();
-    const created = new Date(lastMessage.created_at);
-    if (isNaN(created.getTime()) || (now.getTime() - created.getTime()) > RESUME_LOOKBACK_MS) return;
     const askedFor = sessionIdRef.current;
+    if (!askedFor) return;
+    const lastMessage = [...msgs].reverse().find(m => !m.notice);
+    const now = new Date();
+    const created = lastMessage ? new Date(lastMessage.created_at) : null;
+    const recentUser = Boolean(
+      lastMessage
+      && lastMessage.role === 'user'
+      && created
+      && !isNaN(created.getTime())
+      && (now.getTime() - created.getTime()) <= RESUME_LOOKBACK_MS,
+    );
 
     try {
       const res = await fetch('/api/jobs', {
@@ -44,16 +97,37 @@ export function useResumeWait({
       });
       if (!res.ok) return;
       const data = await res.json();
-      const job = data.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage.text);
-      if (job && !sendingRef.current && sessionIdRef.current === askedFor) setResumeWaiting(true);
+      const jobs: any[] = Array.isArray(data.jobs) ? data.jobs : [];
+      const job = recentUser
+        ? jobs.find(j => (
+          j.channel === 'web'
+          && (j.state === 'queued' || j.state === 'running')
+          && jobMatchesSession(j, askedFor)
+          && j.metadata?.original_text === lastMessage?.text
+        ))
+        : jobs.find(j => (
+          j.channel === 'web'
+          && (j.state === 'queued' || j.state === 'running')
+          && jobHasSession(j)
+          && jobMatchesSession(j, askedFor)
+        ));
+      if (job && !sendingRef.current && sessionIdRef.current === askedFor) {
+        setResumeWait({ sessionId: askedFor, jobId: String(job.id || ''), byId: !recentUser });
+      }
     } catch { }
   }, [token, sendingRef]);
   // Assigned during render so the initial-load effect declared earlier can call it.
   checkResumeWaitingRef.current = checkResumeWaiting;
 
   // A new message or another conversation ends the wait for the old reply.
-  useEffect(() => { if (busy) setResumeWaiting(false); }, [busy]);
-  useEffect(() => { setResumeWaiting(false); }, [sessionId]);
+  useEffect(() => { if (busy) setResumeWait(null); }, [busy]);
+  useEffect(() => {
+    setResumeWait(prev => (prev && prev.sessionId === sessionId ? prev : null));
+  }, [sessionId]);
+
+  const resumeWaiting = Boolean(resumeWait && resumeWait.sessionId === sessionId && sessionId);
+  const waitJobId = resumeWaiting ? (resumeWait?.jobId || '') : '';
+  const waitById = resumeWaiting ? Boolean(resumeWait?.byId) : false;
 
   useEffect(() => {
     if (!resumeWaiting || !sessionId) return;
@@ -85,7 +159,7 @@ export function useResumeWait({
       if (elapsedVisibleMs() >= RESUME_WAIT_LIMIT_MS) {
         alive = false;
         activeController?.abort();
-        setResumeWaiting(false);
+        setResumeWait(null);
         void loadHistory(sessionId);
         return;
       }
@@ -95,19 +169,22 @@ export function useResumeWait({
       activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), RESUME_TICK_TIMEOUT_MS);
       try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        if (!alive || !res.ok) return;
-        const data = await res.json();
-        if (!alive || !Array.isArray(data.messages)) return;
-        const newMessages = mapHistoryMessages(data.messages);
-        const lastMessage = [...newMessages].reverse().find(m => !m.notice);
-        if (lastMessage && lastMessage.role === 'assistant') {
-          setMessages(newMessages);
-          setResumeWaiting(false);
-          return;
+        let lastMessage: ChatMessage | undefined;
+        if (!waitById) {
+          const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (!alive || !res.ok) return;
+          const data = await res.json();
+          if (!alive || !Array.isArray(data.messages)) return;
+          const newMessages = mapHistoryMessages(data.messages);
+          lastMessage = [...newMessages].reverse().find(m => !m.notice);
+          if (lastMessage && lastMessage.role === 'assistant') {
+            setMessages(newMessages);
+            setResumeWait(null);
+            return;
+          }
         }
 
         const jobsRes = await fetch('/api/jobs', {
@@ -117,9 +194,22 @@ export function useResumeWait({
         if (!alive || !jobsRes.ok) return;
         const jobsData = await jobsRes.json();
         if (!alive) return;
-        const job = jobsData.jobs.find((j: any) => j.channel === 'web' && (j.state === 'queued' || j.state === 'running') && j.metadata?.original_text === lastMessage?.text);
+        const jobs: any[] = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
+        const job = waitById && waitJobId
+          ? jobs.find(j => (
+            j.id === waitJobId
+            && j.channel === 'web'
+            && (j.state === 'queued' || j.state === 'running')
+            && jobMatchesSession(j, sessionId)
+          ))
+          : jobs.find(j => (
+            j.channel === 'web'
+            && (j.state === 'queued' || j.state === 'running')
+            && jobMatchesSession(j, sessionId)
+            && (waitJobId ? j.id === waitJobId : j.metadata?.original_text === lastMessage?.text)
+          ));
         if (!job) {
-          setResumeWaiting(false);
+          setResumeWait(null);
           void loadHistory(sessionId);
         }
       } catch { }
@@ -146,7 +236,7 @@ export function useResumeWait({
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [resumeWaiting, sessionId, token, loadHistory, setMessages]);
+  }, [resumeWaiting, waitJobId, waitById, sessionId, token, loadHistory, setMessages]);
 
-  return { resumeWaiting: resumeWaiting && Boolean(sessionId) };
+  return { resumeWaiting, resumeJobId: waitJobId, startResumeWait };
 }

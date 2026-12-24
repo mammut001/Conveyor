@@ -212,6 +212,27 @@ class CancelClearsOrphanTests(unittest.TestCase):
         self.assertEqual(calls, ["q9"])
         self.assertIn("no live execution owner", message)
 
+    def test_non_running_matched_lane_runner_returns_conflict_without_durable_command(self):
+        from unittest.mock import patch
+        control, calls = self._control(True)
+        submitted = []
+
+        async def lane_cancel():
+            return "No running job."
+
+        lane_runner = SimpleNamespace(cancel=lane_cancel)
+        fake_runtime = SimpleNamespace(
+            owner_for_job=lambda _job_id: "owner-1",
+            submit=lambda *args: submitted.append(args),
+        )
+        with patch("conveyor.core.job_lanes.runner_of_job", return_value=lane_runner), \
+                patch("conveyor.web.web_control.get_runtime_control", return_value=fake_runtime):
+            ok, message = asyncio.run(control.cancel_job("q9"))
+        self.assertFalse(ok)
+        self.assertEqual(message, "No running job.")
+        self.assertEqual(calls, [])
+        self.assertEqual(submitted, [])
+
 
 if __name__ == "__main__":
     unittest.main()

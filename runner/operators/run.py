@@ -230,16 +230,18 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
             job.rate_limited = self._is_rate_limited(job)
             self._write_job_metadata(job)
 
+            if job.error == "cancelled" or job.cancel_requested:
+                job.state = JobState.CANCELLED
+                if not job.error:
+                    job.error = "cancelled"
+                self._write_job_metadata(job)
+                await on_progress(f"Cancelled job {job.id}.")
+                return
             if job.return_code == 0 and not job.error:
                 job.state = JobState.COMPLETED
                 job.summary = self._read_final_message(job)
                 self._write_job_metadata(job)
                 await on_progress(self._completed_message(job))
-                return
-            if job.error == "cancelled" or job.cancel_requested:
-                job.state = JobState.CANCELLED
-                self._write_job_metadata(job)
-                await on_progress(f"Cancelled job {job.id}.")
                 return
             if not self._is_rate_limited(job) or attempt_index >= len(delays):
                 job.state = JobState.FAILED

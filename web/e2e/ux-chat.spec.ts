@@ -790,4 +790,238 @@ test.describe('stop running chat job', () => {
     await pushSse(page, 'done', { outcome: 'answered' })
     await closeSse(page)
   })
+
+  test('done{outcome:"background"} keeps a working 停止 button and clears when the job ends', async ({ page }) => {
+    await page.clock.install({ time: new Date(now) })
+    await installControlledChatStream(page)
+    let jobRunning = true
+    const cancelCalls: string[] = []
+    await fixture(page, {
+      jobs: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: jobRunning ? [{
+            id: 'q-bg-1',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'agent-default',
+            state: 'running',
+            metadata: { session_id: conveyor.session_id, original_text: '跑很久的任务' },
+          }] : [],
+        }),
+      }),
+      history: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: conveyor.session_id,
+          messages: jobRunning
+            ? [...history, { role: 'user', text: '跑很久的任务', origin_channel: 'web', created_at: iso(0) }]
+            : [
+              ...history,
+              { role: 'user', text: '跑很久的任务', origin_channel: 'web', created_at: iso(0) },
+              { role: 'assistant', text: '已停止。', kind: 'notice', created_at: iso(0) },
+            ],
+        }),
+      }),
+    })
+    await page.route('**/api/jobs/*/cancel', route => {
+      cancelCalls.push(new URL(route.request().url()).pathname)
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, message: 'Cancellation requested' }) })
+    })
+
+    await page.goto('/')
+    const composer = page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })
+    await composer.fill('跑很久的任务')
+    await composer.press('Enter')
+
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __chatStream: { ready: () => boolean } }).__chatStream.ready())).toBe(true)
+    await pushSse(page, 'session', { session_id: conveyor.session_id })
+    await pushSse(page, 'job', { job_id: 'q-bg-1' })
+    await pushSse(page, 'message', { text: '任务还在后台执行，完成后结果会出现在这段对话里（刷新即可看到），不用重发。' })
+    await pushSse(page, 'done', { outcome: 'background' })
+    await closeSse(page)
+
+    const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+    await expect(statusRow).toBeVisible()
+    await expect(composer).toBeEnabled()
+
+    // Even after a poll tick while the last non-notice message is the background note, 停止 stays.
+    await page.clock.fastForward(3_100)
+    const stopBtn = statusRow.getByRole('button', { name: '停止' })
+    await expect(stopBtn).toBeVisible()
+    await stopBtn.click()
+    await expect.poll(() => cancelCalls).toEqual(['/api/jobs/q-bg-1/cancel'])
+    await expect(statusRow.getByRole('button', { name: '正在停止…' })).toBeDisabled()
+
+    jobRunning = false
+    await page.clock.fastForward(3_100)
+    await expect(statusRow).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /停止/ })).toHaveCount(0)
+    await expect(page.locator('.chat-system-notice').filter({ hasText: '已停止。' })).toBeVisible()
+  })
+
+  test('done{outcome:"queued"} keeps a working 停止 button and clears when the job ends', async ({ page }) => {
+    await page.clock.install({ time: new Date(now) })
+    await installControlledChatStream(page)
+    let jobActive = true
+    const cancelCalls: string[] = []
+    await fixture(page, {
+      jobs: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: jobActive ? [{
+            id: 'q-queued-1',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'agent-default',
+            state: 'queued',
+            metadata: { session_id: conveyor.session_id, original_text: '排队的任务' },
+          }] : [],
+        }),
+      }),
+      history: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: conveyor.session_id,
+          messages: jobActive
+            ? [...history, { role: 'user', text: '排队的任务', origin_channel: 'web', created_at: iso(0) }]
+            : [
+              ...history,
+              { role: 'user', text: '排队的任务', origin_channel: 'web', created_at: iso(0) },
+              { role: 'assistant', text: '已停止。', kind: 'notice', created_at: iso(0) },
+            ],
+        }),
+      }),
+    })
+    await page.route('**/api/jobs/*/cancel', route => {
+      cancelCalls.push(new URL(route.request().url()).pathname)
+      jobActive = false
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, message: 'Cancelled' }) })
+    })
+
+    await page.goto('/')
+    const composer = page.getByRole('textbox', { name: '给 Conveyor 发消息', exact: true })
+    await composer.fill('排队的任务')
+    await composer.press('Enter')
+
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __chatStream: { ready: () => boolean } }).__chatStream.ready())).toBe(true)
+    await pushSse(page, 'session', { session_id: conveyor.session_id })
+    await pushSse(page, 'job', { job_id: 'q-queued-1' })
+    await pushSse(page, 'message', { text: '⏳ 任务已排队\n队列位置: 1/1\n队列 ID: q-queued-1' })
+    await pushSse(page, 'done', { outcome: 'queued' })
+    await closeSse(page)
+
+    const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+    await expect(statusRow).toBeVisible()
+    await statusRow.getByRole('button', { name: '停止' }).click()
+    await expect.poll(() => cancelCalls).toEqual(['/api/jobs/q-queued-1/cancel'])
+
+    await page.clock.fastForward(3_100)
+    await expect(statusRow).toHaveCount(0)
+    await expect(page.locator('.chat-system-notice').filter({ hasText: '已停止。' })).toBeVisible()
+  })
+
+  test('reload with a running job of this conversation shows 停止 and clears when it ends', async ({ page }) => {
+    await page.clock.install({ time: new Date(now) })
+    let jobRunning = true
+    const cancelCalls: string[] = []
+    await fixture(page, {
+      jobs: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: jobRunning ? [
+            {
+              id: 'q-other-chat',
+              channel: 'web',
+              operator_id: 'web-console',
+              chat_id: 'agent-7c1d2e3f4a',
+              state: 'running',
+              metadata: { session_id: finance.session_id, original_text: '跑很久的任务' },
+            },
+            {
+              id: 'q-mine-reload',
+              channel: 'web',
+              operator_id: 'web-console',
+              chat_id: 'agent-default',
+              state: 'running',
+              metadata: { session_id: conveyor.session_id, original_text: '跑很久的任务' },
+            },
+          ] : [],
+        }),
+      }),
+      history: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: conveyor.session_id,
+          messages: jobRunning
+            ? [
+              ...history,
+              { role: 'user', text: '跑很久的任务', origin_channel: 'web', created_at: iso(1) },
+              { role: 'assistant', text: '⏳ 任务已排队\n队列 ID: q-mine-reload', kind: 'status', created_at: iso(1) },
+            ]
+            : [
+              ...history,
+              { role: 'user', text: '跑很久的任务', origin_channel: 'web', created_at: iso(1) },
+              { role: 'assistant', text: '后台任务已完成。', created_at: iso(0) },
+            ],
+        }),
+      }),
+    })
+    await page.route('**/api/jobs/*/cancel', route => {
+      cancelCalls.push(new URL(route.request().url()).pathname)
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, message: 'Cancellation requested' }) })
+    })
+
+    await page.goto('/')
+    const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+    await expect(statusRow).toBeVisible()
+    await statusRow.getByRole('button', { name: '停止' }).click()
+    await expect.poll(() => cancelCalls).toEqual(['/api/jobs/q-mine-reload/cancel'])
+
+    jobRunning = false
+    await page.clock.fastForward(3_100)
+    await expect(statusRow).toHaveCount(0)
+    await expect(page.getByText('后台任务已完成。')).toBeVisible()
+  })
+
+  test('another conversation running job shows no 停止 button', async ({ page }) => {
+    await fixture(page, {
+      jobs: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: [{
+            id: 'q-other-only',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'agent-7c1d2e3f4a',
+            state: 'running',
+            metadata: { session_id: finance.session_id, original_text: '跑很久的任务' },
+          }],
+        }),
+      }),
+      history: route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: conveyor.session_id,
+          messages: [
+            ...history,
+            { role: 'user', text: '跑很久的任务', origin_channel: 'web', created_at: iso(1) },
+          ],
+        }),
+      }),
+    })
+
+    await page.goto('/')
+    await expect(page.getByText('跑很久的任务')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /停止/ })).toHaveCount(0)
+  })
 })

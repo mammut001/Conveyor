@@ -100,6 +100,23 @@ from conveyor.agents.agent_context import scoped_inbound
 from conveyor.agents.agent_conversations import scoped as scoped_conversation
 
 
+async def _job_done_outcome(port: WebChatPort) -> str:
+    """Report a queued/running handoff so the console keeps the stop button."""
+    if not port.job_id:
+        return "answered"
+    from handlers.job_queue import get_job_queue
+    try:
+        job = await get_job_queue().get_job(port.job_id)
+    except Exception:
+        return "answered"
+    state = getattr(getattr(job, "state", None), "value", getattr(job, "state", None))
+    if state == "queued":
+        return "queued"
+    if state == "running":
+        return "background"
+    return "answered"
+
+
 @scoped_inbound
 @scoped_conversation
 async def run_web_chat(
@@ -167,7 +184,7 @@ async def run_web_chat(
                 return
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
             await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-            port.emit("done", {"outcome": "answered"})
+            port.emit("done", {"outcome": await _job_done_outcome(port)})
             return
         # /api/chat uses this bridge rather than handlers.dispatch. Route
         # through the same human approval card before the ordinary chat tier.
@@ -199,7 +216,7 @@ async def run_web_chat(
         if runner is not None and routes_to_agent(prompt, settings):
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
             await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-            port.emit("done", {"outcome": "answered"})
+            port.emit("done", {"outcome": await _job_done_outcome(port)})
             return
         outcome, checked = await ask_chat(
             msg, port, settings, question=prompt, runner=runner,
@@ -219,7 +236,7 @@ async def run_web_chat(
                 else:
                     port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
                     await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-                port.emit("done", {"outcome": "answered"})
+                port.emit("done", {"outcome": await _job_done_outcome(port)})
                 return
             msg_text = (
                 "这个请求需要执行任务。可以将原请求带到任务页，检查后发送。"

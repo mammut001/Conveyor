@@ -218,6 +218,8 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
         lane_runner = runner_of_job(self.runner, job_id)
         if lane_runner is not None:
             result = await lane_runner.cancel()
+            if result == "No running job.":
+                return False, result
             return True, result
         if job.get("state") != "running":
             return False, f"Job is {job.get('state') or 'not running'}."

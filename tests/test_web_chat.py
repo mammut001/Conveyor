@@ -1690,6 +1690,52 @@ class WebChatTests(unittest.TestCase):
             stored = asyncio.run(queue.get_job(queued_id))
             self.assertEqual(stored.state, QueueJobState.CANCELLED)
 
+    def test_queued_pi_chat_stream_emits_queued_done_outcome(self):
+        from runner import JobMode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner_settings = SimpleNamespace(
+                codex_memory_root=Path(tmp),
+                conveyor_progress_mode="compact",
+                conveyor_session_enabled=False,
+                conveyor_max_jobs_per_hour=100,
+                conveyor_max_pending_jobs=10,
+                chat_history_turns=5,
+                agent_parallel_jobs=1,
+            )
+            queue = JobQueue(max_length=10)
+            queue.configure(runner_settings, runner=None, recover=False)
+            blocker_port, blocker_msg = self._web_port("blocker-chat", "先跑一个")
+
+            class StubPiRunner:
+                name = "pi"
+
+                def __init__(self):
+                    self.settings = runner_settings
+                    self.current_job = None
+
+            runner = StubPiRunner()
+
+            async def enqueue_blocker():
+                ok, _, _ = await queue.enqueue("run", "先跑一个", blocker_msg, blocker_port, runner)
+                self.assertTrue(ok)
+                await queue.dequeue(require_idle=True)
+
+            asyncio.run(enqueue_blocker())
+
+            old_runner = self.control.runner
+            self.control.runner = runner
+            try:
+                with patch("handlers.job_queue.get_job_queue", return_value=queue):
+                    status, events = self.request_sse("/api/chat", {"message": "排队的消息"})
+            finally:
+                self.control.runner = old_runner
+
+            self.assertEqual(status, 200)
+            job_events = [data for name, data in events if name == "job"]
+            self.assertEqual(len(job_events), 1, events)
+            self.assertEqual(events[-1], ("done", {"outcome": "queued"}))
+
 
 if __name__ == "__main__":
     unittest.main()
