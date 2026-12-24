@@ -63,6 +63,20 @@ NOT_DESTRUCTIVE = [
     "看看 /var/log 下的日志清理计划",
     "看看 /var/log 下的日志清理的说明",
     "帮我总结 https://example.com/post 里关于日志清理的内容",
+    # Excluded nouns and modal questions after a path
+    "介绍一下 /srv/app 这个项目的日志清理机制",
+    "看一下 /srv/app 的日志清理逻辑",
+    "看一下 /srv/app 的缓存清理任务有没有跑",
+    "检查 /srv/app 下的定时任务是否会自动清理",
+    "检查 /srv/app 下的定时任务会不会自动清除",
+    "看一下 /srv/app 的缓存有没有被移除",
+    "看一下 /srv/app 的数据清理流程",
+    "看一下 /srv/app 的缓存清理规则",
+    "看一下 /srv/app 的日志清理功能",
+    "看一下 /srv/app 的日志清理代码",
+    "看一下 /srv/app 的缓存清理情况",
+    "看一下 /srv/app 的日志清理记录",
+    "检查一下 /srv/app 有没有被销毁",
 ]
 
 
@@ -218,6 +232,7 @@ class DeleteChatFlowTests(unittest.TestCase):
             "把 /srv/a 清除一下",
             "/srv/a 移除",
             "把 /srv/a 销毁掉",
+            "检查 /srv/app 下的定时任务是否会自动清理，把 /var/log 下的日志清理掉",
         ):
             with self.subTest(text=text):
                 self.assertTrue(is_destructive_request(text))
@@ -278,9 +293,12 @@ class DeleteChatFlowTests(unittest.TestCase):
                 Job(id="j2", mode=JobMode.RUN, prompt="hi", sandbox="x", destructive_confirmed=True)
             )
         self.assertIn("「删除 <full path>」", unconfirmed)
+        self.assertIn("「确认删除」", unconfirmed)
+        self.assertIn("does not work", unconfirmed)
         self.assertIn("approval card", unconfirmed)
         self.assertIn("never promise", unconfirmed)
         self.assertNotIn("「删除 <full path>」", confirmed)
+        self.assertNotIn("「确认删除」", confirmed)
 
     def test_destructive_regex_stays_linear_on_adversarial_inputs(self) -> None:
         import time
@@ -325,11 +343,12 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             await run_web_chat(msg, port, settings, SimpleNamespace(name="pi"), text)
         return self._drain(q), jobs
 
-    async def test_web_chat_bare_confirm_builds_card_arg_from_previous_turn(self) -> None:
+    async def test_web_chat_bare_confirm_replies_ambiguous_even_after_pi_asked(self) -> None:
         import tempfile
         from pathlib import Path
         from channel.types import InboundMessage
         from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.chat_rules import AMBIGUOUS_DELETE_REPLY
         from handlers.tools.confirm import clear_all_pending
         from tests.test_pi_backend import _make_settings
 
@@ -342,60 +361,14 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(reply=reply):
                     clear_all_pending()
                     store.append_turn(
-                        sid, "把 /srv/a 这个文件夹删了", '请回复"确认删除"，我就执行',
+                        sid, "把 /srv/a 和 /srv/b 哪个没用了", "请确认是否删除 /srv/b？",
                         channel="web", operator_id="web-console", source_chat_id="c1", kind="chat",
                     )
                     m = InboundMessage(channel="web", operator_id="web-console", chat_id="c1", message_id="m2", text=reply)
                     events, jobs = await self._run_web(settings, m, reply)
                     self.assertEqual(jobs, [])
-                    approvals = [d for e, d in events if e == "approval"]
-                    self.assertEqual(len(approvals), 1)
-                    self.assertEqual(approvals[0]["tool_name"], "pi.destructive_task")
-                    self.assertEqual(approvals[0]["arg"], f"把 /srv/a 这个文件夹删了（{reply}）")
-        clear_all_pending()
-
-    async def test_web_chat_bare_confirm_uses_full_transcript_text(self) -> None:
-        import tempfile
-        from pathlib import Path
-        from channel.types import InboundMessage
-        from conveyor.core.transcript_store import get_transcript_store, session_identity
-        from handlers.tools.confirm import clear_all_pending
-        from tests.test_pi_backend import _make_settings
-
-        clear_all_pending()
-        with tempfile.TemporaryDirectory() as raw:
-            settings = _make_settings(Path(raw))
-            store = get_transcript_store(settings)
-            # Request > 300 chars whose last sentence excludes a directory.
-            sid1 = session_identity("web", "long-req", "web-console")
-            long_req = "把 /srv/a 下面过期的缓存文件清理掉。" + "补充说明：" * 65 + "不要删除 /srv/a/keep。"
-            self.assertGreater(len(long_req), 300)
-            store.append_turn(
-                sid1, long_req, "确定要删除吗？",
-                channel="web", operator_id="web-console", source_chat_id="long-req", kind="chat",
-            )
-            m1 = InboundMessage(channel="web", operator_id="web-console", chat_id="long-req", message_id="m1", text="确认删除")
-            events, jobs = await self._run_web(settings, m1, "确认删除")
-            self.assertEqual(jobs, [])
-            approvals = [d for e, d in events if e == "approval"]
-            self.assertEqual(len(approvals), 1)
-            self.assertIn("不要删除 /srv/a/keep。", approvals[0]["arg"])
-
-            # Answer of 400 chars ending with the confirmation question.
-            clear_all_pending()
-            sid2 = session_identity("web", "long-ans", "web-console")
-            long_ans = "检查结果如下：" + "详情记录" * 100 + "确认删除吗？"
-            self.assertGreaterEqual(len(long_ans), 400)
-            store.append_turn(
-                sid2, "把 /srv/c 删掉", long_ans,
-                channel="web", operator_id="web-console", source_chat_id="long-ans", kind="chat",
-            )
-            m2 = InboundMessage(channel="web", operator_id="web-console", chat_id="long-ans", message_id="m2", text="确认删除")
-            events, jobs = await self._run_web(settings, m2, "确认删除")
-            self.assertEqual(jobs, [])
-            approvals = [d for e, d in events if e == "approval"]
-            self.assertEqual(len(approvals), 1)
-            self.assertEqual(approvals[0]["arg"], "把 /srv/c 删掉（确认删除）")
+                    self.assertFalse(any(e == "approval" for e, _ in events))
+                    self.assertEqual([d["text"] for e, d in events if e == "message"], [AMBIGUOUS_DELETE_REPLY])
         clear_all_pending()
 
     async def test_web_chat_bare_confirm_prefers_open_pending_and_handles_expiry_and_reject(self) -> None:
@@ -547,10 +520,14 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(any(e == "approval" for e, _ in events))
                     self.assertEqual([d["text"] for e, d in events if e == "message"], [AMBIGUOUS_DELETE_REPLY])
 
-            with patch("conveyor.core.transcript_store.get_transcript_store", side_effect=RuntimeError("db down")):
-                m_err = InboundMessage(channel="web", operator_id="web-console", chat_id="err", message_id="m1", text="确认删除")
-                from handlers.chat_rules import destructive_approval_or_reply
-                self.assertEqual(destructive_approval_or_reply(settings, m_err, "确认删除"), (None, AMBIGUOUS_DELETE_REPLY))
+            # Direct call with no pending card or empty-arg pending card -> reply.
+            from handlers.chat_rules import destructive_approval_or_reply
+            from handlers.tools.confirm import create_pending
+            m_none = InboundMessage(channel="web", operator_id="web-console", chat_id="no-pending", message_id="m1", text="确认删除")
+            self.assertEqual(destructive_approval_or_reply(m_none, "确认删除"), (None, AMBIGUOUS_DELETE_REPLY))
+            create_pending("pi.destructive_task", "   ", "web-console", "empty-arg", "web")
+            m_empty_arg = InboundMessage(channel="web", operator_id="web-console", chat_id="empty-arg", message_id="m1", text="确认删除")
+            self.assertEqual(destructive_approval_or_reply(m_empty_arg, "确认删除"), (None, AMBIGUOUS_DELETE_REPLY))
         clear_all_pending()
 
     async def test_web_chat_live_sequence_gates_delete_and_allows_question(self) -> None:
@@ -579,7 +556,7 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(jobs, ["你删了吗"])
             self.assertFalse(any(e == "approval" for e, _ in events))
 
-    async def test_dispatch_bare_confirm_uses_previous_turn_and_replies_ambiguous(self) -> None:
+    async def test_dispatch_bare_confirm_replies_ambiguous_even_after_pi_asked(self) -> None:
         import importlib
         import tempfile
         from pathlib import Path
@@ -599,18 +576,18 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             store = get_transcript_store(settings)
             sid = session_identity(m.channel, m.chat_id, m.operator_id)
             store.append_turn(
-                sid, "把 /srv/a 这个文件夹删了", "确定要删除这个文件夹吗？",
+                sid, "把 /srv/a 这个文件夹删了", "请确认是否删除 /srv/b？",
                 channel=m.channel, operator_id=m.operator_id, source_chat_id=m.chat_id, kind="chat",
             )
             confirm, job = AsyncMock(), AsyncMock()
+            port = FakePort()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
                     patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
-                await dispatch(m, FakePort(), settings, SimpleNamespace(name="pi"))
-            self.assertEqual(confirm.await_count, 1)
-            self.assertEqual(confirm.await_args.args[3], "pi.destructive_task")
-            self.assertEqual(confirm.await_args.args[4], "把 /srv/a 这个文件夹删了（确认删除）")
+                await dispatch(m, port, settings, SimpleNamespace(name="pi"))
+            self.assertEqual(confirm.await_count, 0)
             self.assertEqual(job.await_count, 0)
+            self.assertEqual(port.replies[-1], AMBIGUOUS_DELETE_REPLY)
 
         with tempfile.TemporaryDirectory() as raw:
             settings = _settings(Path(raw), always_direct=False)

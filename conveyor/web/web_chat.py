@@ -214,7 +214,7 @@ async def run_web_chat(
                 await handle_route(msg, port, runner, settings, desktop)
                 _finish("answered")
                 return
-            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+            approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
             if reply_text is not None:
                 await port.reply(msg, reply_text)
                 _finish("answered")
@@ -250,7 +250,7 @@ async def run_web_chat(
             return
         # Delete/destructive requests require explicit operator confirmation.
         if runner is not None:
-            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+            approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
             if reply_text is not None:
                 await port.reply(msg, reply_text)
                 _finish("answered")
@@ -278,7 +278,7 @@ async def run_web_chat(
             return
         if outcome in {"escalate", "unavailable"}:
             if runner is not None:
-                approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+                approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
                 if reply_text is not None:
                     await port.reply(msg, reply_text)
                     _finish("answered")

@@ -1978,7 +1978,7 @@ class WebChatTests(unittest.TestCase):
                 patch("conveyor.automation.overnight_chat.route", return_value=None), \
                 patch("handlers.intent.project_progress_route", return_value=None), \
                 patch("handlers.intent.computer_chat_route", return_value=None), \
-                patch("handlers.chat.destructive_approval_arg", return_value=None):
+                patch("handlers.chat.destructive_approval_or_reply", return_value=(None, None)):
             asyncio.run(web_chat.run_web_chat(msg, port, settings, StubRunner(settings), prompt))
 
         turns = get_recent_turns(settings, msg)

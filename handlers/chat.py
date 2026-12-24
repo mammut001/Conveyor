@@ -61,7 +61,6 @@ from handlers.chat_rules import (  # noqa: F401
     _ZERO_WIDTH_RE,
     _normalize_request,
     AMBIGUOUS_DELETE_REPLY,
-    destructive_approval_arg,
     destructive_approval_or_reply,
     is_bare_delete_confirmation,
     is_destructive_request,

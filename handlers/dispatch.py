@@ -135,7 +135,7 @@ async def dispatch(
                 # Pi has no sandbox: /run and /fix go through the same
                 # destructive-request approval as plain messages.
                 from handlers.chat import destructive_approval_or_reply
-                approval_arg, reply_text = destructive_approval_or_reply(settings, msg, arg)
+                approval_arg, reply_text = destructive_approval_or_reply(msg, arg)
                 if reply_text is not None:
                     await port.reply(msg, reply_text)
                     return
@@ -177,7 +177,7 @@ async def dispatch(
         if getattr(runner, "name", "") == "pi":
             # Same approval as a plain message; the caption is the request.
             from handlers.chat import destructive_approval_or_reply
-            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, msg.text)
+            approval_arg, reply_text = destructive_approval_or_reply(msg, msg.text)
             if reply_text is not None:
                 await port.reply(msg, reply_text)
                 return
@@ -200,7 +200,7 @@ async def dispatch(
             await handle_route(msg, port, runner, settings, followed)
             return
         from handlers.chat import destructive_approval_or_reply
-        approval_arg, reply_text = destructive_approval_or_reply(settings, msg, msg.text)
+        approval_arg, reply_text = destructive_approval_or_reply(msg, msg.text)
         if reply_text is not None:
             await port.reply(msg, reply_text)
             return

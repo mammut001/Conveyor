@@ -60,7 +60,15 @@ _OLD_PATH_VERBS = r"(?:删了|删掉|删除|清空|抹掉|干掉)"
 _NEW_PATH_VERBS = r"(?:清除|清理|移除|销毁)"
 # Verbs added on this branch require a real path start (not inside a word,
 # date or URL) and must not be followed by a noun/attributive particle.
-_NEW_VERB_NO_FOLLOW_NOUN = r"(?! ?(?:脚本|工具|方法|策略|计划|方案|文档|指南|教程|的))"
+_NEW_VERB_NO_FOLLOW_NOUN = (
+    r"(?! ?(?:脚本|工具|方法|策略|计划|方案|文档|指南|教程|机制|逻辑|任务|流程|规则|功能|代码|情况|记录|的))"
+)
+_CLAUSE_BREAK_RE = re.compile(r"[，,。；;！!？?\n]")
+_MODAL_BEFORE_VERB_RE = re.compile(r"(?:是否|会不会|有没有)")
+_NEW_PATH_VERB_RE = re.compile(
+    r"(?<![\w:/.-])[/~][\w./-]+" + _PATH_CLAUSE + r"(" + _NEW_PATH_VERBS + r")" + _NEW_VERB_NO_FOLLOW_NOUN,
+    re.IGNORECASE,
+)
 
 # Commands and command-like phrasings that are destructive on their own. They
 # count even inside a question ("rm -rf /srv/data 然后告诉我为什么…").
@@ -77,8 +85,7 @@ _EXPLICIT_DESTRUCTIVE_RE = re.compile(
     r"|\bdocker\s+(?:system|volume|image|container)\s+prune\b"
     r"|\bmv\s+\S+\s+/dev/null\b|移到\s*/dev/null|/dev/null\s*里"
     r"|(?:删除|删掉|删了|清空|清除|清理|抹掉|干掉|覆盖|移除|格式化|销毁)\s*(?:一下|掉)?\s*[/~][\w./-]*"
-    r"|[/~][\w./-]+" + _PATH_CLAUSE + _OLD_PATH_VERBS
-    + r"|(?<![\w:/.-])[/~][\w./-]+" + _PATH_CLAUSE + _NEW_PATH_VERBS + _NEW_VERB_NO_FOLLOW_NOUN + r")",
+    r"|[/~][\w./-]+" + _PATH_CLAUSE + _OLD_PATH_VERBS + r")",
     re.IGNORECASE,
 )
 _DESTRUCTIVE_PHRASE_RE = re.compile(
@@ -97,8 +104,6 @@ _HSPACE_RUN_RE = re.compile(r"[ \t]+")
 _LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
 
 AMBIGUOUS_DELETE_REPLY = "不确定你要删的是哪个。请发「删除 <完整路径>」，我会弹出确认卡。"
-_ORDINARY_ASSISTANT_KINDS = frozenset({"chat", "codex", ""})
-_CANCELLED_PREFIXES = ("已取消", "已拒绝")
 
 
 # Short question about a past deletion ("你删了吗", "删了没", "删完了吗").
@@ -117,15 +122,6 @@ _BARE_DELETE_CONFIRM_RE = re.compile(
     r"|(?:好的?|行|嗯|可以|没问题)[，,、\s]*(?:删除|删掉|删了|删|清空|清除|移除)(?:吧|啦|掉|了)?"
     r")[。！!.\s]*$"
 )
-_ASKED_DELETE_RE = re.compile(
-    r"(?:确认.{0,6}(?:删|删除|删掉|清空|清除|移除)"
-    r"|(?:删|删除|删掉|清空|清除|移除).{0,6}确认"
-    r"|是否.{0,6}(?:删|删除|删掉|清空|清除|移除)"
-    r"|(?:删|删除|删掉|清空|清除|移除)[^。！!\n]{0,16}(?:吗|呢|\?|？)"
-    r"|(?:回复|发送).{0,12}(?:删|删除|确认)"
-    r"|需要.{0,6}(?:确认|批准|授权).{0,8}(?:删|删除|清空|清除|移除))",
-    re.IGNORECASE,
-)
 
 
 def _normalize_request(text: str) -> str:
@@ -139,58 +135,7 @@ def is_bare_delete_confirmation(text: str) -> bool:
     return bool(raw and _BARE_DELETE_CONFIRM_RE.fullmatch(raw))
 
 
-def _previous_delete_request_arg(
-    settings: "Settings | None",
-    msg: object,
-    current_text: str,
-) -> str | None:
-    if settings is None or msg is None:
-        return None
-    try:
-        from conveyor.core.transcript_store import get_transcript_store, session_identity
-        from handlers.tools.confirm import is_cancellation_text, is_confirmation_text
-
-        channel = str(getattr(msg, "channel", "") or "")
-        chat_id = str(getattr(msg, "chat_id", "") or "")
-        operator_id = str(getattr(msg, "operator_id", "") or "")
-        session_id = session_identity(channel, chat_id, operator_id)
-        messages = list(get_transcript_store(settings).recent_messages(session_id, limit=10))
-    except Exception:
-        return None
-    current = (current_text or "").strip()
-    # Web chat calls persist_request before routing, so the current message is already last.
-    if (
-        messages
-        and messages[-1].get("role") == "user"
-        and str(messages[-1].get("content") or "").strip() == current
-    ):
-        messages.pop()
-    if len(messages) < 2:
-        return None
-    assistant_msg = messages[-1]
-    user_msg = messages[-2]
-    if assistant_msg.get("role") != "assistant" or user_msg.get("role") != "user":
-        return None
-    if str(assistant_msg.get("kind") or "") not in _ORDINARY_ASSISTANT_KINDS:
-        return None
-    prev_assistant = str(assistant_msg.get("content") or "").strip()
-    if not prev_assistant or prev_assistant.startswith(_CANCELLED_PREFIXES):
-        return None
-    if not _ASKED_DELETE_RE.search(prev_assistant):
-        return None
-    prev_user = str(user_msg.get("content") or "").strip()
-    if (
-        not prev_user
-        or is_confirmation_text(prev_user)
-        or is_cancellation_text(prev_user)
-        or is_bare_delete_confirmation(prev_user)
-    ):
-        return None
-    return f"{prev_user}（{current}）"
-
-
 def destructive_approval_or_reply(
-    settings: "Settings | None",
     msg: object,
     text: str,
 ) -> tuple[str | None, str | None]:
@@ -207,20 +152,21 @@ def destructive_approval_or_reply(
                 if pending is not None and pending.tool_name == "pi.destructive_task":
                     if pending.arg.strip():
                         return pending.arg, None
-                    return None, AMBIGUOUS_DELETE_REPLY
-        card_arg = _previous_delete_request_arg(settings, msg, text)
-        if card_arg is not None:
-            return card_arg, None
         return None, AMBIGUOUS_DELETE_REPLY
     if is_destructive_request(text):
         return text, None
     return None, None
 
 
-def destructive_approval_arg(settings: "Settings | None", msg: object, text: str) -> str | None:
-    """Return the approval-card arg if *text* requires pi.destructive_task, else None."""
-    card_arg, _ = destructive_approval_or_reply(settings, msg, text)
-    return card_arg
+def _has_new_path_verb(text: str) -> bool:
+    for clause in _CLAUSE_BREAK_RE.split(text):
+        modal = _MODAL_BEFORE_VERB_RE.search(clause)
+        limit = modal.start() if modal else len(clause)
+        for match in _NEW_PATH_VERB_RE.finditer(clause):
+            if match.start(1) < limit:
+                return True
+            break
+    return False
 
 
 def is_destructive_request(text: str) -> bool:
@@ -241,7 +187,7 @@ def is_destructive_request(text: str) -> bool:
     # as before, so joining can only add matches.
     joined = _HSPACE_RUN_RE.sub(" ", _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw)))
     flat = " ".join(joined.split())
-    if any(_EXPLICIT_DESTRUCTIVE_RE.search(text) for text in (remainder, joined, flat)):
+    if any(_EXPLICIT_DESTRUCTIVE_RE.search(t) or _has_new_path_verb(t) for t in (remainder, joined, flat)):
         return True
     if _QUESTION_RE.search(remainder):
         # A knowledge question ("怎么删除 git 分支") is conversation.
