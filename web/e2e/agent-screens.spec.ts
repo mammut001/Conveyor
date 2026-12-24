@@ -279,21 +279,22 @@ test('conversation list failure keeps the composer and says so in Chinese', asyn
 
 async function setupDelayedNewChat(page: Page, status = 201) {
   const fresh = {
-    id: 'c'.repeat(32), title: '新话题', origin_channel: 'web',
+    id: 'c'.repeat(32), title: '发布计划', origin_channel: 'web',
     session_id: `web:web-console:topic-${'c'.repeat(32)}`,
     created_at: '2026-12-15T00:01:00Z', last_activity: '2026-12-15T00:01:00Z',
   }
-  const row = (agent: typeof main) => ({
+  const row = (agent: typeof main, extra: Record<string, unknown> = {}) => ({
     id: agent.id, title: '主会话', origin_channel: 'web', session_id: agent.session_id,
-    agent_id: agent.id, agent_name: agent.name, agent_color: agent.color, preview: '', status: 'idle',
+    agent_id: agent.id, agent_name: agent.name, agent_color: agent.color, preview: '', status: 'idle', ...extra,
   })
+  let created = false
   let releaseCreate!: () => void
   const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
   const chatRequests: Array<{ message: string; session_id?: string }> = []
   await fixture(page)
   await page.route('**/api/conversations', route => route.fulfill({
     status: 200, contentType: 'application/json', body: JSON.stringify({
-      conversations: [row(beta), row(main)],
+      conversations: created ? [row(beta, fresh), row(beta), row(main)] : [row(beta), row(main)],
     }),
   }))
   await page.route('**/api/agent-conversations/new', async route => {
@@ -303,6 +304,7 @@ async function setupDelayedNewChat(page: Page, status = 201) {
         status, contentType: 'application/json', body: JSON.stringify({ error: 'create failed' }),
       })
     }
+    created = true
     return route.fulfill({
       status, contentType: 'application/json', body: JSON.stringify({ conversation: fresh }),
     })
@@ -326,7 +328,7 @@ async function setupDelayedNewChat(page: Page, status = 201) {
 }
 
 test('new conversation carries typed text and keeps the old draft', async ({ page }) => {
-  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
   await input.fill('Old draft')
   await openMenuAndPickBeta()
@@ -337,7 +339,7 @@ test('new conversation carries typed text and keeps the old draft', async ({ pag
   await expect(input).toHaveValue('Carried text')
   await expect(input).toBeFocused()
   expect(chatRequests).toHaveLength(0)
-  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: '新话题' }).click()
+  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: fresh.title }).click()
   await expect(input).toHaveValue('Old draft')
 })
 
@@ -463,7 +465,7 @@ test('new conversation queues typing and enter while old reply is running', asyn
 })
 
 test('pending new conversation stays on the claiming panel and other panels send normally', async ({ page }) => {
-  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   await openMenuAndPickBeta()
   await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
   await page.keyboard.type('Beta pending text')
@@ -477,12 +479,12 @@ test('pending new conversation stays on the claiming panel and other panels send
   expect(chatRequests[0]).toEqual({ message: 'Main normal msg', session_id: main.session_id })
   await expect(mainInput).toHaveValue('')
   releaseCreate()
-  await expect(page.locator('.conv-item').filter({ hasText: '新话题' })).toBeVisible()
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
   await expect(mainInput).toBeVisible()
 })
 
 test('leaving the claiming panel before arrival keeps the draft and skips switching', async ({ page }) => {
-  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
   await betaInput.fill('Old beta draft')
   await openMenuAndPickBeta()
@@ -493,11 +495,11 @@ test('leaving the claiming panel before arrival keeps the draft and skips switch
   const mainInput = page.getByRole('textbox', { name: '给 Main 发消息', exact: true })
   await expect(mainInput).toBeVisible()
   releaseCreate()
-  await expect(page.locator('.conv-item').filter({ hasText: '新话题' })).toBeVisible()
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
   await expect(mainInput).toBeVisible()
   await expect(page.locator('.conv-item.active').filter({ hasText: 'Main' })).toBeVisible()
   expect(chatRequests).toHaveLength(0)
-  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: '新话题' }).click()
+  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: fresh.title }).click()
   await expect(betaInput).toHaveValue('Old beta draft\nCarried draft')
 })
 
@@ -516,7 +518,7 @@ test('new conversation button stays disabled while a handoff is unfinished', asy
 
 test('late success after the 20s timeout adds the row without switching away', async ({ page }) => {
   await page.clock.install()
-  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
   await betaInput.fill('Old draft')
   await openMenuAndPickBeta()
@@ -527,8 +529,8 @@ test('late success after the 20s timeout adds the row without switching away', a
   await expect(betaInput).toHaveValue('Old draft\nTimed out text')
   expect(chatRequests).toHaveLength(0)
   releaseCreate()
-  await expect(page.locator('.conv-item').filter({ hasText: '新话题' })).toBeVisible()
-  await expect(page.locator('.conv-item.active').filter({ hasText: '新话题' })).toHaveCount(0)
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
+  await expect(page.locator('.conv-item.active').filter({ hasText: fresh.title })).toHaveCount(0)
   await expect(betaInput).toHaveValue('Old draft\nTimed out text')
   expect(chatRequests).toHaveLength(0)
 })
