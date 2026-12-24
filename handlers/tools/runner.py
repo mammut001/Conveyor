@@ -581,7 +581,9 @@ async def execute_confirmed_result(
             await port.reply(msg, ack_text)
     else:
         await port.reply(msg, result_text)
-    return ConfirmationOutcome("accepted", executed=executed, result=result_text)
+    # A deletion that did not finish is a failure, not an approval that ran.
+    status = "failed" if action.tool_name == "pi.destructive_task" and not executed else "accepted"
+    return ConfirmationOutcome(status, executed=executed, result=result_text)
 
 
 async def execute_confirmed(

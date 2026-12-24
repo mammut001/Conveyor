@@ -411,6 +411,9 @@ async def _wait_until_cancelled(self, job: Job) -> None:
 
 
 def _is_rate_limited(self, job: Job) -> bool:
+    if job.tool_limit_hit:
+        # The text may quote a command that mentions 429; the stop was ours, not the provider's.
+        return False
     text = f"{job.error}\n{job.last_event}".lower()
     return "429" in text or "too many requests" in text or "rate limit" in text or "high demand" in text
 

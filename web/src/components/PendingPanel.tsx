@@ -48,6 +48,7 @@ function decideOutcome(
   if (status === 'already_decided') return { outcome: result || '已在别处处理' }
   if (status === 'lane_busy') return { error: result || '现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」；如果卡片过期了，请重新发一次删除请求。' }
   if (status === 'expired') return { outcome: '已过期' }
+  if (status === 'failed') return { error: result || '删除没有完成，请先检查，再重新发送删除请求。' }
   if (status === 'rejected') {
     if (executed === false) return { error: result || '拒绝未执行' }
     if (executed === undefined) {

@@ -369,11 +369,12 @@ async def decide_tool_approval(
     except Exception:
         logger.exception("Failed to append tool approval result to transcript store")
 
-    # Bridge the decided approval to the session file (exec_pi_destructive_task already records itself).
+    # Bridge the decided approval to the session file. exec_pi_destructive_task records its own
+    # turn whenever it ran or lost the lane race, and reports those as status "failed" or executed.
     already_recorded = (
         approve
         and pending.tool_name == "pi.destructive_task"
-        and executed
+        and (executed or status == "failed")
         and bool(pending.arg.strip())
         and bool(pending.channel and pending.chat_id)
     )

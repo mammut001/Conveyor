@@ -148,6 +148,9 @@ class PooledRunner(CodexRunner):
     async def handle_job_failure(self, job: Any) -> tuple[str, int] | None:
         from conveyor.agents.workers import classify_failure, mark_cooling
 
+        if getattr(job, "tool_limit_hit", False):
+            # A stopped command is not the worker running out of quota.
+            return None
         error_text = f"{getattr(job, 'error', '') or ''} {getattr(job, 'last_event', '') or ''}".strip()
         failure = classify_failure(error_text)
         if failure and failure[0] == "quota":

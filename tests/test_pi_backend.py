@@ -1314,7 +1314,13 @@ class PiSystemPromptTests(unittest.TestCase):
                           destructive_confirmed=confirmed)
                 prompt = backend._pi_system_prompt(job)
                 self.assertIn("bash tool's `timeout`", prompt)
-                self.assertIn("Never search whole trees such as /, /srv, /root or /home", prompt)
+                self.assertIn("up to 1800 for downloads, installs, clones, copies", prompt)
+                if confirmed:
+                    # The approved-deletion prompt keeps only the timeout sentence.
+                    self.assertNotIn("Never search whole trees", prompt)
+                else:
+                    self.assertIn("Never search whole trees such as /, /srv, /root or /home", prompt)
+                    self.assertIn("skip node_modules, .git, worktrees and caches", prompt)
 
 class PiProviderErrorTests(unittest.TestCase):
     _thinking_job = PiBackendTests._thinking_job
@@ -1601,7 +1607,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
         return job, time.monotonic() - started
 
     def test_silent_command_without_timeout_stops_the_job(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             tmp = Path(raw)
             marker = tmp / "got-term"
             job, elapsed = self._run(
@@ -1616,16 +1622,16 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertNotEqual(job.return_code, 0)
 
     def test_command_that_keeps_printing_is_still_stopped(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, elapsed = self._run(
-                Path(raw), _tool_start("t1", "bash", {"command": "tail -f /srv/log"})
+                Path(raw), _tool_start("t1", "bash", {"command": "rg x /srv/log"})
                 + "while True:\n    emit({'type': 'tool_execution_update', 'toolCallId': 't1'})\n    time.sleep(0.01)\n")
         self.assertIn("任务已停止", job.error)
         self.assertLess(elapsed, 3)
 
     def test_declared_timeout_longer_than_the_default_is_respected(self) -> None:
         with tempfile.TemporaryDirectory() as raw, \
-                patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.02), \
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.02), \
                 patch("runner.pi_agent.TOOL_TIMEOUT_GRACE_SECONDS", 0.0):
             job, elapsed = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "make test", "timeout": 0.2})
@@ -1634,34 +1640,42 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 0.15)
 
     def test_tool_that_ends_in_time_is_not_stopped_by_a_later_silence(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.05):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05):
             job, _ = self._run(
-                Path(raw), _tool_start("t1", "bash", {"command": "ls"}) + _tool_end("t1")
+                Path(raw), _tool_start("t1", "bash", {"command": "ls -R src"}) + _tool_end("t1")
                 + "time.sleep(0.2)\n" + _TOOL_AGENT_END)
         self.assertEqual(job.error, "")
         self.assertEqual(job.return_code, 0)
 
     def test_parallel_calls_keep_their_own_timers(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, _ = self._run(
-                Path(raw), _tool_start("t1", "bash", {"command": "slow-one"})
+                Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl slow-one /srv"})
                 + _tool_start("t2", "grep", {"pattern": "quick"}) + _tool_end("t2")
                 + "time.sleep(5)\n")
         self.assertIn("slow-one", job.error)
         self.assertNotIn("quick", job.error)
 
-    def test_fix_jobs_get_the_longer_limit(self) -> None:
+    def test_non_search_commands_keep_the_default_limit_in_every_mode(self) -> None:
         body = _tool_start("t1", "bash", {"command": "make test"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
         with tempfile.TemporaryDirectory() as raw, \
-                patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.05), \
-                patch("runner.pi_agent.TOOL_LIMIT_FIX_SECONDS", 0.5):
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
             fix_job, _ = self._run(Path(raw), body, JobMode.FIX)
             run_job, _ = self._run(Path(raw), body, JobMode.RUN)
         self.assertEqual(fix_job.error, "")
-        self.assertIn("任务已停止", run_job.error)
+        self.assertEqual(run_job.error, "")
+
+    def test_bash_search_in_fix_mode_gets_the_default_limit(self) -> None:
+        body = _tool_start("t1", "bash", {"command": "grep -rIl x src"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
+        with tempfile.TemporaryDirectory() as raw, \
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
+            job, _ = self._run(Path(raw), body, JobMode.FIX)
+        self.assertEqual(job.error, "")
 
     def test_hanging_grep_is_stopped_and_leaves_no_child(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             tmp = Path(raw)
             child_file = tmp / "child.pid"
             job, _ = self._run(
@@ -1681,15 +1695,16 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertIn("任务已停止", job.error)
         self.assertIn("grep", job.error)
 
-    def test_limit_error_never_triggers_a_rate_limit_retry(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2):
+    def test_limit_stop_is_flagged_and_never_a_rate_limit(self) -> None:
+        # The quoted command text contains 429, so only the flag can keep this from a retry.
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, _ = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl '429 rate limit' /srv"})
                 + "time.sleep(5)\n")
             backend = PiBackend(_make_settings(Path(raw)))
         self.assertIn("任务已停止", job.error)
-        self.assertNotIn("429", job.error)
-        self.assertNotIn("rate limit", job.error.lower())
+        self.assertIn("429 rate limit", job.error)
+        self.assertTrue(job.tool_limit_hit)
         self.assertFalse(backend._is_rate_limited(job))
 
     def test_tool_time_limit_values(self) -> None:
@@ -1697,14 +1712,28 @@ class PiToolTimeLimitTests(unittest.TestCase):
 
         run = Job("j", JobMode.RUN, "p", "unused")
         fix = Job("j", JobMode.FIX, "p", "unused")
-        self.assertEqual(_tool_time_limit(run, None), 180.0)
-        self.assertEqual(_tool_time_limit(run, {"command": "ls"}), 180.0)
-        self.assertEqual(_tool_time_limit(run, {"timeout": 60}), 75.0)
-        self.assertEqual(_tool_time_limit(run, {"timeout": 99999}), 1815.0)
-        for bad in ("60", True, -5, 0, float("nan"), float("inf")):
-            self.assertEqual(_tool_time_limit(run, {"timeout": bad}), 180.0, bad)
-        self.assertEqual(_tool_time_limit(fix, {}), 900.0)
-        self.assertEqual(_tool_time_limit(fix, {"timeout": 60}), 75.0)
+        # Searches: grep and find tools, and bash search commands in RUN mode.
+        self.assertEqual(_tool_time_limit(run, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "find", None), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "rg x src"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "cat a | grep b"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la && ls -R src"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "FOO=1 du -sh ."}), 180.0)
+        self.assertEqual(_tool_time_limit(fix, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "grep -r x src"}), 900.0)
+        # Everything else gets the default, in every mode.
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "git clone https://x/y.git"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "echo grep"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", None), 900.0)
+        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "make test"}), 900.0)
+        # A declared timeout wins; numeric strings count as declared.
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": 60}), 75.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": "600"}), 615.0)
+        self.assertEqual(_tool_time_limit(run, "grep", {"timeout": 60}), 75.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"timeout": 99999}), 1815.0)
+        for bad in (True, -5, 0, "soon", "nan", float("nan"), float("inf")):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": bad}), 900.0, bad)
 
 
 class PiProviderErrorTextTests(unittest.TestCase):

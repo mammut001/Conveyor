@@ -449,17 +449,25 @@ async def exec_pi_destructive_task(
         )
     except LaneBusyError:
         # Another job took the lane after the approval check; nothing ran.
-        return ActionResult(PI_LANE_BUSY_RACE_TEXT, ok=False)
-    while job.state == JobState.RUNNING:
-        await asyncio.sleep(0.25)
-    result_text = job.summary or (f"执行失败：{job.error}" if job.error else (job.last_event or "已确认并执行完成。"))
+        result = ActionResult(PI_LANE_BUSY_RACE_TEXT, ok=False)
+    else:
+        while job.state == JobState.RUNNING:
+            await asyncio.sleep(0.25)
+        if job.state == JobState.COMPLETED:
+            result = ActionResult(job.summary or job.last_event or "已确认并执行完成。", ok=True)
+        else:
+            # Stopped by a limit, a failure or a cancel: earlier deletions may have happened.
+            reason = "已取消" if job.state == JobState.CANCELLED else (job.error or job.last_event or "未知原因")
+            result = ActionResult(
+                f"删除没有完成，可能已经删掉一部分。请先检查，再重新发送删除请求。原因：{reason}", ok=False,
+            )
     if msg_obj is not None:
         try:
             from handlers.session import append_turn
-            append_turn(settings, msg_obj, prompt, result_text, kind="codex")
+            append_turn(settings, msg_obj, prompt, str(result), kind="codex")
         except Exception:
             pass
-    return result_text
+    return result
 
 
 def register_builtin_tools() -> None:

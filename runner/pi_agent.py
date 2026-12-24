@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import tempfile
@@ -98,34 +99,79 @@ MAX_PI_STDERR_BYTES = 32_000
 MAX_PI_PROGRESS_CHARS = 3_000
 # Time pi gets after SIGTERM to kill the process groups of its running tools.
 PI_TERMINATE_GRACE_SECONDS = 5.0
-# Hard limit on one shell or search tool call, in seconds (see _tool_time_limit).
-TOOL_LIMIT_RUN_SECONDS = 180.0
-TOOL_LIMIT_FIX_SECONDS = 900.0
+# Limits on one shell or search tool call, in seconds (see _tool_time_limit).
+TOOL_LIMIT_SEARCH_SECONDS = 180.0
+TOOL_LIMIT_DEFAULT_SECONDS = 900.0
 TOOL_DECLARED_CEILING_SECONDS = 1800.0
 TOOL_TIMEOUT_GRACE_SECONDS = 15.0
 LIMITED_TOOLS = frozenset({"bash", "grep", "find"})
-# Words _is_rate_limited looks for: they must never reach a limit error.
-_RATE_LIMIT_WORDS = re.compile(r"429|too many requests|rate limit|high demand", re.IGNORECASE)
+# Commands that make a bash call a search (short limit, RUN mode only).
+SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "find", "ag", "ack", "du"})
+_SHELL_SEPARATORS = re.compile(r"[;&|()`\n]+")
+_COMMAND_PREFIXES = frozenset({"sudo", "time", "nice", "nohup", "xargs", "env", "command", "exec"})
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_LS_RECURSIVE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _tool_time_limit(job: Job, args: Any) -> float:
+def _declared_timeout(args: Any) -> float | None:
+    """The bash ``timeout`` argument as seconds; numeric strings count (pi converts them)."""
+    raw = args.get("timeout") if isinstance(args, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = float(raw.strip())
+        except ValueError:
+            return None
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not math.isfinite(raw)
+        or raw <= 0
+    ):
+        return None
+    return float(raw)
+
+
+def _is_search_command(command: str) -> bool:
+    """True when a shell command runs grep, rg, find, du or ls -R as a command word."""
+    for segment in _SHELL_SEPARATORS.split(command):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        while words and (words[0] in _COMMAND_PREFIXES or _ENV_ASSIGNMENT.match(words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name in SEARCH_COMMANDS:
+            return True
+        if name == "ls" and any(_LS_RECURSIVE.fullmatch(word) for word in words[1:]):
+            return True
+    return False
+
+
+def _tool_time_limit(job: Job, tool_name: str, args: Any) -> float:
     """Seconds one shell or search tool call may run before the job is stopped.
 
-    A declared ``timeout`` (pi's bash argument) wins, with a grace so pi's own
-    kill fires first. Without one, FIX jobs get the longer limit so builds and
-    tests are not cut.
+    A declared ``timeout`` wins, with a grace so pi's own kill fires first.
+    Without one, searches get the short limit and every other call the default,
+    so downloads, installs, clones and builds are not cut at three minutes.
     """
-    declared = args.get("timeout") if isinstance(args, dict) else None
+    declared = _declared_timeout(args)
+    if declared is not None:
+        return min(declared, TOOL_DECLARED_CEILING_SECONDS) + TOOL_TIMEOUT_GRACE_SECONDS
+    if tool_name in ("grep", "find"):
+        return TOOL_LIMIT_SEARCH_SECONDS
     if (
-        isinstance(declared, (int, float))
-        and not isinstance(declared, bool)
-        and math.isfinite(declared)
-        and declared > 0
+        tool_name == "bash"
+        and job.mode == JobMode.RUN
+        and isinstance(args, dict)
+        and _is_search_command(str(args.get("command") or ""))
     ):
-        return min(float(declared), TOOL_DECLARED_CEILING_SECONDS) + TOOL_TIMEOUT_GRACE_SECONDS
-    return TOOL_LIMIT_FIX_SECONDS if job.mode == JobMode.FIX else TOOL_LIMIT_RUN_SECONDS
+        return TOOL_LIMIT_SEARCH_SECONDS
+    return TOOL_LIMIT_DEFAULT_SECONDS
 
 
 def vendored_pi_bin() -> Path:
@@ -229,10 +275,13 @@ class PiBackend(CodexRunner):
     def _pi_system_prompt(self, job: Job) -> str:
         confirmed = bool(getattr(job, "destructive_confirmed", False))
         timeout_rule = (
-            "Always pass the bash tool's `timeout` (seconds): 60 for searches and reads, longer only "
-            "for builds or tests, never above 1800. Never search whole trees such as /, /srv, /root or "
-            "/home; search the workspace or a named directory, and exclude node_modules, .git, "
-            "worktrees and caches. If a command times out, narrow it instead of repeating it. "
+            "Always pass the bash tool's `timeout` (seconds): 60 for searches and reads, and up to "
+            "1800 for downloads, installs, clones, copies, large deletions, builds and tests. "
+        )
+        search_rule = (
+            "Never search whole trees such as /, /srv, /root or /home; search a named directory and "
+            "skip node_modules, .git, worktrees and caches unless the user asks about them. If a "
+            "search times out, narrow it. "
         )
         if confirmed:
             return (
@@ -261,6 +310,7 @@ class PiBackend(CodexRunner):
             "to send 「删除 <full path>」, which brings up the approval card; replying 「确认删除」 "
             "does not work, and never promise to run a deletion after a plain reply. "
             + timeout_rule
+            + search_rule
         )
 
     def _explicit_provider_config(self) -> bool:
@@ -520,10 +570,10 @@ class PiBackend(CodexRunner):
                             for started, limit, label in running_tools.values():
                                 if now_mono - started < limit:
                                     continue
-                                job.error = _RATE_LIMIT_WORDS.sub(
-                                    "…",
+                                job.tool_limit_hit = True
+                                job.error = (
                                     f"单条命令运行超过 {limit:g} 秒，任务已停止：{label}。"
-                                    "此前已做的修改会保留，请缩小范围后重试。",
+                                    "此前已做的修改会保留，请缩小范围后重试。"
                                 )
                                 job.last_event = job.error
                                 await self._stop_pi(process)
@@ -592,7 +642,7 @@ class PiBackend(CodexRunner):
                         tool_name = (parsed.payload or {}).get("name")
                         if parsed.kind == "tool.started" and tool_name in LIMITED_TOOLS:
                             running_tools[parsed.tool_call_id or ""] = (
-                                now_mono, _tool_time_limit(job, event.get("args")), parsed.progress,
+                                now_mono, _tool_time_limit(job, tool_name, event.get("args")), parsed.progress,
                             )
                         elif parsed.kind in ("tool.completed", "tool.failed"):
                             running_tools.pop(parsed.tool_call_id or "", None)
