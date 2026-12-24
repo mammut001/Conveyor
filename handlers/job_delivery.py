@@ -31,12 +31,9 @@ async def deliver_result(
     final_answer = ""
     job_id = str(getattr(job, "id", ""))
     is_feishu = msg.channel == "feishu" and hasattr(port, "send_card")
-    if _is_cancelled(job):
+    if _is_cancelled(job) and port_defines(port, "send_notice"):
         final_answer = "已停止。"
-        if port_defines(port, "send_notice"):
-            await port.send_notice(msg, final_answer)
-        else:
-            await port.send_new(msg, final_answer)
+        await port.send_notice(msg, final_answer)
         return final_answer
     if job.summary:
         summary = job.summary
