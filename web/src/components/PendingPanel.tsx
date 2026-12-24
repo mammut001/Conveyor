@@ -46,7 +46,7 @@ function decideOutcome(
   if (status === 'unauthorized') return { error: result || '无权处理这条审批' }
   if (status === 'unknown') return { error: result || '审批状态未知，未执行' }
   if (status === 'already_decided') return { outcome: result || '已在别处处理' }
-  if (status === 'lane_busy') return { error: result || '现在有别的任务在执行，还没有删除任何东西。' }
+  if (status === 'lane_busy') return { error: result || '现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」；如果卡片过期了，请重新发一次删除请求。' }
   if (status === 'expired') return { outcome: '已过期' }
   if (status === 'rejected') {
     if (executed === false) return { error: result || '拒绝未执行' }

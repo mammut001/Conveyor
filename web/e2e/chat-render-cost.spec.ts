@@ -471,7 +471,7 @@ test('approval busy flag only re-renders the clicked approval row', async ({ pag
 
 test('lane busy answer keeps the deletion card and both buttons usable', async ({ page }) => {
   await setupRoutes(page)
-  const busyText = '现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」。'
+  const busyText = '现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」；如果卡片过期了，请重新发一次删除请求。'
 
   await page.route('**/api/approvals/appr-1/approve', async (route: Route) => {
     return route.fulfill({

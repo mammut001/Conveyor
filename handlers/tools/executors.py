@@ -379,7 +379,7 @@ async def exec_desktop_screenshot_status(settings: Settings, _arg: str) -> str:
     return _safe_truncate("\n".join(lines))
 
 
-PI_LANE_BUSY_TEXT = "现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」。"
+PI_LANE_BUSY_TEXT = "现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」；如果卡片过期了，请重新发一次删除请求。"
 PI_LANE_BUSY_RACE_TEXT = "现在有别的任务在执行，没有删除任何东西。请重新发一次删除请求。"
 
 

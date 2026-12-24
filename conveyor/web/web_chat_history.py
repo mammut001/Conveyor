@@ -293,7 +293,8 @@ def build_history(
     decisions: dict[str, str] = {}
     for m in raw:
         meta = m.get("metadata") or {}
-        if m.get("kind") == "tool_result" and meta.get("approval_id"):
+        # 'not_run' (busy lane) leaves the approval open, so it is not a decision.
+        if m.get("kind") == "tool_result" and meta.get("approval_id") and meta.get("decision") != "not_run":
             decisions[str(meta["approval_id"])] = str(meta.get("decision") or "")
     out: list[dict[str, Any]] = []
     for m in raw:

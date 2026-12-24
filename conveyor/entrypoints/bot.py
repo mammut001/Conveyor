@@ -474,6 +474,12 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     action, token = parts[1], parts[2]
     approve = (action == "approve")
 
+    row = approval_relay.get_relay_row(settings, token) or {}
+    busy = approval_relay.lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+    if busy:
+        await query.answer(busy, show_alert=True)
+        return
+
     outcome = await asyncio.to_thread(
         approval_relay.decide,
         settings,

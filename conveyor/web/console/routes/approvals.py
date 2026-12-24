@@ -161,6 +161,17 @@ def _decide_inbox_relay(handler: Any, settings: Any, approval_id: str, is_approv
             if isinstance(body, dict) and "draft" in body and body.get("draft") is not None:
                 handler._json(HTTPStatus.BAD_REQUEST, {"error": "relay items cannot be edited from web console"})
                 return True
+            busy = approval_relay.lane_busy_text(settings, relay_row.get("tool_name") or "") if is_approve else ""
+            if busy:
+                # Nothing ran and the row stays pending, so a later approve can still run it.
+                handler._json(HTTPStatus.OK, {
+                    "id": approval_id,
+                    "kind": "relay",
+                    "status": "lane_busy",
+                    "result": busy,
+                    "executed": False,
+                })
+                return True
             outcome = approval_relay.decide(
                 settings,
                 approval_id,

@@ -776,6 +776,104 @@ class TestApprovalRelayEndToEndHandoff(unittest.TestCase):
             self.assertEqual(mock_tool.await_count, 2)
 
 
+class _FakeHandler:
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, dict]] = []
+
+    def _json(self, status, body) -> None:
+        self.sent.append((int(status), body))
+
+
+class TestApprovalRelayPiLaneBusy(unittest.TestCase):
+    """A remote approve of a deletion while the Pi lane is busy runs nothing and stays open."""
+
+    def setUp(self):
+        clear_all_pending()
+        self.addCleanup(clear_all_pending)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmpdir = Path(self.tmp.name)
+        (self.tmpdir / "memory").mkdir(parents=True, exist_ok=True)
+        self.settings = make_test_settings(self.tmpdir, enabled=True)
+        approval_relay.set_notifier_factory(lambda _channel, _settings: None)
+        self.addCleanup(approval_relay.reset_notifier_factory)
+        self.lane_busy = True
+        lane = patch("handlers.tools.executors.pi_lane_busy", side_effect=lambda _settings: self.lane_busy)
+        lane.start()
+        self.addCleanup(lane.stop)
+        run = patch("handlers.tools.runner.run_tool", new_callable=AsyncMock, return_value="deleted")
+        self.run_tool = run.start()
+        self.addCleanup(run.stop)
+
+    def _publish_remote(self, origin: str):
+        action = create_pending("pi.destructive_task", "删除 /tmp/x", "tg_op", "tg_chat", origin)
+        approval_relay.publish(
+            self.settings, action, summary="删除 /tmp/x", danger="high", source="chat",
+            origin_instance="foreign_inst",
+        )
+        return action
+
+    def _web_approve(self, token: str) -> dict:
+        from conveyor.web.console.routes.approvals import _decide_inbox_relay
+        handler = _FakeHandler()
+        self.assertTrue(_decide_inbox_relay(handler, self.settings, token, True, {}))
+        return handler.sent[-1][1]
+
+    def test_web_approve_while_lane_busy_answers_busy_and_stays_pending(self):
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+        action = self._publish_remote("telegram")
+        body = self._web_approve(action.token)
+        self.assertEqual(body["status"], "lane_busy")
+        self.assertEqual(body["result"], PI_LANE_BUSY_TEXT)
+        self.assertFalse(body["executed"])
+        self.assertEqual(approval_relay.get_relay_row(self.settings, action.token)["status"], "pending")
+        self.run_tool.assert_not_called()
+
+    def test_second_remote_approve_after_lane_frees_runs_exactly_once(self):
+        action = self._publish_remote("telegram")
+        self.assertEqual(self._web_approve(action.token)["status"], "lane_busy")
+        self.lane_busy = False
+        self.assertEqual(self._web_approve(action.token)["status"], "accepted")
+        consumer = approval_relay.RelayConsumer(
+            self.settings, channel="telegram", port_factory=lambda _cid: MockOutbound(),
+        )
+        asyncio.run(consumer.poll_once())
+        asyncio.run(consumer.poll_once())
+        self.assertEqual(self._web_approve(action.token)["status"], "already_decided")
+        self.run_tool.assert_awaited_once()
+
+    def _lane_taken_after_claim(self, origin: str):
+        action = self._publish_remote(origin)
+        self.lane_busy = False
+        self.assertEqual(
+            approval_relay.decide(self.settings, action.token, approve=True, via="web", decided_by="web_admin"),
+            "won",
+        )
+        self.lane_busy = True
+        consumer = approval_relay.RelayConsumer(
+            self.settings, channel=origin, port_factory=lambda _cid: MockOutbound(),
+        )
+        self.assertEqual(asyncio.run(consumer.poll_once()), 1)
+        row = approval_relay.get_relay_row(self.settings, action.token)
+        self.assertEqual(row["status"], "pending")
+        self.assertIsNone(row["claimed_at"])
+        self.assertIsNone(row["decided_via"])
+        # Back to pending, so no poll runs it by itself.
+        self.assertEqual(asyncio.run(consumer.poll_once()), 0)
+        self.run_tool.assert_not_awaited()
+        self.lane_busy = False
+        self.assertEqual(self._web_approve(action.token)["status"], "accepted")
+        asyncio.run(consumer.poll_once())
+        asyncio.run(consumer.poll_once())
+        self.run_tool.assert_awaited_once()
+
+    def test_lane_taken_after_claim_releases_a_telegram_origin_row(self):
+        self._lane_taken_after_claim("telegram")
+
+    def test_lane_taken_after_claim_releases_a_web_origin_row(self):
+        self._lane_taken_after_claim("web")
+
+
 class TestApprovalRelayFakeBotScript(unittest.TestCase):
     def setUp(self):
         clear_all_pending()
