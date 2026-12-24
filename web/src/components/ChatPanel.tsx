@@ -18,12 +18,28 @@ import { useChatScroll } from '../chat/useChatScroll';
 import { useBackgroundSync } from '../chat/useBackgroundSync';
 import { useResumeWait } from '../chat/useResumeWait';
 import {
+  draftStorageKey,
+  nextNewConversationPanelId,
   queueNewConversationSend,
+  registerNewConversationPanel,
   setNewConversationComposing,
   setNewConversationText,
   takeNewConversation,
   useNewConversation,
 } from '../chat/newConversation';
+
+function findMentionedAgent(
+  text: string,
+  mentionAgents?: { id: string; name: string }[],
+): { target: { id: string; name: string }; remainder: string } | null {
+  if (!mentionAgents?.length) return null;
+  const named = text.match(/^@(\S+)(?:\s+([\s\S]*))?$/);
+  if (!named) return null;
+  const query = named[1].toLowerCase();
+  const target = mentionAgents.find(item => item.name.toLowerCase() === query)
+    || (query ? mentionAgents.find(item => item.name.toLowerCase().startsWith(query)) : undefined);
+  return target ? { target, remainder: (named[2] || '').trim() } : null;
+}
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
@@ -37,7 +53,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   messagesRef.current = messages;
   // Reading a restored conversation must not flash the welcome state first.
   const [historyLoading, setHistoryLoading] = useState(false);
-  const draftKey = `conveyor-chat-draft:v1:${agentSessionId || 'free-chat'}`;
+  const draftKey = draftStorageKey(agentSessionId);
   const [input, setInput] = useState(() => {
     try { return sessionStorage.getItem(draftKey) || ''; }
     catch { return ''; }
@@ -79,8 +95,22 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const examplesWrapRef = useRef<HTMLDivElement>(null);
   const examplesLinkRef = useRef<HTMLButtonElement>(null);
   const displayName = agentName || 'Conveyor';
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const mentionAgentsRef = useRef(mentionAgents);
+  mentionAgentsRef.current = mentionAgents;
+  const panelIdRef = useRef<number | null>(null);
+  if (panelIdRef.current === null) panelIdRef.current = nextNewConversationPanelId();
+  const panelId = panelIdRef.current;
+  const appendInput = useCallback((text: string) => {
+    setInput(cur => cur ? `${cur}\n${text}` : text);
+  }, []);
+  useEffect(() => {
+    if (discussionOnly) return;
+    return registerNewConversationPanel(panelId, agentSessionId, () => activeRef.current, appendInput);
+  }, [discussionOnly, panelId, agentSessionId, appendInput]);
   const handoff = useNewConversation();
-  const pending = !discussionOnly && handoff && !handoff.failed ? handoff : null;
+  const pending = !discussionOnly && handoff && !handoff.failed && handoff.ownerId === panelId ? handoff : null;
   const composerText = pending ? pending.text : input;
   const setComposerText = pending ? setNewConversationText : setInput;
 
@@ -388,18 +418,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     const voice = retry ? retry.audio : audio;
     let text = retry ? retry.text : options?.overrideText ? options.overrideText : voice ? VOICE_PLACEHOLDER : input.trim();
     if (!voice && !retry && !options?.overrideText && mentionAgents?.length) {
-      const named = text.match(/^@(\S+)(?:\s+([\s\S]*))?$/);
-      if (named) {
-        const query = named[1].toLowerCase();
-        const target = mentionAgents.find(item => item.name.toLowerCase() === query)
-          || (query ? mentionAgents.find(item => item.name.toLowerCase().startsWith(query)) : undefined);
-        if (target && target.name !== agentName && onAddressAgent) {
-          onAddressAgent(target.id, (named[2] || '').trim());
+      const mention = findMentionedAgent(text, mentionAgents);
+      if (mention) {
+        if (mention.target.name !== agentName && onAddressAgent) {
+          onAddressAgent(mention.target.id, mention.remainder);
           setInput('');
           return;
         }
-        if (target && target.name === agentName) {
-          text = (named[2] || '').trim();
+        if (mention.target.name === agentName) {
+          text = mention.remainder;
           if (!text) return;
         }
       }
@@ -408,6 +435,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!text || sendingRef.current) return;
     sendingRef.current = true;
     historyVersionRef.current++;
+    setHistoryLoading(false);
     resetFollow();
     failedSendRef.current = null;
     const controller = new AbortController();
@@ -688,7 +716,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     textareaRef.current?.focus();
   }, [pendingWaitId, active, touchKeyboard]);
 
-  const arrivalId = !discussionOnly && handoff && !handoff.failed && handoff.sessionId === agentSessionId
+  const arrivalId = !discussionOnly && handoff && !handoff.failed
+    && handoff.ownerId !== undefined
+    && handoff.sessionId === agentSessionId
     ? handoff.id
     : undefined;
   useEffect(() => {
@@ -709,7 +739,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       const taken = takeNewConversation(arrivalId);
       if (!taken) return;
       const text = taken.text.trim();
-      if (taken.send && text) {
+      const mentionsKnown = Boolean(findMentionedAgent(text, mentionAgentsRef.current));
+      if (taken.send && text && !mentionsKnown) {
         void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
       } else if (taken.text) {
         setInput(taken.text);
@@ -718,15 +749,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     return () => window.clearTimeout(timer);
   }, [arrivalId, touchKeyboard]);
 
-  const failedId = !discussionOnly && handoff?.failed ? handoff.id : undefined;
+  const failedId = !discussionOnly && handoff?.failed && handoff.ownerId === panelId ? handoff.id : undefined;
   useEffect(() => {
     if (failedId === undefined) return;
     const taken = takeNewConversation(failedId);
     if (taken?.text) {
-      setInput(cur => cur ? `${cur}\n${taken.text}` : taken.text);
+      appendInput(taken.text);
       setNotice('新对话没建成，刚才打的字已放回这里，还没有发送。');
     }
-  }, [failedId]);
+  }, [failedId, appendInput]);
 
   const stopJobId = (busy && activeJob && activeJob.sessionId === sessionId)
     ? activeJob.id

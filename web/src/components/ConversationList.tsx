@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { AgentAvatar, plainPreview, relativeTime, type Agent } from './AgentList'
 import { titleOf, type Conversation } from './ConversationPicker'
 import { ChatRequestError, describeChatError } from './chatFormat'
-import { beginNewConversation, failNewConversation, finishNewConversation } from '../chat/newConversation'
+import { beginNewConversation, failNewConversation, finishNewConversation, useNewConversationPending } from '../chat/newConversation'
 import './chatCards.css'
 
 export type ConversationRow = {
@@ -60,6 +60,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
   const [note, setNote] = useState<{ message: string; detail?: string } | null>(null)
   const [menu, setMenu] = useState(false)
   const [creating, setCreating] = useState(false)
+  const handoffPending = useNewConversationPending()
   const menuId = useId()
   const now = Date.now()
   const rows = remote ?? rowsFromAgents(agents)
@@ -121,9 +122,9 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
         last_activity: String(created.last_activity || created.created_at || ''),
         workspace_path: agent.workspace_path,
       }
-      await finishNewConversation(handoff, created.session_id)
+      const shouldSelect = await finishNewConversation(handoff, created.session_id)
       setRemote(current => [row, ...(current ?? rowsFromAgents(agents))])
-      onSelect(row)
+      if (shouldSelect) onSelect(row)
     } catch (reason) {
       const human = describeChatError(reason)
       setNote({ message: '没能新建对话。', detail: human.detail })
@@ -138,7 +139,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
       <div className="panel-heading agent-list-heading">
         <h2>对话</h2>
         <span style={{ position: 'relative' }}>
-          <button type="button" className="agent-new-btn" disabled={creating || !agents.length} aria-expanded={menu} aria-controls={menuId} onClick={() => setMenu(open => !open)}>
+          <button type="button" className="agent-new-btn" disabled={creating || handoffPending || !agents.length} aria-expanded={menu} aria-controls={menuId} onClick={() => setMenu(open => !open)}>
             <span aria-hidden="true">+</span> 新建对话
           </button>
           {menu && (
