@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import asyncio
 import logging
 import re
@@ -17,8 +18,18 @@ from .delivery import (
     _emit_decider_notice,
     _emit_plain_reply,
 )
-from .detection import detect_intent, detect_status_intent
-from .goal_flow import _dispatch_decider_choice
+from .detection import (
+    _extract_project_description,
+    detect_intent,
+    detect_status_intent,
+    is_activity_question,
+    is_schedule_list_question,
+)
+from .goal_flow import (
+    _dispatch_decider_choice,
+    _handle_progress_intent,
+    _has_running_goal,
+)
 from .start_flow import (
     _execute_create_project_now,
     _handle_create_project_intent,
@@ -53,6 +64,74 @@ def has_pending_skip_decider(settings: Any, session_id: str, text: str) -> bool:
         return False
     expected = str((pending.get("pending_payload") or {}).get("text") or "").strip()
     return bool(expected and expected == (text or "").strip())
+
+
+def _handle_schedule_list_intent(settings: Any) -> str:
+    """Summarize Conveyor's own routines and the owner's pending reminders."""
+    from conveyor.automation import routines_store
+
+    routines: list[dict[str, Any]] = []
+    routines_failed = False
+    try:
+        routines = routines_store.list_routines(settings)
+    except Exception:
+        routines_failed = True
+        logger.exception("failed to list routines for chat intent")
+
+    reminders: list[Any] = []
+    reminders_failed = False
+    owner_ids: list[str] = []
+    for attr in ("telegram_allowed_user_id", "lark_allowed_open_id"):
+        val = getattr(settings, attr, None)
+        owner = str(val).strip() if val else ""
+        if owner and owner not in owner_ids:
+            owner_ids.append(owner)
+    if owner_ids:
+        try:
+            from personal_tools.store import PersonalToolsStore
+
+            store = PersonalToolsStore(settings)
+            for owner_id in owner_ids:
+                reminders.extend(store.list_reminders(owner_id, limit=50, status="pending"))
+            reminders.sort(key=lambda row: (str(row.due_at or ""), int(row.id or 0)))
+        except Exception:
+            reminders_failed = True
+            logger.exception("failed to list reminders for chat intent")
+
+    if not routines_failed and not reminders_failed and not routines and not reminders:
+        return "现在没有定时任务，也没有待发的提醒。"
+
+    sections: list[str] = []
+    if routines_failed:
+        sections.append("定时任务暂时读取失败。")
+    elif routines:
+        lines = [f"定时任务（{len(routines)}）："]
+        for item in routines:
+            enabled = bool(item.get("enabled", True))
+            state = "启用中" if enabled else "已暂停"
+            schedule = str(item.get("schedule") or item.get("schedule_cron") or "—")
+            # Paused rows keep their last next_run_at in SQLite, which would look upcoming.
+            next_run = routines_store.format_local(settings, item.get("next_run_at")) if enabled else "—"
+            lines.append(f"- {item.get('name') or '未命名'}（{state}） · {schedule} · 下次：{next_run}")
+        sections.append("\n".join(lines))
+    else:
+        sections.append("定时任务：没有。")
+
+    if reminders_failed:
+        sections.append("待发提醒暂时读取失败。")
+    elif reminders:
+        from personal_tools.reminders import _format_due
+
+        tz_name = getattr(settings, "user_timezone", "America/Toronto") or "America/Toronto"
+        lines = [f"待发提醒（{len(reminders)}）："]
+        for row in reminders:
+            preview = str(row.text or "").replace("\n", " ").strip()
+            lines.append(f"- #{row.id} · {_format_due(row.due_at, tz_name)} · {preview}")
+        sections.append("\n".join(lines))
+    else:
+        sections.append("待发提醒：没有。")
+
+    return "\n\n".join(sections)
 
 
 def has_pending_or_detected_intent(settings: Any, session_id: str, text: str) -> bool:
@@ -96,7 +175,13 @@ async def resolve_intent_turn(
         if raw in {"取消", "算了", "不用了", "不建了", "cancel"}:
             return (True, "好的，已取消创建项目。", None, "")
         candidate = raw.strip().strip("`\"'「『」』")
-        reply_text, card = _execute_create_project_now(settings, session_id, candidate)
+        description = str((pending.get("pending_payload") or {}).get("description") or "").strip()
+        reply_text, card = _execute_create_project_now(
+            settings,
+            session_id,
+            candidate,
+            description=description,
+        )
         return (True, reply_text, card, "")
 
     # 2. Deterministic pattern first (always wins).
@@ -114,6 +199,15 @@ async def resolve_intent_turn(
     if status is not None:
         reply_text, card = _dispatch_decider_choice(settings, session_id, status, raw)
         return (True, reply_text, card, "")
+
+    if is_schedule_list_question(raw):
+        return (True, _handle_schedule_list_intent(settings), None, "")
+
+    if is_activity_question(raw):
+        if _has_running_goal(settings):
+            reply_text, card = _handle_progress_intent(settings, session_id, raw, running_only=True)
+            return (True, reply_text, card, "")
+        return (False, "", None, "")
 
     # 3. Decision model (Gemini Decisions / Jev / custom) if configured.
     if not raw.startswith("/"):
@@ -144,6 +238,11 @@ async def resolve_intent_turn(
     if intent is None:
         return (False, "", None, "")
     if intent.kind == "create_project":
+        if not (intent.goal_text or "").strip():
+            intent = replace(
+                intent,
+                goal_text=_extract_project_description(raw, project_name=intent.project_name),
+            )
         reply_text, card = _handle_create_project_intent(settings, session_id, intent)
         return (True, reply_text, card, "")
     if intent.kind == "start_timed_goal":

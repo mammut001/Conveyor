@@ -9,7 +9,13 @@ import uuid
 from typing import Any
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import PendingToolAction, get_pending, _CONFIRM_TTL_SECONDS
+from handlers.tools.confirm import (
+    PendingToolAction,
+    _CONFIRM_TTL_SECONDS,
+    get_pending,
+    get_pending_for_context,
+    is_confirmation_text,
+)
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.core.transcript_store import get_transcript_store, session_identity
 from conveyor.web.web_chat_history import (
@@ -117,6 +123,25 @@ async def _job_done_outcome(port: WebChatPort) -> str:
     return "answered"
 
 
+def _record_console_turn(settings: Any, msg: InboundMessage, prompt: str, port: WebChatPort) -> None:
+    """Bridge a console-answered web turn to the session file without duplicating TranscriptStore."""
+    if str(msg.chat_id or "").startswith("supwt-"):
+        return
+    if getattr(port, "job_id", ""):
+        return
+    if not getattr(port, "_delivered_final", False):
+        return
+    text = getattr(port, "_final_text", "")
+    kind = getattr(port, "_final_kind", "chat")
+    if not text or kind in ("error", "notice", "status", "tool_approval"):
+        return
+    try:
+        from handlers.session import append_turn
+        append_turn(settings, msg, prompt or msg.text, text, kind=kind, mirror_transcript=False)
+    except Exception:
+        logger.debug("Failed to bridge console web turn to session context", exc_info=True)
+
+
 @scoped_inbound
 @scoped_conversation
 async def run_web_chat(
@@ -135,7 +160,12 @@ async def run_web_chat(
             port.emit("done", {"outcome": "error"})
         return
 
-    from handlers.chat import ask_chat, is_destructive_request, readonly_host_tool, routes_to_agent
+    def _finish(outcome: str, *, record: bool = True) -> None:
+        if record:
+            _record_console_turn(settings, msg, prompt, port)
+        port.emit("done", {"outcome": outcome})
+
+    from handlers.chat import ask_chat, destructive_approval_or_reply, readonly_host_tool, routes_to_agent
     from handlers.intent import RouteResult, computer_chat_route
     from handlers.jobs import handle_codex_job
     from handlers.tools.runner import _request_confirmation, handle_route, try_resolve_confirmation
@@ -147,50 +177,61 @@ async def run_web_chat(
         port._user_persisted = True
     port.persist_request(msg)
     try:
+        pending_before = get_pending_for_context(msg.operator_id, msg.chat_id, msg.channel)
+        pi_confirmed = (
+            pending_before is not None
+            and pending_before.tool_name == "pi.destructive_task"
+            and is_confirmation_text(msg.text)
+        )
         if await try_resolve_confirmation(msg, port, settings):
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered", record=not (pi_confirmed and get_pending(pending_before.token) is None))
             return
         from conveyor.agents import goal_loop
         goal_command = goal_loop.parse_goal_command(prompt)
         if goal_command is not None:
             await port.reply(msg, await goal_loop.handle_goal_command(
                 msg, settings, goal_command, goal_loop_web_driver(msg, settings, runner, port)))
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         if await chat_intents.maybe_handle_web_chat(msg, port, settings, prompt):
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         from conveyor.automation.overnight_chat import route as nightly_route
         nightly=nightly_route(prompt)
         if nightly is not None:
             await handle_route(msg,port,runner,settings,nightly)
-            port.emit('done',{'outcome':'answered'})
+            _finish('answered')
             return
         from handlers.intent import project_progress_route
         progress = project_progress_route(prompt)
         if progress is not None:
             await handle_route(msg, port, runner, settings, progress)
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         if getattr(runner, "name", "") == "pi":
             desktop = computer_chat_route(prompt, settings)
             if desktop is not None:
                 await handle_route(msg, port, runner, settings, desktop)
-                port.emit("done", {"outcome": "answered"})
+                _finish("answered")
                 return
-            if is_destructive_request(prompt):
-                await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
-                port.emit("done", {"outcome": "answered"})
+            approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                _finish("answered")
+                return
+            if approval_arg is not None:
+                await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
+                _finish("answered")
                 return
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
             await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-            port.emit("done", {"outcome": await _job_done_outcome(port)})
+            _finish(await _job_done_outcome(port), record=False)
             return
         # /api/chat uses this bridge rather than handlers.dispatch. Route
         # through the same human approval card before the ordinary chat tier.
         from conveyor.agents import main_router
         if await main_router.maybe_route(msg, port, settings):
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         host_tool = readonly_host_tool(prompt, settings)
         if host_tool:
@@ -198,25 +239,31 @@ async def run_web_chat(
                 msg, port, runner, settings,
                 RouteResult(kind="deterministic", tools=(host_tool,)),
             )
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         # Same natural-language desktop route the phone bots already run.
         # A chat answer must not swallow "打开计算器".
         desktop = computer_chat_route(prompt, settings)
         if desktop is not None:
             await handle_route(msg, port, runner, settings, desktop)
-            port.emit("done", {"outcome": "answered"})
+            _finish("answered")
             return
         # Delete/destructive requests require explicit operator confirmation.
-        if runner is not None and is_destructive_request(prompt):
-            await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
-            port.emit("done", {"outcome": "answered"})
-            return
+        if runner is not None:
+            approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                _finish("answered")
+                return
+            if approval_arg is not None:
+                await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
+                _finish("answered")
+                return
         # Clear non-destructive execution imperatives run automatically on Pi.
         if runner is not None and routes_to_agent(prompt, settings):
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
             await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-            port.emit("done", {"outcome": await _job_done_outcome(port)})
+            _finish(await _job_done_outcome(port), record=False)
             return
         outcome, checked = await ask_chat(
             msg, port, settings, question=prompt, runner=runner,
@@ -227,16 +274,22 @@ async def run_web_chat(
             raw = checked.reason if checked is not None else ""
             port.emit("message", {"text": text, "failure": {"detail": raw}})
             port._persist_turn(msg, text, kind="error")
-            port.emit("done", {"outcome": "error"})
+            _finish("error", record=False)
             return
         if outcome in {"escalate", "unavailable"}:
             if runner is not None:
-                if is_destructive_request(prompt):
-                    await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
+                approval_arg, reply_text = destructive_approval_or_reply(msg, prompt)
+                if reply_text is not None:
+                    await port.reply(msg, reply_text)
+                    _finish("answered")
+                    return
+                ran_job = approval_arg is None
+                if approval_arg is not None:
+                    await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 else:
                     port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
                     await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
-                port.emit("done", {"outcome": await _job_done_outcome(port)})
+                _finish(await _job_done_outcome(port), record=not ran_job)
                 return
             msg_text = (
                 "这个请求需要执行任务。可以将原请求带到任务页，检查后发送。"
@@ -246,7 +299,7 @@ async def run_web_chat(
             suggestion = {"prompt": prompt, "session_id": port.durable_session_id}
             port.emit("message", {"text": msg_text, "task_suggestion": suggestion})
             port._persist_turn(msg, msg_text, kind="task_suggestion", metadata={"prompt": prompt})
-        port.emit("done", {"outcome": outcome})
+        _finish(outcome, record=(outcome in {"escalate", "unavailable"}))
     except Exception:
         logger.exception("Error in run_web_chat")
         port.emit("error", {"error": "Internal error"})
@@ -305,6 +358,32 @@ async def decide_tool_approval(
         )
     except Exception:
         logger.exception("Failed to append tool approval result to transcript store")
+
+    # Bridge the decided approval to the session file (exec_pi_destructive_task already records itself).
+    already_recorded = (
+        approve
+        and pending.tool_name == "pi.destructive_task"
+        and executed
+        and bool(pending.arg.strip())
+        and bool(pending.channel and pending.chat_id)
+    )
+    if (
+        not already_recorded
+        and not str(pending.chat_id or "").startswith("supwt-")
+        and safe_result
+        and status in ("accepted", "rejected")
+    ):
+        try:
+            from handlers.session import append_turn
+            arg_text = pending.arg.strip()
+            user_label = (
+                f"{msg.text}：{pending.tool_name} {arg_text}"
+                if arg_text
+                else f"{msg.text}：{pending.tool_name}"
+            )
+            append_turn(settings, msg, user_label, safe_result, kind="tool_result", mirror_transcript=False)
+        except Exception:
+            logger.debug("Failed to bridge decided approval to session context", exc_info=True)
 
     if status in ("accepted", "rejected"):
         try:

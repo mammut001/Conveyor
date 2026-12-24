@@ -1867,6 +1867,271 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
 
+    def test_console_card_reply_is_recorded_in_session_without_duplicate_transcript(self):
+        from conveyor.agents.intents.delivery import _emit_card_reply
+        from conveyor.web import web_chat
+        from handlers.session import get_recent_turns
+
+        chat_id = "card-session-record"
+        prompt = "帮我创建一个项目 sim-pomodoro"
+        card_text = "已创建项目 sim-pomodoro（空的 Git 仓库），可以开始了。"
+        card = {"id": "card-1", "title": "项目已创建", "text": card_text, "buttons": []}
+        port, msg = self._web_port(chat_id, prompt)
+
+        async def handle_card(_msg, p, _settings, _prompt):
+            _emit_card_reply(p, _msg, card_text, card)
+            return True
+
+        with patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=handle_card):
+            asyncio.run(web_chat.run_web_chat(msg, port, self.settings, None, prompt))
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], prompt)
+        self.assertEqual(turns[0]["assistant"], card_text)
+        self.assertEqual(turns[0]["kind"], "action_card")
+        self.assertEqual(
+            self._saved_rows(port.durable_session_id),
+            [("user", "chat", prompt), ("assistant", "action_card", card_text)],
+        )
+
+    def test_ordinary_chat_answer_is_recorded_once_in_session_and_transcript(self):
+        from conveyor.web import web_chat
+        from handlers.session import get_recent_turns
+
+        chat_id = "chat-once-session"
+        prompt = "解释一下二分查找"
+        port, msg = self._web_port(chat_id, prompt)
+
+        async def stub_stream(_config, _messages):
+            yield "每次将查找区间折半。[[CONFIDENCE: high]]"
+
+        old_tools = self.settings.chat_tools_enabled
+        self.settings.chat_tools_enabled = False
+        try:
+            with patch("runner.chat_client.stream_chat", new=stub_stream), \
+                    patch("conveyor.agents.main_router.maybe_route", new=AsyncMock(return_value=False)), \
+                    patch("handlers.intent.computer_chat_route", return_value=None), \
+                    patch("handlers.chat.routes_to_agent", return_value=False), \
+                    patch("handlers.chat.readonly_host_tool", return_value=None), \
+                    patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                    patch("conveyor.automation.overnight_chat.route", return_value=None), \
+                    patch("handlers.intent.project_progress_route", return_value=None), \
+                    patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                    patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=AsyncMock(return_value=False)):
+                asyncio.run(web_chat.run_web_chat(msg, port, self.settings, None, prompt))
+        finally:
+            self.settings.chat_tools_enabled = old_tools
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], prompt)
+        self.assertEqual(turns[0]["assistant"], "每次将查找区间折半。")
+        self.assertEqual(turns[0]["kind"], "chat")
+        self.assertEqual(
+            self._saved_rows(port.durable_session_id),
+            [("user", "chat", prompt), ("assistant", "chat", "每次将查找区间折半。")],
+        )
+
+    def test_finished_job_is_recorded_once_in_session_and_transcript(self):
+        from conveyor.web import web_chat
+        from handlers.session import get_recent_turns
+        from runner import JobState
+
+        settings = SimpleNamespace(
+            codex_memory_root=self.settings.codex_memory_root,
+            conveyor_progress_mode="compact",
+            conveyor_session_enabled=True,
+            conveyor_session_max_turns=20,
+            conveyor_max_jobs_per_hour=100,
+            conveyor_max_pending_jobs=10,
+            chat_history_turns=5,
+            agent_parallel_jobs=1,
+        )
+        chat_id = "job-once-session"
+        prompt = "修复构建脚本"
+        port, msg = self._web_port(chat_id, prompt)
+        port.settings = settings
+        job = SimpleNamespace(
+            id="job-once-1", state=JobState.COMPLETED, summary="已修复构建脚本",
+            error=None, last_event=None,
+        )
+
+        class StubRunner:
+            name = "pi"
+
+            def __init__(self, runner_settings):
+                self.settings = runner_settings
+                self.current_job = None
+
+            async def start(self, _mode, _prompt, _on_progress, **_options):
+                return job
+
+        queue = JobQueue(max_length=10)
+        queue.configure(settings, runner=None, recover=False)
+        with patch("handlers.job_queue.get_job_queue", return_value=queue), \
+                patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=AsyncMock(return_value=False)), \
+                patch("conveyor.automation.overnight_chat.route", return_value=None), \
+                patch("handlers.intent.project_progress_route", return_value=None), \
+                patch("handlers.intent.computer_chat_route", return_value=None), \
+                patch("handlers.chat.destructive_approval_or_reply", return_value=(None, None)):
+            asyncio.run(web_chat.run_web_chat(msg, port, settings, StubRunner(settings), prompt))
+
+        turns = get_recent_turns(settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], prompt)
+        self.assertEqual(turns[0]["assistant"], "已修复构建脚本")
+        self.assertEqual(turns[0]["kind"], "codex")
+        self.assertEqual(
+            self._saved_rows(port.durable_session_id),
+            [("user", "chat", prompt), ("assistant", "chat", "已修复构建脚本")],
+        )
+
+    def test_console_errors_notices_placeholders_supwt_and_write_failure(self):
+        from conveyor.agents.intents.delivery import _emit_card_reply, _emit_decider_notice
+        from conveyor.web import web_chat
+        from handlers.session import get_recent_turns
+        from runner.chat_client import ChatError
+
+        # 1. Provider error is not recorded
+        port_err, msg_err = self._web_port("skip-err-session", "会失败的问题")
+
+        async def failing_stream(_config, _messages):
+            raise ChatError("Cannot connect to host bad.invalid")
+            yield  # pragma: no cover
+
+        old_tools = self.settings.chat_tools_enabled
+        self.settings.chat_tools_enabled = False
+        try:
+            with patch("runner.chat_client.stream_chat", new=failing_stream), \
+                    patch("conveyor.agents.main_router.maybe_route", new=AsyncMock(return_value=False)), \
+                    patch("handlers.intent.computer_chat_route", return_value=None), \
+                    patch("handlers.chat.routes_to_agent", return_value=False), \
+                    patch("handlers.chat.readonly_host_tool", return_value=None), \
+                    patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                    patch("conveyor.automation.overnight_chat.route", return_value=None), \
+                    patch("handlers.intent.project_progress_route", return_value=None), \
+                    patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                    patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=AsyncMock(return_value=False)):
+                asyncio.run(web_chat.run_web_chat(msg_err, port_err, self.settings, None, "会失败的问题"))
+        finally:
+            self.settings.chat_tools_enabled = old_tools
+        self.assertEqual(get_recent_turns(self.settings, msg_err), [])
+
+        # 2. Notice and failure-shaped goal reply are not recorded
+        port_notice, msg_notice = self._web_port("skip-notice-session", "通知")
+
+        async def emit_notice_only(_msg, p, _settings, _prompt):
+            _emit_decider_notice(p, _msg, "理解指令暂时用不了")
+            return True
+
+        with patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=emit_notice_only):
+            asyncio.run(web_chat.run_web_chat(msg_notice, port_notice, self.settings, None, "通知"))
+        self.assertEqual(get_recent_turns(self.settings, msg_notice), [])
+
+        port_fail_goal, msg_fail_goal = self._web_port("skip-goal-err-session", "/goal bad")
+        with patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=("start", "bad")), \
+                patch("conveyor.agents.goal_loop.handle_goal_command", new=AsyncMock(return_value="出错了：目标无效")):
+            asyncio.run(web_chat.run_web_chat(msg_fail_goal, port_fail_goal, self.settings, None, "/goal bad"))
+        self.assertEqual(get_recent_turns(self.settings, msg_fail_goal), [])
+
+        # 3. Placeholder reply is not recorded
+        port_ph, msg_ph = self._web_port("skip-placeholder-session", "/goal wait")
+        with patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=("start", "wait")), \
+                patch("conveyor.agents.goal_loop.handle_goal_command", new=AsyncMock(return_value="⏳ 收到，处理中...")):
+            asyncio.run(web_chat.run_web_chat(msg_ph, port_ph, self.settings, None, "/goal wait"))
+        self.assertEqual(get_recent_turns(self.settings, msg_ph), [])
+
+        # 4. Supervisor task conversation (supwt-) is not recorded
+        port_sup, msg_sup = self._web_port("supwt-no-session", "讨论需求")
+
+        async def fake_sup(_msg, p, _settings, _prompt):
+            await p.deliver_final(_msg, p.placeholder_id, "只读回复")
+            p.emit("done", {"outcome": "answered"})
+
+        with patch("conveyor.web.web_chat._run_supervisor_chat", new=fake_sup):
+            asyncio.run(web_chat.run_web_chat(msg_sup, port_sup, self.settings, None, "讨论需求"))
+        self.assertEqual(get_recent_turns(self.settings, msg_sup), [])
+
+        # 5. Session write failure does not break the reply
+        port_wf, msg_wf = self._web_port("write-fail-session", "建项目")
+        card = {"id": "card-wf", "title": "项目已创建", "text": "已创建项目 demo", "buttons": []}
+
+        async def handle_card_wf(_msg, p, _settings, _prompt):
+            _emit_card_reply(p, _msg, "已创建项目 demo", card)
+            return True
+
+        with patch("handlers.tools.runner.try_resolve_confirmation", new=AsyncMock(return_value=False)), \
+                patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None), \
+                patch("conveyor.agents.chat_intents.maybe_handle_web_chat", new=handle_card_wf), \
+                patch("handlers.session.append_turn", side_effect=RuntimeError("disk full")):
+            asyncio.run(web_chat.run_web_chat(msg_wf, port_wf, self.settings, None, "建项目"))
+        events = self._drain(port_wf)
+        self.assertEqual([e[0] for e in events], ["message", "done"])
+        self.assertEqual(events[0][1]["text"], "已创建项目 demo")
+        self.assertEqual(events[1][1]["outcome"], "answered")
+
+    def test_decided_tool_approval_is_recorded_in_session_without_duplicate_transcript(self):
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.session import get_recent_turns
+
+        # Approved tool call is recorded once in session and transcript
+        a_ok = create_pending("notes.add", "remember milk", "web-console", "ap-ok", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
+                patch("handlers.tools.runner.run_tool", AsyncMock(return_value="已记下：remember milk")):
+            res = asyncio.run(decide_tool_approval(a_ok, True, self.settings))
+        self.assertEqual(res["status"], "accepted")
+        msg_ok = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-ok", message_id=None, text="")
+        turns_ok = get_recent_turns(self.settings, msg_ok)
+        self.assertEqual(len(turns_ok), 1)
+        self.assertEqual(turns_ok[0]["user"], "确认：notes.add remember milk")
+        self.assertEqual(turns_ok[0]["assistant"], "已记下：remember milk")
+        self.assertEqual(turns_ok[0]["kind"], "tool_result")
+        self.assertEqual(
+            self._saved_rows("web:web-console:ap-ok"),
+            [("assistant", "tool_result", "已记下：remember milk")],
+        )
+
+        # Rejected approval is recorded once
+        a_no = create_pending("notes.add", "skip this", "web-console", "ap-no", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            res = asyncio.run(decide_tool_approval(a_no, False, self.settings))
+        self.assertEqual(res["status"], "rejected")
+        msg_no = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-no", message_id=None, text="")
+        turns_no = get_recent_turns(self.settings, msg_no)
+        self.assertEqual(len(turns_no), 1)
+        self.assertEqual(turns_no[0]["user"], "取消：notes.add skip this")
+        self.assertIn("已取消: notes.add", turns_no[0]["assistant"])
+        self.assertEqual(len(self._saved_rows("web:web-console:ap-no")), 1)
+
+        # Failed approved tool is recorded in session; supwt- approval is not
+        a_err = create_pending("service_restart", "nginx", "web-console", "ap-err", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
+                patch("handlers.tools.runner.run_tool", AsyncMock(side_effect=RuntimeError("boom"))):
+            asyncio.run(decide_tool_approval(a_err, True, self.settings))
+        msg_err = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-err", message_id=None, text="")
+        turns_err = get_recent_turns(self.settings, msg_err)
+        self.assertEqual(len(turns_err), 1)
+        self.assertEqual(turns_err[0]["user"], "确认：service_restart nginx")
+        self.assertIn("执行失败", turns_err[0]["assistant"])
+        self.assertEqual(turns_err[0]["kind"], "tool_result")
+        self.assertEqual(len(self._saved_rows("web:web-console:ap-err")), 1)
+
+        a_sup = create_pending("notes.add", "sup", "web-console", "supwt-ap", "web")
+        with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
+                patch("handlers.tools.runner.run_tool", AsyncMock(return_value="saved")):
+            asyncio.run(decide_tool_approval(a_sup, True, self.settings))
+        msg_sup = InboundMessage(channel="web", operator_id="web-console", chat_id="supwt-ap", message_id=None, text="")
+        self.assertEqual(get_recent_turns(self.settings, msg_sup), [])
+
 
 if __name__ == "__main__":
     unittest.main()

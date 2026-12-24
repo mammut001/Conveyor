@@ -55,11 +55,15 @@ def _tool_registry_text(self, job: Job) -> str:
         "    - unfiled: safe landing when the category is unclear. The 12pm\n"
         "      cron will reclassify unfiled entries via the runner's classifier.\n\n"
         "  recall_memory: read today's MEMORY.md (or one section).\n"
-        '    Use: python -m runner recall-memory [category]\n'
+        '    Use: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m runner recall-memory [category]\n'
         "    Output: section markdown to stdout, empty on miss, rc=0.\n\n"
         "  recall_journal: read a past day's archived journal.\n"
-        '    Use: python -m runner recall-journal <YYYY-MM-DD> [category]\n'
+        '    Use: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m runner recall-journal <YYYY-MM-DD> [category]\n'
         "    Output: section markdown to stdout, empty on miss, rc=0.\n\n"
+        "  reminders: create or list owner reminders.\n"
+        '    Create: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.create "明天早上8点 开会"\n'
+        '    List:   cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.list\n'
+        "    This command cannot change or cancel a reminder.\n\n"
         "  shell: run any shell command on the bot host (e.g. cat ~/.bashrc,\n"
         "    systemctl, ssh). `cd \"$CODEX_WORKSPACE_ROOT\" && <cmd>` for project work.\n\n"
         "  git_status: not a separate tool; use `git status` via shell.\n\n"

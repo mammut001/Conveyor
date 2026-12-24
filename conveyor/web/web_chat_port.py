@@ -43,6 +43,7 @@ class WebChatPort(OutboundPort):
         self.prompt = prompt
         self._delivered_final = False
         self._final_text = ""
+        self._final_kind = ""
         self._user_persisted = False
         self.placeholder_id = "web-chat-placeholder"
         self._approval_emitted = False
@@ -81,6 +82,7 @@ class WebChatPort(OutboundPort):
             return
         self._delivered_final = True
         self._final_text = text
+        self._final_kind = "error"
         try:
             get_transcript_store(self.settings).append(
                 self.durable_session_id, "assistant", text, kind="error",
@@ -259,6 +261,7 @@ class WebChatPort(OutboundPort):
                 return
             self._delivered_final = True
             self._final_text = text
+            self._final_kind = kind
         elif self._delivered_final:
             return
         if not self.settings or not self.durable_session_id:

@@ -47,6 +47,29 @@ _NEGATED_DESTRUCTIVE_SPAN_RE = re.compile(
     r".*?(?=[，,。；;！!？?\n]|然后|再|并且|\band then\b|\bthen\b|$)",
     re.IGNORECASE,
 )
+_PATH_MODIFIER = r"(?:这个|那个|这些|那些|这几个|那几个|整个|所有|全部|里面?的?|下的?)"
+_PATH_NOUN = r"(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)"
+# Expects runs of spaces/tabs collapsed first so optional gaps never multiply.
+_PATH_CLAUSE = (
+    rf"(?: ?{_PATH_MODIFIER}(?: ?[^，,。；;！!？?\n]{{1,16}})?| ?的 ?{_PATH_NOUN})?"
+    rf"(?: ?{_PATH_NOUN})?"
+    r"(?: ?(?:全部|都|全|给|我|直接|就|也|立刻|马上)){0,6}"
+    r" ?"
+)
+_OLD_PATH_VERBS = r"(?:删了|删掉|删除|清空|抹掉|干掉)"
+_NEW_PATH_VERBS = r"(?:清除|清理|移除|销毁)"
+# Verbs added on this branch require a real path start (not inside a word,
+# date or URL) and must not be followed by a noun/attributive particle.
+_NEW_VERB_NO_FOLLOW_NOUN = (
+    r"(?! ?(?:脚本|工具|方法|策略|计划|方案|文档|指南|教程|机制|逻辑|任务|流程|规则|功能|代码|情况|记录|的))"
+)
+_CLAUSE_BREAK_RE = re.compile(r"[，,。；;！!？?\n]")
+_MODAL_BEFORE_VERB_RE = re.compile(r"(?:是否|会不会|有没有)")
+_NEW_PATH_VERB_RE = re.compile(
+    r"(?<![\w:/.-])[/~][\w./-]+" + _PATH_CLAUSE + r"(" + _NEW_PATH_VERBS + r")" + _NEW_VERB_NO_FOLLOW_NOUN,
+    re.IGNORECASE,
+)
+
 # Commands and command-like phrasings that are destructive on their own. They
 # count even inside a question ("rm -rf /srv/data 然后告诉我为什么…").
 _EXPLICIT_DESTRUCTIVE_RE = re.compile(
@@ -62,7 +85,7 @@ _EXPLICIT_DESTRUCTIVE_RE = re.compile(
     r"|\bdocker\s+(?:system|volume|image|container)\s+prune\b"
     r"|\bmv\s+\S+\s+/dev/null\b|移到\s*/dev/null|/dev/null\s*里"
     r"|(?:删除|删掉|删了|清空|清除|清理|抹掉|干掉|覆盖|移除|格式化|销毁)\s*(?:一下|掉)?\s*[/~][\w./-]*"
-    r"|[/~][\w./-]+\s*(?:目录|文件夹|文件)?\s*(?:删了|删掉|删除|清空|抹掉|干掉))",
+    r"|[/~][\w./-]+" + _PATH_CLAUSE + _OLD_PATH_VERBS + r")",
     re.IGNORECASE,
 )
 _DESTRUCTIVE_PHRASE_RE = re.compile(
@@ -76,13 +99,74 @@ _DESTRUCTIVE_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _ZERO_WIDTH_RE = re.compile("[​-‏⁠﻿]")
+_HSPACE_RUN_RE = re.compile(r"[ \t]+")
 # A shell line continuation ("git push … \" then a newline) is one command line.
 _LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
+
+AMBIGUOUS_DELETE_REPLY = "不确定你要删的是哪个。请发「删除 <完整路径>」，我会弹出确认卡。"
+
+
+# Short question about a past deletion ("你删了吗", "删了没", "删完了吗").
+# Anchored to the whole message so a second clause or path stays a request.
+_PAST_DELETE_QUESTION_RE = re.compile(
+    r"^(?:(?:请问|那|所以|刚才|现在|你|你们|它|到底|真的|已经)\s*){0,3}"
+    r"(?:"
+    r"(?:已经|真的|都|全|全部|到底)?(?:删(?:除|掉|完|干净)?|清(?:空|除|理))了(?:吗|没|没有|么)[呀啊呢嘛]?"
+    r"|(?:是不是|有没有|是否)(?:已经|都|全|全部)?(?:删(?:除|掉|完|干净)?|清(?:空|除|理))(?:了|掉|完)?[呀啊呢嘛]?"
+    r")[?？\s]*$"
+)
+_BARE_DELETE_CONFIRM_RE = re.compile(
+    r"^(?:"
+    r"(?:(?:好的?|行|嗯|可以|没问题)[，,、\s]*)?(?:确认|确定|批准|允许|同意|继续|直接|执行)[，,、\s]*(?:删除|删掉|删了|删|清空|清除|移除)(?:吧|啦|掉|了)?"
+    r"|(?:(?:好的?|行|嗯|可以|没问题)[，,、\s]*)?(?:删除|删掉|删|清空|清除|移除)吧"
+    r"|(?:好的?|行|嗯|可以|没问题)[，,、\s]*(?:删除|删掉|删了|删|清空|清除|移除)(?:吧|啦|掉|了)?"
+    r")[。！!.\s]*$"
+)
 
 
 def _normalize_request(text: str) -> str:
     import unicodedata
     return _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", text or "")).strip()
+
+
+def is_bare_delete_confirmation(text: str) -> bool:
+    """True when the whole message is a bare reply confirming a deletion."""
+    raw = _normalize_request(text)
+    return bool(raw and _BARE_DELETE_CONFIRM_RE.fullmatch(raw))
+
+
+def destructive_approval_or_reply(
+    msg: object,
+    text: str,
+) -> tuple[str | None, str | None]:
+    """Return (card_arg, None), (None, reply_text), or (None, None)."""
+    if is_bare_delete_confirmation(text):
+        if msg is not None:
+            from handlers.tools.confirm import get_pending_for_context
+
+            operator_id = str(getattr(msg, "operator_id", "") or "")
+            chat_id = str(getattr(msg, "chat_id", "") or "")
+            channel = str(getattr(msg, "channel", "") or "")
+            if operator_id and chat_id and channel:
+                pending = get_pending_for_context(operator_id, chat_id, channel)
+                if pending is not None and pending.tool_name == "pi.destructive_task":
+                    if pending.arg.strip():
+                        return pending.arg, None
+        return None, AMBIGUOUS_DELETE_REPLY
+    if is_destructive_request(text):
+        return text, None
+    return None, None
+
+
+def _has_new_path_verb(text: str) -> bool:
+    for clause in _CLAUSE_BREAK_RE.split(text):
+        modal = _MODAL_BEFORE_VERB_RE.search(clause)
+        limit = modal.start() if modal else len(clause)
+        for match in _NEW_PATH_VERB_RE.finditer(clause):
+            if match.start(1) < limit:
+                return True
+            break
+    return False
 
 
 def is_destructive_request(text: str) -> bool:
@@ -94,12 +178,16 @@ def is_destructive_request(text: str) -> bool:
     raw = _normalize_request(text)
     if not raw:
         return False
-    remainder = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw)
+    if _PAST_DELETE_QUESTION_RE.fullmatch(raw):
+        return False
+    if _BARE_DELETE_CONFIRM_RE.fullmatch(raw):
+        return True
+    remainder = _HSPACE_RUN_RE.sub(" ", _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw))
     # Joined continuations are checked too; the text as written stays checked
     # as before, so joining can only add matches.
-    joined = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw))
+    joined = _HSPACE_RUN_RE.sub(" ", _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw)))
     flat = " ".join(joined.split())
-    if any(_EXPLICIT_DESTRUCTIVE_RE.search(text) for text in (remainder, joined, flat)):
+    if any(_EXPLICIT_DESTRUCTIVE_RE.search(t) or _has_new_path_verb(t) for t in (remainder, joined, flat)):
         return True
     if _QUESTION_RE.search(remainder):
         # A knowledge question ("怎么删除 git 分支") is conversation.
