@@ -492,6 +492,28 @@ test('lane busy answer keeps the deletion card and both buttons usable', async (
   await expect(page.getByText('已批准')).toHaveCount(0)
 })
 
+test('approved deletion that failed shows as approved with its result, not expired', async ({ page }) => {
+  await setupRoutes(page)
+  const failedText = '删除没有完成，提醒仍然保留。请稍后再试。'
+
+  await page.route('**/api/approvals/appr-1/approve', async (route: Route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'appr-1', kind: 'tool', status: 'failed', result: failedText, executed: true }),
+    })
+  })
+
+  await openAndWait(page)
+
+  const card = page.locator('.chat-approval-card').nth(0)
+  await card.getByRole('button', { name: '批准' }).click()
+
+  await expect(page.locator('.chat-approval-record', { hasText: '已批准' })).toBeVisible()
+  await expect(page.getByText(failedText)).toBeVisible()
+  await expect(page.getByText('已过期')).toHaveCount(0)
+})
+
 test('latest-ref callbacks, change card continue, and midnight dayKey rollover work', async ({ page }) => {
   await setupRoutes(page)
   await openAndWait(page)

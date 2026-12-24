@@ -41,7 +41,7 @@ _NUMBERED = re.compile(
 _ENGLISH = re.compile(r"(?:cancel|delete|remove) reminder\s*#?\s*\d{1,9}", re.IGNORECASE)
 # (pattern, needs_reminder_turn); the flag is set when the sentence has no 提醒.
 _TEXT = (
-    (re.compile(rf"{_VERB}\s*{_NEEDLE}{_CONNECT}{_NOUN}(?:那个|那条)?{_END}"), False),
+    (re.compile(rf"{_PREFIX}{_VERB}\s*{_NEEDLE}{_CONNECT}{_NOUN}(?:那个|那条)?{_END}"), False),
     (re.compile(rf"{_PREFIX}把?\s*{_NEEDLE}{_CONNECT}{_NOUN}(?:那个|那条)?\s*{_VERB}{_END}"), False),
     (re.compile(rf"{_PREFIX}把?\s*{_NEEDLE}(?:那个|那条)\s*{_VERB}{_END}"), True),
     (re.compile(rf"{_PREFIX}{_VERB}\s*{_NEEDLE}(?:那个|那条){_END}"), True),

@@ -330,7 +330,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         setMessages(prev => [...prev, { id: `busy-${approvalId}-${Date.now()}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() }]);
         return;
       }
-      const status = data.status === 'accepted' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired';
+      // 'failed' was approved; the deletion did not finish and the result text says why.
+      const status = data.status === 'accepted' || data.status === 'failed' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired';
       setMessages(prev => {
         const next: ChatMessage[] = [];
         for (const m of prev) {

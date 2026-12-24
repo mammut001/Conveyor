@@ -130,7 +130,7 @@ class ParserTest(_Base):
         self.create("明天晚上8点 买菜")
         for text in ("把房租的提醒取消掉", "房租那个提醒取消掉", "取消房租提醒", "取消房租那个提醒",
                      "帮我把房租的提醒取消", "删除房租的提醒", "删掉房租那个提醒", "把房租那个提醒删掉",
-                     "取消交房租的提醒"):
+                     "取消交房租的提醒", "帮我取消房租的提醒", "请删除房租那个提醒"):
             with self.subTest(text=text):
                 self.assertEqual(resolve(self.settings, "web-console", text), (rid, None))
 
