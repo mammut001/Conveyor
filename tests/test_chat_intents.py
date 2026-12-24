@@ -117,6 +117,14 @@ class DetectIntentTests(unittest.TestCase):
             ("create a repo named cool-app", "create_project", "cool-app", None, None),
             ("create a new project called beta-api", "create_project", "beta-api", None, None),
             ("create a github repo", "create_project", None, None, None),
+            ("create a new project", "create_project", None, None, None),
+            ("create a new repo", "create_project", None, None, None),
+            ("please create a new project", "create_project", None, None, None),
+            ("please create a new project called ledger", "create_project", "ledger", None, None),
+            ("Create a new project called ledger that tracks my daily expenses", "create_project", "ledger", None, None),
+            ("新建一个项目叫 shop，持续改进 5 小时：做商城", "create_project", "shop", None, None),
+            ("在 pm 上持续改进 2 小时：做一个能创建项目和任务的看板", "start_timed_goal", "pm", 120, None),
+            ("持续改进 2 小时：做一个能创建项目和任务的看板", "start_timed_goal", None, 120, None),
             ("帮我创建一个 GitHub repo 叫 gh-demo", "create_project", "gh-demo", None, None),
             # --- start_timed_goal positives ---
             ("你来迭代十个小时，把首页做好", "start_timed_goal", None, 600, "把首页做好"),
@@ -204,10 +212,53 @@ class DetectIntentTests(unittest.TestCase):
             ("帮我创建一个项目，。！", ""),
             ("帮我创建一个项目，的", ""),
             ("create a repo named cool-app to build a timer", "build a timer"),
+            ("Create a new project called ledger that tracks my daily expenses", "that tracks my daily expenses"),
+            ("帮我建一个新的项目可以吗", ""),
+            ("帮我新建个项目呗，谢谢", ""),
+            ("在 GitHub 上新建一个仓库叫 demo", ""),
+            ("帮我在 GitHub 上新建一个仓库叫 demo", ""),
+            ("帮我新建个项目行吗", ""),
+            ("帮我新建个项目好吗", ""),
+            ("麻烦了，帮我新建个项目", ""),
+            ("帮我建一个项目，做一个待办应用，谢谢", "做一个待办应用"),
+            ("create a new project called demo, please", ""),
+            ("can you create a new project called demo, thank you", ""),
+            ("帮我建一个项目，做一个工具在 GitHub 上展示星标", "做一个工具在 GitHub 上展示星标"),
         ]
         for text, expected in cases:
             with self.subTest(text=text):
                 self.assertEqual(chat_intents._extract_project_description(text), expected)
+
+        parsed_en = chat_intents.detect_intent("Create a new project called ledger that tracks my daily expenses")
+        self.assertIsNotNone(parsed_en)
+        self.assertEqual(parsed_en.kind, "create_project")
+        self.assertEqual(parsed_en.project_name, "ledger")
+        self.assertEqual(parsed_en.goal_text, "that tracks my daily expenses")
+
+        parsed_prefill = chat_intents.detect_intent("在 pm 上持续改进 2 小时：做一个能创建项目和任务的看板")
+        self.assertIsNotNone(parsed_prefill)
+        self.assertEqual(parsed_prefill.kind, "start_timed_goal")
+        self.assertEqual(parsed_prefill.project_name, "pm")
+        self.assertEqual(parsed_prefill.duration_minutes, 120)
+        self.assertEqual(parsed_prefill.goal_text, "做一个能创建项目和任务的看板")
+
+        parsed_create_with_dur = chat_intents.detect_intent("新建一个项目叫 shop，持续改进 5 小时：做商城")
+        self.assertIsNotNone(parsed_create_with_dur)
+        self.assertEqual(parsed_create_with_dur.kind, "create_project")
+        self.assertEqual(parsed_create_with_dur.project_name, "shop")
+        self.assertEqual(parsed_create_with_dur.goal_text, "持续改进 5 小时：做商城")
+
+        for empty_req in (
+            "帮我建一个新的项目可以吗",
+            "帮我新建个项目呗，谢谢",
+            "在 GitHub 上新建一个仓库叫 demo",
+            "please create a new project",
+        ):
+            with self.subTest(empty_req=empty_req):
+                parsed = chat_intents.detect_intent(empty_req)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed.kind, "create_project")
+                self.assertEqual(parsed.goal_text, "")
 
         long_desc = "a" * 350
         extracted = chat_intents._extract_project_description(f"帮我创建一个项目，做 {long_desc}")
@@ -1225,6 +1276,44 @@ class ChatIntentsDeciderTests(unittest.TestCase):
             {"type": "prefill_chat", "text": "在 gh-pomo 上持续改进 2 小时：做一个番茄钟小网页"},
         )
 
+    def test_prefill_uses_duration_in_description_and_round_trips(self) -> None:
+        # 1. Explicit duration in description flows from create_project -> prefill -> detect_intent.
+        _, port = self._run("新建一个项目叫 shop，持续改进 5 小时：做商城")
+        card = port.events[0][1]["action_card"]
+        prefill_btn = next(b for b in card["buttons"] if b["action"] == "prefill_timed_goal")
+        status, res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
+        self.assertEqual(status, HTTPStatus.OK)
+        prefill_text = res["client_action"]["text"]
+        self.assertEqual(prefill_text, "在 shop 上持续改进 5 小时：做商城")
+        round_trip = chat_intents.detect_intent(prefill_text)
+        self.assertIsNotNone(round_trip)
+        self.assertEqual(round_trip.kind, "start_timed_goal")
+        self.assertEqual(round_trip.project_name, "shop")
+        self.assertEqual(round_trip.duration_minutes, 300)
+        self.assertEqual(round_trip.goal_text, "做商城")
+
+        # 2. Existing min/max clamping limits apply and round-trip cleanly.
+        cases = (
+            ("shop-low", "持续改进 10 分钟：修 bug", "在 shop-low 上持续改进 半小时：修 bug", 30, "修 bug"),
+            ("shop-high", "持续改进 30 小时：做商城", "在 shop-high 上持续改进 24 小时：做商城", 1440, "做商城"),
+            ("shop-half", "持续改进 90 分钟：做商城", "在 shop-half 上持续改进 1 个半小时：做商城", 90, "做商城"),
+        )
+        for name, desc, expected_text, expected_mins, expected_goal in cases:
+            with self.subTest(name=name):
+                _, p = self._run(f"新建一个项目叫 {name}，{desc}")
+                c = p.events[0][1]["action_card"]
+                btn = next(b for b in c["buttons"] if b["action"] == "prefill_timed_goal")
+                st, r = chat_intents.execute_action(None, self.settings, btn["id"])
+                self.assertEqual(st, HTTPStatus.OK)
+                text = r["client_action"]["text"]
+                self.assertEqual(text, expected_text)
+                rt = chat_intents.detect_intent(text)
+                self.assertIsNotNone(rt)
+                self.assertEqual(rt.kind, "start_timed_goal")
+                self.assertEqual(rt.project_name, name)
+                self.assertEqual(rt.duration_minutes, expected_mins)
+                self.assertEqual(rt.goal_text, expected_goal)
+
     def test_progress_prefers_recent_repo_and_prefixes_when_recent_has_no_active_goal(self) -> None:
         c_other = svc.create_managed_project(self.settings, name="conveyor-testbed")
         c_recent = svc.create_managed_project(self.settings, name="sim-pomodoro")
@@ -1311,6 +1400,66 @@ class ChatIntentsDeciderTests(unittest.TestCase):
             handled_long, _ = self._run("你在干嘛，帮我查一下日志")
         self.assertFalse(handled_long)
         spy_decide.assert_called_once()
+
+    def test_activity_question_picks_running_goal_without_waiting_or_prefix(self) -> None:
+        c_wait = svc.create_managed_project(self.settings, name="wait-proj")
+        c_run = svc.create_managed_project(self.settings, name="run-proj")
+        r_wait = c_wait["repository"]
+        w_wait = next(w for w in r_wait["worktrees"] if w["managed"] and not w["is_main"])
+        r_run = c_run["repository"]
+        w_run = next(w for w in r_run["worktrees"] if w["managed"] and not w["is_main"])
+
+        waiting_goal = {
+            "id": "g-wait",
+            "repo_id": r_wait["id"],
+            "worktree_id": w_wait["id"],
+            "state": "waiting_user",
+            "rounds_total": 1,
+            "rounds_passed": 0,
+        }
+        running_goal = {
+            "id": "g-run",
+            "repo_id": r_run["id"],
+            "worktree_id": w_run["id"],
+            "state": "running",
+            "rounds_total": 2,
+            "rounds_passed": 1,
+        }
+        # Recent repo is waiting_user; fallback must pick the running goal without prefix or clobbering recent.
+        chat_intents._set_recent_repo(self.settings, self.session_id, r_wait["id"])
+        with (
+            patch.object(goals_mod, "list_goals", return_value=[waiting_goal, running_goal]),
+            patch.object(goals_mod, "get_goal", side_effect=lambda _s, gid: waiting_goal if gid == "g-wait" else running_goal),
+        ):
+            handled, port = self._run("你在干嘛")
+        self.assertTrue(handled)
+        text = port.events[0][1]["text"]
+        self.assertTrue(text.startswith("run-proj（"))
+        self.assertNotIn("wait-proj", text)
+        self.assertNotIn("还没有在跑的目标", text)
+        self.assertEqual(
+            chat_intents._get_session_state(self.settings, self.session_id)["recent_repo_id"],
+            r_wait["id"],
+        )
+
+        # When the recent repo IS running, prefer it over an earlier running goal.
+        other_running = {
+            "id": "g-other-run",
+            "repo_id": r_wait["id"],
+            "worktree_id": w_wait["id"],
+            "state": "running",
+            "rounds_total": 3,
+            "rounds_passed": 2,
+        }
+        with (
+            patch.object(goals_mod, "list_goals", return_value=[running_goal, other_running]),
+            patch.object(goals_mod, "get_goal", side_effect=lambda _s, gid: running_goal if gid == "g-run" else other_running),
+        ):
+            handled2, port2 = self._run("你在干嘛")
+        self.assertTrue(handled2)
+        text2 = port2.events[0][1]["text"]
+        self.assertTrue(text2.startswith("wait-proj（"))
+        self.assertNotIn("还没有在跑的目标", text2)
 
 
 class ScheduleListIntentTests(unittest.TestCase):
@@ -1566,3 +1715,38 @@ class ScheduleListIntentTests(unittest.TestCase):
         reply = port.events[0][1]["text"]
         self.assertIn("晨间检查", reply)
         self.assertIn("待发提醒：没有。", reply)
+
+    def test_merges_and_sorts_telegram_and_feishu_reminders(self) -> None:
+        from datetime import timezone
+        from personal_tools.store import PersonalToolsStore
+
+        dual = replace(self.settings, telegram_allowed_user_id=42, lark_allowed_open_id="ou_owner")
+        store = PersonalToolsStore(dual)
+        tg_late = store.create_reminder("42", "TG 较晚提醒", datetime(2026, 12, 25, 5, 0, tzinfo=timezone.utc))
+        fs_early = store.create_reminder("ou_owner", "飞书较早提醒", datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc))
+        tg_mid = store.create_reminder("42", "TG 中间提醒", datetime(2026, 12, 25, 3, 30, tzinfo=timezone.utc))
+
+        handled, port = self._run("我有哪些提醒", settings=dual)
+        self.assertTrue(handled)
+        reply = port.events[0][1]["text"]
+        self.assertIn("待发提醒（3）：", reply)
+        idx_early = reply.index(f"#{fs_early.id}")
+        idx_mid = reply.index(f"#{tg_mid.id}")
+        idx_late = reply.index(f"#{tg_late.id}")
+        self.assertLess(idx_early, idx_mid)
+        self.assertLess(idx_mid, idx_late)
+
+        # Deduplicate when both owner IDs resolve to the same value.
+        same = replace(self.settings, telegram_allowed_user_id=42, lark_allowed_open_id="42")
+        handled_same, port_same = self._run("我有哪些提醒", settings=same)
+        self.assertTrue(handled_same)
+        self.assertIn("待发提醒（2）：", port_same.events[0][1]["text"])
+
+        # Only Feishu owner configured still returns Feishu reminders.
+        feishu_only = replace(self.settings, telegram_allowed_user_id=None, lark_allowed_open_id="ou_owner")
+        handled_fs, port_fs = self._run("我有哪些提醒", settings=feishu_only)
+        self.assertTrue(handled_fs)
+        reply_fs = port_fs.events[0][1]["text"]
+        self.assertIn("待发提醒（1）：", reply_fs)
+        self.assertIn(f"#{fs_early.id}", reply_fs)
+        self.assertNotIn(f"#{tg_late.id}", reply_fs)

@@ -200,6 +200,6 @@ async def _render_action_result(
     client_action = resp.get("client_action") or {}
     if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
         prefill = str(client_action.get("text") or "").strip()
-        await port.reply(msg, f"{outcome}\n把这句话补全再发给我：{prefill}")
+        await port.reply(msg, f"把这句话补全再发给我：{prefill}")
         return
     await port.reply(msg, outcome)

@@ -19,6 +19,12 @@ from .cards import (
     _build_timed_goal_confirmation_card,
 )
 from .delivery import _persist_follow_up_message
+from .detection import (
+    _DURATION_VERB_RE,
+    _TIMED_VERB_DURATION_RE,
+    _extract_goal_text,
+    _parse_duration_match,
+)
 from .formatting import _format_duration_zh
 from .goal_flow import _dispatch_decider_choice
 from .repos import _find_repo_by_id, _safe_list_repos
@@ -89,8 +95,18 @@ def _execute_claimed_action(
         if repo_id:
             _set_recent_repo(settings, session_id, repo_id)
         outcome = "已填到输入框，确认后发送就开始"
-        prefix = f"在 {repo_name} 上持续改进 2 小时：" if repo_name else "持续改进 2 小时："
-        client_action = {"type": "prefill_chat", "text": f"{prefix}{description}" if description else prefix}
+        duration_minutes = 120
+        goal_text = description
+        if description:
+            timed_match = _TIMED_VERB_DURATION_RE.search(description) or _DURATION_VERB_RE.search(description)
+            if timed_match:
+                clamped_dur, _ = _parse_duration_match(timed_match)
+                if clamped_dur > 0:
+                    duration_minutes = clamped_dur
+                    goal_text = _extract_goal_text(description, verb_span=timed_match.span())
+        duration_label = _format_duration_zh(duration_minutes)
+        prefix = f"在 {repo_name} 上持续改进 {duration_label}：" if repo_name else f"持续改进 {duration_label}："
+        client_action = {"type": "prefill_chat", "text": f"{prefix}{goal_text}" if goal_text else prefix}
     elif action == "create_hosted_project":
         pname = str(server_payload.get("project_name") or "").strip()
         description = str(server_payload.get("description") or "").strip()

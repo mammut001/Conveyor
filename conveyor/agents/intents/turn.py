@@ -78,14 +78,20 @@ def _handle_schedule_list_intent(settings: Any) -> str:
 
     reminders: list[Any] = []
     reminders_failed = False
-    owner_id = getattr(settings, "telegram_allowed_user_id", None)
-    if owner_id:
+    owner_ids: list[str] = []
+    for attr in ("telegram_allowed_user_id", "lark_allowed_open_id"):
+        val = getattr(settings, attr, None)
+        owner = str(val).strip() if val else ""
+        if owner and owner not in owner_ids:
+            owner_ids.append(owner)
+    if owner_ids:
         try:
             from personal_tools.store import PersonalToolsStore
 
-            reminders = PersonalToolsStore(settings).list_reminders(
-                str(owner_id), limit=50, status="pending",
-            )
+            store = PersonalToolsStore(settings)
+            for owner_id in owner_ids:
+                reminders.extend(store.list_reminders(owner_id, limit=50, status="pending"))
+            reminders.sort(key=lambda row: (str(row.due_at or ""), int(row.id or 0)))
         except Exception:
             reminders_failed = True
             logger.exception("failed to list reminders for chat intent")
@@ -197,7 +203,7 @@ async def resolve_intent_turn(
 
     if is_activity_question(raw):
         if _has_running_goal(settings):
-            reply_text, card = _handle_progress_intent(settings, session_id, raw)
+            reply_text, card = _handle_progress_intent(settings, session_id, raw, running_only=True)
             return (True, reply_text, card, "")
         return (False, "", None, "")
 
