@@ -212,6 +212,16 @@ async def dispatch(
             from handlers.tools.runner import _request_confirmation
             await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
             return
+        from handlers.busy_chat import answer_if_busy
+        quick = await answer_if_busy(msg, settings, runner, msg.text)
+        if quick is not None:
+            await port.reply(msg, quick)
+            from handlers.session import append_turn
+            append_turn(
+                settings, msg, msg.text, quick, kind="chat",
+                mirror_transcript=not getattr(port, "handles_transcript_directly", False),
+            )
+            return
         await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=msg.text)
         return
 
