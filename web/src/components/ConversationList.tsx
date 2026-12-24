@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { AgentAvatar, plainPreview, relativeTime, type Agent } from './AgentList'
 import { titleOf, type Conversation } from './ConversationPicker'
 import { ChatRequestError, describeChatError } from './chatFormat'
+import { beginNewConversation, failNewConversation, finishNewConversation } from '../chat/newConversation'
 import './chatCards.css'
 
 export type ConversationRow = {
@@ -87,6 +88,7 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
   }, [token, agents])
 
   const create = async (agent: Agent) => {
+    const handoff = beginNewConversation(agent.name)
     setCreating(true)
     setMenu(false)
     try {
@@ -119,12 +121,14 @@ export function ConversationList({ token, agents, selectedSessionId, onSelect, o
         last_activity: String(created.last_activity || created.created_at || ''),
         workspace_path: agent.workspace_path,
       }
+      await finishNewConversation(handoff, created.session_id)
       setRemote(current => [row, ...(current ?? rowsFromAgents(agents))])
       onSelect(row)
     } catch (reason) {
       const human = describeChatError(reason)
       setNote({ message: '没能新建对话。', detail: human.detail })
     } finally {
+      failNewConversation(handoff)
       setCreating(false)
     }
   }
