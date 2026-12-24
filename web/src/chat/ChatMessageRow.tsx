@@ -133,6 +133,13 @@ function CardsMessageRow({ message, token, agentColor, onApprovalDecided, onCont
   );
 }
 
+function reminderCancelTarget(toolName: string, summary?: string): string {
+  if (toolName === 'reminders.cancel' && summary?.startsWith('取消提醒 #')) {
+    return summary.slice('取消提醒 '.length);
+  }
+  return '';
+}
+
 function PendingApprovalRow({ message, agentColor, approvalBusy, handleApprovalDecision }: {
   message: ChatMessage;
   agentColor?: string;
@@ -142,6 +149,7 @@ function PendingApprovalRow({ message, agentColor, approvalBusy, handleApprovalD
   const appr = message.pendingApproval!;
   const inProgress = approvalBusy;
   const described = describeApproval(appr.tool_name, `${appr.summary} ${appr.text}`);
+  const reminderTarget = reminderCancelTarget(appr.tool_name, appr.summary);
   return (
     <article className="transcript-message role-assistant chat-turn">
       <Avatar agentColor={agentColor} />
@@ -159,9 +167,9 @@ function PendingApprovalRow({ message, agentColor, approvalBusy, handleApprovalD
               <p>{appr.summary || appr.text}</p>
             </details>
           )}
-          {appr.arg && (
+          {(reminderTarget || appr.arg) && (
             <p className="chat-approval-target">
-              对象：<code>{appr.arg}</code>
+              对象：{reminderTarget || <code>{appr.arg}</code>}
             </p>
           )}
           <div className="action-row">
@@ -193,6 +201,7 @@ function ResolvedApprovalRow({ message, agentColor }: {
   agentColor?: string;
 }) {
   const r = message.resolvedApproval!;
+  const reminderTarget = reminderCancelTarget(r.tool_name, r.summary);
   return (
     <article className="transcript-message role-assistant chat-turn">
       <Avatar agentColor={agentColor} />
@@ -201,7 +210,7 @@ function ResolvedApprovalRow({ message, agentColor }: {
           <p className="formatted-paragraph chat-approval-record">
             <strong>{approvalLabel(r.status)}</strong>
             {r.tool_name ? <> · {describeApproval(r.tool_name).action}</> : ' · 操作确认'}
-            {r.arg ? <> · <code>{r.arg}</code></> : null}
+            {reminderTarget ? <> · {reminderTarget}</> : r.arg ? <> · <code>{r.arg}</code></> : null}
           </p>
         </div>
       </div>

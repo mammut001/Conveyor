@@ -339,7 +339,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
             next.push({
               ...m,
               pendingApproval: undefined,
-              resolvedApproval: { tool_name: m.pendingApproval.tool_name, arg: m.pendingApproval.arg, status },
+              resolvedApproval: {
+                tool_name: m.pendingApproval.tool_name,
+                arg: m.pendingApproval.arg,
+                summary: m.pendingApproval.summary,
+                status,
+              },
             });
             if (data.result) {
               next.push({ id: `result-${approvalId}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() });

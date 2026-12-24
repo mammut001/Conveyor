@@ -338,6 +338,8 @@ def build_history(
                 "arg": meta.get("arg") or "",
                 "status": status,
             }
+            if meta.get("tool_name") == "reminders.cancel" and meta.get("summary"):
+                item["approval"]["summary"] = str(meta["summary"])
             if pending is not None and status == "pending":
                 item["approval"]["expires_in_seconds"] = max(
                     0, int(pending.expires_at - time.time())
