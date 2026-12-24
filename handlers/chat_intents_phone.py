@@ -215,7 +215,7 @@ async def _render_action_result(
     outcome = str(resp.get("outcome") or "已处理。")
     client_action = resp.get("client_action") or {}
     if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
-        prefill = str(client_action.get("text") or "").strip()
-        await port.reply(msg, f"把这句话补全再发给我：{prefill}")
+        from conveyor.agents.intents.actions import format_phone_prefill
+        await port.reply(msg, format_phone_prefill(str(client_action.get("text") or "")))
         return
     await port.reply(msg, outcome)
