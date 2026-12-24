@@ -453,7 +453,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       setMessages(prev => prev.length && prev[prev.length - 1].id === retry.messageId ? prev.slice(0, -1) : prev);
       // The failed text was put back in the box for editing; retrying sends it, so clear that copy.
       if (!voice) setInput(current => current.trim() === retry.text.trim() ? '' : current);
-    } else if (!voice && !skipUserBubble) {
+    } else if (!voice && !skipUserBubble && !options?.overrideText) {
       setInput('');
     }
     clearActiveJob();
@@ -743,7 +743,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       if (taken.send && text && !mentionsKnown) {
         void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
       } else if (taken.text) {
-        setInput(taken.text);
+        setInput(cur => taken.text + cur);
       }
     }, 0);
     return () => window.clearTimeout(timer);
