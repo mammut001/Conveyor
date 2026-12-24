@@ -60,6 +60,8 @@ from handlers.chat_rules import (  # noqa: F401
     _DESTRUCTIVE_PHRASE_RE,
     _ZERO_WIDTH_RE,
     _normalize_request,
+    destructive_approval_arg,
+    is_bare_delete_confirmation,
     is_destructive_request,
     _TIME_SENSITIVE_RE,
     needs_agent,

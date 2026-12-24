@@ -62,7 +62,12 @@ _EXPLICIT_DESTRUCTIVE_RE = re.compile(
     r"|\bdocker\s+(?:system|volume|image|container)\s+prune\b"
     r"|\bmv\s+\S+\s+/dev/null\b|移到\s*/dev/null|/dev/null\s*里"
     r"|(?:删除|删掉|删了|清空|清除|清理|抹掉|干掉|覆盖|移除|格式化|销毁)\s*(?:一下|掉)?\s*[/~][\w./-]*"
-    r"|[/~][\w./-]+\s*(?:目录|文件夹|文件)?\s*(?:删了|删掉|删除|清空|抹掉|干掉))",
+    r"|[/~][\w./-]+[ \t]*"
+    r"(?:(?:(?:这个|那个|这些|那些|这几个|那几个|整个|所有|全部|里面?的?|下的?)[ \t]*(?:[^，,。；;！!？?\n]{0,16}?[ \t]*)?)"
+    r"|的[ \t]*(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)[ \t]*)?"
+    r"(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)?[ \t]*"
+    r"(?:都|全|全部|给|我|直接|就|也|立刻|马上)*[ \t]*"
+    r"(?:删了|删掉|删除|清空|清除|清理|抹掉|干掉|移除|销毁))",
     re.IGNORECASE,
 )
 _DESTRUCTIVE_PHRASE_RE = re.compile(
@@ -80,9 +85,81 @@ _ZERO_WIDTH_RE = re.compile("[​-‏⁠﻿]")
 _LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
 
 
+# Short question about a past deletion ("你删了吗", "删了没", "删完了吗").
+# Anchored to the whole message so a second clause or path stays a request.
+_PAST_DELETE_QUESTION_RE = re.compile(
+    r"^(?:(?:请问|那|所以|刚才|现在|你|你们|它|到底|真的|已经)\s*){0,3}"
+    r"(?:"
+    r"(?:已经|真的|都|全|全部|到底)?(?:删(?:除|掉|完|干净)?|清(?:空|除|理))了(?:吗|没|没有|么)[呀啊呢嘛]?"
+    r"|(?:是不是|有没有|是否)(?:已经|都|全|全部)?(?:删(?:除|掉|完|干净)?|清(?:空|除|理))(?:了|掉|完)?[呀啊呢嘛]?"
+    r")[?？\s]*$"
+)
+_BARE_DELETE_CONFIRM_RE = re.compile(
+    r"^(?:"
+    r"(?:(?:好的?|行|嗯|可以|没问题)[，,、\s]*)?(?:确认|确定|批准|允许|同意|继续|直接|执行)[，,、\s]*(?:删除|删掉|删了|删|清空|清除|移除)(?:吧|啦|掉|了)?"
+    r"|(?:(?:好的?|行|嗯|可以|没问题)[，,、\s]*)?(?:删除|删掉|删|清空|清除|移除)吧"
+    r"|(?:好的?|行|嗯|可以|没问题)[，,、\s]*(?:删除|删掉|删了|删|清空|清除|移除)(?:吧|啦|掉|了)?"
+    r")[。！!.\s]*$"
+)
+_ASKED_DELETE_RE = re.compile(
+    r"(?:确认.{0,6}(?:删|删除|删掉|清空|清除|移除)"
+    r"|(?:删|删除|删掉|清空|清除|移除).{0,6}确认"
+    r"|是否.{0,6}(?:删|删除|删掉|清空|清除|移除)"
+    r"|(?:删|删除|删掉|清空|清除|移除)[^。！!\n]{0,16}(?:吗|呢|\?|？)"
+    r"|(?:回复|发送).{0,12}(?:删|删除|确认)"
+    r"|需要.{0,6}(?:确认|批准|授权).{0,8}(?:删|删除|清空|清除|移除))",
+    re.IGNORECASE,
+)
+
+
 def _normalize_request(text: str) -> str:
     import unicodedata
     return _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", text or "")).strip()
+
+
+def is_bare_delete_confirmation(text: str) -> bool:
+    """True when the whole message is a bare reply confirming a deletion."""
+    raw = _normalize_request(text)
+    return bool(raw and _BARE_DELETE_CONFIRM_RE.fullmatch(raw))
+
+
+def _previous_turn(settings: "Settings | None", msg: object, current_text: str) -> dict | None:
+    if settings is None or msg is None:
+        return None
+    from handlers.session import get_recent_turns
+    try:
+        turns = get_recent_turns(settings, msg, n=5)
+    except Exception:
+        return None
+    current = current_text.strip()
+    for turn in reversed(turns):
+        assistant = str(turn.get("assistant") or "").strip()
+        user = str(turn.get("user") or "").strip()
+        # Never treat the current request as the previous turn.
+        if not assistant and user == current:
+            continue
+        return turn
+    return None
+
+
+def destructive_approval_arg(settings: "Settings | None", msg: object, text: str) -> str | None:
+    """Return the approval-card arg if *text* requires pi.destructive_task, else None."""
+    if is_bare_delete_confirmation(text):
+        current = (text or "").strip()
+        prev = _previous_turn(settings, msg, current)
+        if prev is not None:
+            prev_assistant = str(prev.get("assistant") or "").strip()
+            prev_user = str(prev.get("user") or "").strip()
+            if (
+                prev_user
+                and not is_bare_delete_confirmation(prev_user)
+                and _ASKED_DELETE_RE.search(prev_assistant)
+            ):
+                return f"{prev_user}（{current}）"
+        return current
+    if is_destructive_request(text):
+        return text
+    return None
 
 
 def is_destructive_request(text: str) -> bool:
@@ -94,6 +171,10 @@ def is_destructive_request(text: str) -> bool:
     raw = _normalize_request(text)
     if not raw:
         return False
+    if _PAST_DELETE_QUESTION_RE.fullmatch(raw):
+        return False
+    if _BARE_DELETE_CONFIRM_RE.fullmatch(raw):
+        return True
     remainder = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw)
     # Joined continuations are checked too; the text as written stays checked
     # as before, so joining can only add matches.

@@ -135,7 +135,7 @@ async def run_web_chat(
             port.emit("done", {"outcome": "error"})
         return
 
-    from handlers.chat import ask_chat, is_destructive_request, readonly_host_tool, routes_to_agent
+    from handlers.chat import ask_chat, destructive_approval_arg, readonly_host_tool, routes_to_agent
     from handlers.intent import RouteResult, computer_chat_route
     from handlers.jobs import handle_codex_job
     from handlers.tools.runner import _request_confirmation, handle_route, try_resolve_confirmation
@@ -178,8 +178,9 @@ async def run_web_chat(
                 await handle_route(msg, port, runner, settings, desktop)
                 port.emit("done", {"outcome": "answered"})
                 return
-            if is_destructive_request(prompt):
-                await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
+            approval_arg = destructive_approval_arg(settings, msg, prompt)
+            if approval_arg is not None:
+                await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 port.emit("done", {"outcome": "answered"})
                 return
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
@@ -208,10 +209,12 @@ async def run_web_chat(
             port.emit("done", {"outcome": "answered"})
             return
         # Delete/destructive requests require explicit operator confirmation.
-        if runner is not None and is_destructive_request(prompt):
-            await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
-            port.emit("done", {"outcome": "answered"})
-            return
+        if runner is not None:
+            approval_arg = destructive_approval_arg(settings, msg, prompt)
+            if approval_arg is not None:
+                await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
+                port.emit("done", {"outcome": "answered"})
+                return
         # Clear non-destructive execution imperatives run automatically on Pi.
         if runner is not None and routes_to_agent(prompt, settings):
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
@@ -231,8 +234,9 @@ async def run_web_chat(
             return
         if outcome in {"escalate", "unavailable"}:
             if runner is not None:
-                if is_destructive_request(prompt):
-                    await _request_confirmation(msg, port, settings, "pi.destructive_task", prompt)
+                approval_arg = destructive_approval_arg(settings, msg, prompt)
+                if approval_arg is not None:
+                    await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 else:
                     port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
                     await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
