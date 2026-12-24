@@ -112,6 +112,44 @@ async function install(page: Page, options: Options = {}) {
       if (state.supervisorStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
       return json({ repositories: state.repositories }, 200)
     }
+    if (path === '/api/supervisor/capabilities') {
+      if (state.supervisorStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      return json({
+        enabled: true,
+        coordinator: { executor: 'stepfun', model: 'step-2-16k' },
+        roles: {
+          analyst: { executor: 'claude', model: 'claude-3-7-sonnet', available: true },
+          implementer: { executor: 'codex', model: null, available: true },
+          reviewer: { executor: 'codex', model: 'o3-mini', available: true },
+        },
+        executors: [
+          { name: 'claude', label: 'Claude Code', available: true },
+          { name: 'codex', label: 'Codex CLI', available: true },
+        ],
+        deployment: { configured: false, can_start: false, reason: '尚未配置' },
+        source_machine: 'dev-workstation',
+      }, 200)
+    }
+    if (path === '/api/supervisor/deployments') {
+      if (state.supervisorStatus === 409) return json({ error: 'supervisor disabled', code: 'agent_supervisor_disabled' }, 409)
+      return json({ deployments: [], count: 0 }, 200)
+    }
+    if (/^\/api\/supervisor\/repositories\/[^/]+\/validation$/.test(path)) {
+      return json({ repo_id: path.split('/')[4], candidates: [], selected: [], source: 'repo', env_commands: [], effective: [] }, 200)
+    }
+    if (path === '/api/chat/history') {
+      return json({ session_id: new URL(req.url()).searchParams.get('session_id'), messages: [] }, 200)
+    }
+    if (/^\/api\/supervisor\/goals\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop()
+      const goal = (state.goals as Array<{ id?: string }>).find(g => g.id === id)
+      return json(goal ?? { error: 'not found' }, goal ? 200 : 404)
+    }
+    if (/^\/api\/supervisor\/tasks\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop()
+      const task = (state.tasks as Array<{ id?: string }>).find(t => t.id === id)
+      return json(task ?? { error: 'not found' }, task ? 200 : 404)
+    }
     return json({ error: `unhandled: ${req.method()} ${path}` }, 404)
   })
 
@@ -343,4 +381,115 @@ test('folds old failed rows behind a button while keeping today failed and old r
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await expect(list.getByRole('button', { name: '打开：十天前失败的改动' })).toBeVisible()
+})
+
+test('short work list keeps its natural height above a tall supervisor workspace', async ({ page }) => {
+  const { state } = await install(page, { supervisor: true })
+  state.jobs = []
+  state.goalsStatus = 200
+  state.supervisorStatus = 200
+  state.repositories = [
+    {
+      id: 'repo-1',
+      name: 'Conveyor',
+      path: '/srv/repos/conveyor',
+      source_machine: 'dev-workstation',
+      validation_source: 'repo',
+      archived_at: null,
+      worktrees: [
+        {
+          id: 'wt-1-main',
+          path: '/srv/repos/conveyor',
+          branch: 'main',
+          head: '8352f46a9c01',
+          is_main: true,
+          managed: false,
+          locked: false,
+          created_at: daysAgo(15),
+        },
+        {
+          id: 'wt-1-work',
+          path: '/srv/repos/conveyor-wt/feat-a',
+          branch: 'feat/a',
+          head: 'a1b2c3d4e5f6',
+          is_main: false,
+          managed: true,
+          locked: false,
+          created_at: daysAgo(1),
+          chat_session_id: 'web:web-console:wt-1-work',
+        },
+      ],
+    },
+  ]
+  const now = daysAgo(0)
+  const tenDaysAgo = daysAgo(10)
+  state.goals = [
+    {
+      id: 'goal-waiting-1',
+      title: '等我确认的新目标',
+      outcome: '确认方案后继续',
+      state: 'waiting_user',
+      repo_id: 'repo-1',
+      worktree_id: 'wt-1-work',
+      max_iterations: 6,
+      role_overrides: {},
+      question: '需要你确认：是否保留旧的兼容路径，还是直接删掉？\n请回复后继续下一步。',
+      summary: Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 条进展摘要：已完成相关模块排查并整理了改动范围。`).join('\n'),
+      stop_reason: '',
+      last_next_prompt: '',
+      iterations_used: 3,
+      created_at: now,
+      updated_at: now,
+      iterations: Array.from({ length: 6 }, (_, i) => ({
+        n: i + 1,
+        task_id: `task-iter-${i + 1}`,
+        prompt: `第 ${i + 1} 轮：检查并修复对应边界情况`,
+        decision: i === 5 ? 'ask_user' : 'continue',
+        decision_reason: `第 ${i + 1} 轮记录：自动检查结果和下一步建议。`,
+        started_at: daysAgo(0.5 - i * 0.05),
+        finished_at: daysAgo(0.49 - i * 0.05),
+        task_final_state: i === 5 ? 'waiting_user' : 'completed',
+        task_state: i === 5 ? 'waiting_user' : 'completed',
+        passed: i < 5,
+        round_title: `第 ${i + 1} 轮验证`,
+      })),
+    },
+  ]
+  state.tasks = Array.from({ length: 26 }, (_, i) => ({
+    id: `task-old-failed-${i}`,
+    state: 'failed',
+    goal: `十天前失败的任务 ${i + 1}`,
+    created_at: tenDaysAgo,
+    updated_at: tenDaysAgo,
+    metadata: { repo_id: 'repo-1', worktree_id: 'wt-1-work' },
+  }))
+
+  await page.goto('/#code')
+  const list = page.locator('.work-list')
+  const workspace = page.locator('.sup-workspace')
+  const toggle = list.getByRole('button', { name: '以前没做完的 26 个' })
+  await expect(list.locator('.work-item')).toHaveCount(1)
+  await expect(toggle).toBeVisible()
+  await expect(workspace).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Conveyor / feat/a' })).toBeVisible()
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const [listBox, toggleBox, wsBox, scroll] = await Promise.all([
+      list.boundingBox(),
+      toggle.boundingBox(),
+      workspace.boundingBox(),
+      list.evaluate(el => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      })),
+    ])
+    expect(listBox).not.toBeNull()
+    expect(toggleBox).not.toBeNull()
+    expect(wsBox).not.toBeNull()
+    expect(scroll.scrollHeight).toBeLessThanOrEqual(scroll.clientHeight + 1)
+    expect(toggleBox!.y).toBeGreaterThanOrEqual(listBox!.y - 1)
+    expect(toggleBox!.y + toggleBox!.height).toBeLessThanOrEqual(listBox!.y + listBox!.height + 1)
+    expect(wsBox!.height).toBeGreaterThanOrEqual(200)
+  }
 })

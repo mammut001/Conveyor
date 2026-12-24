@@ -367,6 +367,7 @@ test('sidebar tree scrolls instead of squeezing an open repo card with 8 worktre
   const submitBtn = openNode.getByRole('button', { name: '创建工作目录' })
   await checkNotSqueezed()
   await submitBtn.scrollIntoViewIfNeeded()
+  await expect(submitBtn).toHaveCSS('color', 'rgb(255, 255, 255)')
   await submitBtn.click()
 
   await expect.poll(() => fixture.createWorktreeCalls).toEqual(['repo-3'])
