@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import asyncio
 import logging
 import re
@@ -18,6 +19,7 @@ from .delivery import (
     _emit_plain_reply,
 )
 from .detection import (
+    _extract_project_description,
     detect_intent,
     detect_status_intent,
     is_activity_question,
@@ -236,6 +238,11 @@ async def resolve_intent_turn(
     if intent is None:
         return (False, "", None, "")
     if intent.kind == "create_project":
+        if not (intent.goal_text or "").strip():
+            intent = replace(
+                intent,
+                goal_text=_extract_project_description(raw, project_name=intent.project_name),
+            )
         reply_text, card = _handle_create_project_intent(settings, session_id, intent)
         return (True, reply_text, card, "")
     if intent.kind == "start_timed_goal":

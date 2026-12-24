@@ -110,6 +110,13 @@ class DetectIntentTests(unittest.TestCase):
             ("新建一个仓库，名为 billing-ui", "create_project", "billing-ui", None, None),
             ("创建一个叫 portal-web 的项目", "create_project", "portal-web", None, None),
             ("帮我建一个 Git 仓库 叫 demo_1", "create_project", "demo_1", None, None),
+            ("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomodoro", "create_project", "sim-pomodoro", None, "做一个番茄钟小网页"),
+            ("帮我建个新项目，做一个番茄钟小网页，叫 sim-pomodoro", "create_project", "sim-pomodoro", None, "做一个番茄钟小网页"),
+            ("帮我建个新项目，名字叫 abc", "create_project", "abc", None, ""),
+            ("帮我建一个新项目叫 abc", "create_project", "abc", None, ""),
+            ("帮我建新项目叫 abc", "create_project", "abc", None, ""),
+            ("帮我建个新项目，做一个叫番茄钟的小网页", "create_project", None, None, "做一个叫番茄钟的小网页"),
+            ("帮我建个新项目", "create_project", None, None, ""),
             ("新建项目 alpha", "create_project", "alpha", None, None),
             ("开一个新的代码库", "create_project", None, None, None),
             ("新建一个项目", "create_project", None, None, None),
@@ -147,6 +154,8 @@ class DetectIntentTests(unittest.TestCase):
             ("那你来迭代十个小时吧", "start_timed_goal", None, 600, ""),
             # --- negatives (questions, past tense, negations, general chat) ---
             ("怎么创建 repo？", None, None, None, None),
+            ("怎么新建一个项目？", None, None, None, None),
+            ("不要建个新项目，名字叫 abc", None, None, None, None),
             ("repo 是什么", None, None, None, None),
             ("迭代十个小时要花多少钱", None, None, None, None),
             ("我昨天迭代了十个小时", None, None, None, None),
@@ -1242,10 +1251,15 @@ class ChatIntentsDeciderTests(unittest.TestCase):
         )
 
         # 2. Two-message flow (decider picks create_project without name, then owner sends name).
-        with patch.object(
-            chat_intents.intent_decider,
-            "decide_intent",
-            return_value=Decision("create_project", 0.95, {"create_project": 0.95}, "gemini", 80),
+        from conveyor.agents.intents import turn as turn_mod
+
+        with (
+            patch.object(turn_mod, "detect_intent", return_value=None),
+            patch.object(
+                chat_intents.intent_decider,
+                "decide_intent",
+                return_value=Decision("create_project", 0.95, {"create_project": 0.95}, "gemini", 80),
+            ),
         ):
             handled_ask, ask_port = self._run("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomo-2")
         self.assertTrue(handled_ask)
@@ -1274,6 +1288,60 @@ class ChatIntentsDeciderTests(unittest.TestCase):
         self.assertEqual(
             gh_prefill_res["client_action"],
             {"type": "prefill_chat", "text": "在 gh-pomo 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+    def test_create_project_classify_fallback_keeps_description(self) -> None:
+        from conveyor.agents.intents import turn as turn_mod
+
+        raw = "帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomodoro"
+
+        async def name_only_classify(_text, _settings, model=None):
+            return chat_intents.Intent(kind="create_project", project_name="sim-pomodoro", goal_text="")
+
+        with (
+            patch.object(turn_mod, "detect_intent", return_value=None),
+            patch.object(turn_mod.intent_decider, "is_configured", return_value=False),
+            patch.object(turn_mod.intent_decider, "decide_intent", return_value=None),
+            patch.object(turn_mod, "classify_intent", side_effect=name_only_classify),
+        ):
+            handled, _reply, card, _notice = asyncio.run(
+                turn_mod.resolve_intent_turn(self.settings, self.session_id, raw)
+            )
+        self.assertTrue(handled)
+        self.assertIsNotNone(card)
+        prefill_btn = next(b for b in card["buttons"] if b["action"] == "prefill_timed_goal")
+        status, res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(
+            res["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomodoro 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+        # If classify_intent returns a non-empty description, keep it instead of overwriting.
+        async def model_desc_classify(_text, _settings, model=None):
+            return chat_intents.Intent(
+                kind="create_project",
+                project_name="sim-pomo-model",
+                goal_text="模型给出的描述",
+            )
+
+        with (
+            patch.object(turn_mod, "detect_intent", return_value=None),
+            patch.object(turn_mod.intent_decider, "is_configured", return_value=False),
+            patch.object(turn_mod.intent_decider, "decide_intent", return_value=None),
+            patch.object(turn_mod, "classify_intent", side_effect=model_desc_classify),
+        ):
+            handled2, _reply2, card2, _notice2 = asyncio.run(
+                turn_mod.resolve_intent_turn(self.settings, self.session_id, raw)
+            )
+        self.assertTrue(handled2)
+        self.assertIsNotNone(card2)
+        prefill_btn2 = next(b for b in card2["buttons"] if b["action"] == "prefill_timed_goal")
+        status2, res2 = chat_intents.execute_action(None, self.settings, prefill_btn2["id"])
+        self.assertEqual(status2, HTTPStatus.OK)
+        self.assertEqual(
+            res2["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomo-model 上持续改进 2 小时：模型给出的描述"},
         )
 
     def test_prefill_uses_duration_in_description_and_round_trips(self) -> None:

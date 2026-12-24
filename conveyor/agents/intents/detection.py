@@ -125,7 +125,7 @@ _STOP_NAME_TOKENS = frozenset({
 # Project creation regexes (ordered from most explicit to bare noun).
 _CREATE_PREFIX = r"(?:(?:帮我|给我|替我|麻烦|请你|请|我要|我想|来)\s*)*"
 _CREATE_VERB = r"(?:创建|新建|建立|建|开|初始化|搞|弄)"
-_CREATE_ART = r"(?:一个|个|一个新的|个新的|新的)?"
+_CREATE_ART = r"(?:(?:一个|个)?\s*(?:新的|新)|一个|个)?"
 _REPO_NOUN = r"(?:(?:GitHub|github)\s*)?(?:repo|repository|Git\s*仓库|git\s*仓库|仓库|项目|代码库)"
 _NAME_INTRO = r"(?:叫(?:做)?|名为|名称(?:为|是)|名字(?:叫|为|是)|named|called|name\s*[:=]?)"
 _NAME_TOKEN = r"[`\"'「『]?([^\s,，.。!！?？;；:：\"'`」』]+)[`\"'」』]?"
@@ -160,12 +160,14 @@ _EN_CREATE_PHRASE_RE = re.compile(
     rf"(?:^|\b){_EN_CREATE_PREFIX}(?:create|make|init(?:ialize)?|new)\s+{_EN_CREATE_ART}(?:github\s+)?(?:repo|repository|project)\b",
     re.IGNORECASE,
 )
+_ASCII_NAME_TOKEN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
+_ASCII_NAME_RE = re.compile(rf"^{_ASCII_NAME_TOKEN}$")
 _EXPLICIT_NAME_PHRASE_RE = re.compile(
     rf"(?:^|[，,;；:：\s])(?:名字(?:叫|为|是)|名称(?:为|是)|名为|named|called|name\s*[:=]?)\s*{_NAME_TOKEN}",
     re.IGNORECASE,
 )
 _CLAUSE_CALL_NAME_RE = re.compile(
-    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?[A-Za-z0-9][A-Za-z0-9._-]{{0,79}}[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
+    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?({_ASCII_NAME_TOKEN})[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
     re.IGNORECASE,
 )
 
@@ -417,6 +419,18 @@ def _extract_project_description(
     return cleaned
 
 
+def _extract_later_project_name(tail: str) -> str | None:
+    """Find an explicit ASCII project name in a later clause of a create message."""
+    if not tail:
+        return None
+    for pattern in (_EXPLICIT_NAME_PHRASE_RE, _CLAUSE_CALL_NAME_RE):
+        for match in pattern.finditer(tail):
+            candidate = _clean_project_candidate(match.group(1))
+            if candidate and _ASCII_NAME_RE.fullmatch(candidate):
+                return candidate
+    return None
+
+
 def _build_timed_goal_intent(
     raw: str,
     timed_match: re.Match[str],
@@ -477,6 +491,8 @@ def detect_intent(text: str) -> Intent | None:
                 candidate = _clean_project_candidate(grp)
                 if candidate:
                     break
+            if candidate is None:
+                candidate = _extract_later_project_name(raw[m.end():])
             return Intent(
                 kind="create_project",
                 project_name=candidate,
