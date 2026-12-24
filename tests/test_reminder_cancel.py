@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from channel.types import InboundMessage
+from conveyor.core.transcript_store import get_transcript_store, session_identity
 from conveyor.web.web_chat import WebChatPort, decide_tool_approval, run_web_chat
 from handlers.reminder_cancel import AGENT_REPLY, GROUP_REPLY, NO_OWNER_REPLY, handle_chat, resolve
 from handlers.session import append_turn, get_recent_turns
@@ -174,6 +175,16 @@ class ParserTest(_Base):
         self.assertEqual(port.replies, [GROUP_REPLY])
         self.assertIsNone(get_pending_for_context("ou_owner", "oc_1", "feishu"))
         self.assertEqual(self.status(rid), "pending")
+
+    async def test_feishu_reply_is_mirrored_to_the_transcript_store_once(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        settings = dataclasses.replace(self.settings, lark_allowed_open_id="ou_owner")
+        owner = InboundMessage(channel="feishu", operator_id="ou_owner", chat_id="oc_1", message_id="m1",
+                               text=f"取消提醒 {rid}", chat_type="p2p")
+        await handle_chat(owner, FakePort(), settings, None, owner.text)
+        rows = get_transcript_store(settings).messages(session_identity("feishu", "oc_1", "ou_owner"))
+        self.assertEqual([(r["role"], r["content"]) for r in rows],
+                         [("user", f"取消提醒 {rid}"), ("assistant", GROUP_REPLY)])
 
     async def test_feishu_numbered_form_from_someone_else_passes_through(self) -> None:
         rid = self.create("明天早上8点 交房租")
@@ -347,6 +358,15 @@ class TelegramFlowTest(_Base):
         await self._tg("取消")
         await self._tg("房租那个取消掉")
         self.assertEqual(get_pending_for_context(OWNER, "chat-1", "telegram").arg, str(rid))
+
+    async def test_card_is_mirrored_to_the_transcript_store_once(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        await self._tg(f"取消提醒 {rid}")
+        rows = get_transcript_store(self.settings).messages(session_identity("telegram", "chat-1", OWNER))
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["content"], f"取消提醒 {rid}")
+        self.assertEqual(rows[1]["kind"], "tool_result")
+        self.assertIn(f"已弹出确认卡：取消提醒 #{rid}", rows[1]["content"])
 
     async def test_card_and_typed_confirm_are_recorded_once(self) -> None:
         rid = self.create("明天早上8点 交房租")

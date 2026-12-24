@@ -122,8 +122,8 @@ def _is_owner(settings: Settings, msg: InboundMessage) -> bool:
 
 def _remember(settings: Settings, msg: InboundMessage, text: str, *, user_text: str, kind: str) -> None:
     from handlers.session import append_turn
-    # Session context only; the transcript store keeps its own rows.
-    append_turn(settings, msg, user_text, text, kind=kind, mirror_transcript=False)
+    # Web writes its own transcript rows (run_web_chat), so only other channels mirror here.
+    append_turn(settings, msg, user_text, text, kind=kind, mirror_transcript=msg.channel != "web")
 
 
 async def _answer(msg: InboundMessage, port: Any, settings: Settings, text: str, user_text: str) -> None:

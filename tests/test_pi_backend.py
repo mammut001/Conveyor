@@ -1735,6 +1735,41 @@ class PiToolTimeLimitTests(unittest.TestCase):
         for bad in (True, -5, 0, "soon", "nan", float("nan"), float("inf")):
             self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": bad}), 900.0, bad)
 
+    def test_search_limit_needs_only_searches_and_harmless_readers(self) -> None:
+        from runner.pi_agent import _tool_time_limit
+
+        run = Job("j", JobMode.RUN, "p", "unused")
+        search = 180.0
+        default = 900.0
+        # A search with harmless readers, redirections and &-free plumbing is still a search.
+        for command in (
+            'grep -rIl "x" /srv /root /home 2>/dev/null --exclude-dir=.git | head',
+            "cd /srv && find . -name '*.py' | wc -l",
+            "ls -d a b | head -50; grep -ril 'abc' /srv -s 2>/dev/null | head",
+            "ls -R /",
+            "grep x /srv >out.txt 2>&1",
+            "grep x /srv &>/dev/null",
+        ):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), search, command)
+        # Any other command in the line, or a find that deletes or runs things, means the normal limit.
+        for command in (
+            "npm test | grep fail",
+            "docker build . 2>&1 | tee log | grep Step",
+            "npm ci 2>&1 | grep -v warn",
+            "cargo build && du -sh target",
+            "find /srv/old -type f -delete",
+            "find /srv -name x -exec rm {} \\;",
+            "grep x /srv | xargs rm",
+            "grep x $(echo /srv)",
+            "grep x /srv; cat <<EOF\nhi\nEOF",
+            "grep 'unclosed /srv",
+        ):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), default, command)
+        # A deletion job never gets the search limit, not even for a plain search.
+        approved = Job("j", JobMode.RUN, "p", "unused", destructive_confirmed=True)
+        self.assertEqual(_tool_time_limit(approved, "bash", {"command": "grep -r x /srv"}), default)
+        self.assertEqual(_tool_time_limit(approved, "grep", {"pattern": "x"}), default)
+
 
 class PiProviderErrorTextTests(unittest.TestCase):
     def test_common_provider_errors_get_a_chinese_hint_and_keep_the_raw_text(self) -> None:

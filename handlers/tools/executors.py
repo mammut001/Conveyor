@@ -404,6 +404,7 @@ async def exec_pi_destructive_task(
     """Execute an operator-confirmed destructive/deletion task via PiBackend."""
     import asyncio
     from conveyor.core.action_result import ActionResult
+    from conveyor.core.redaction import truncate
     from runner.operators.run import LaneBusyError
     from runner.pi_agent import PiBackend
     from runner.types import JobMode, JobState
@@ -450,6 +451,10 @@ async def exec_pi_destructive_task(
     except LaneBusyError:
         # Another job took the lane after the approval check; nothing ran.
         result = ActionResult(PI_LANE_BUSY_RACE_TEXT, ok=False)
+    except Exception as exc:
+        # The job never started (for example the prompt is too long); nothing ran.
+        reason = truncate(str(exc) or type(exc).__name__, 200)
+        result = ActionResult(f"删除没有开始，没有删除任何东西。原因：{reason}", ok=False)
     else:
         while job.state == JobState.RUNNING:
             await asyncio.sleep(0.25)

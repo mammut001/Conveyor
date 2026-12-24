@@ -864,6 +864,24 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0]["kind"], "codex")
 
+    async def test_start_error_is_a_failure_that_says_nothing_was_deleted_and_is_recorded_once(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.session import get_recent_turns
+
+        pending = self._pending()
+        secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+        with self._patch_start(error=ValueError(f"prompt too long, key {secret}")), \
+                patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["executed"])
+        self.assertTrue(result["result"].startswith("删除没有开始，没有删除任何东西。原因：prompt too long"))
+        self.assertNotIn(secret, result["result"])
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+
     async def test_lane_race_is_a_failure_and_is_recorded_once(self) -> None:
         from unittest.mock import patch
         from channel.types import InboundMessage
