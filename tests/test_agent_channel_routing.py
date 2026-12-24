@@ -124,6 +124,34 @@ class ChannelRoutingTests(unittest.IsolatedAsyncioTestCase):
         old = build_history({"messages": [{"role": "user", "content": "old"}]})
         self.assertNotIn("origin_channel", old[0])
 
+    async def test_mirrored_transcript_uses_transcript_text_not_session_note(self):
+        from conveyor.agents import agent_conversations as conversations
+        from conveyor.core.transcript_store import session_identity
+        from handlers.session import append_turn, get_recent_turns
+        for channel in ("telegram", "feishu"):
+            with self.subTest(channel=channel):
+                msg = self.msg("卡片测试", channel)
+                routing.bind(self.settings, msg, "Finance")
+                web = next(row for row in conversations.list_for_entry(self.settings, msg)
+                           if row["origin_channel"] == "web")
+                conversations.select(self.settings, msg, web["id"])
+                note = "[已发按钮卡，还没点：开始 / 取消]\n准备开始"
+                with ac.bind(ac.resolve(self.settings, channel, msg.chat_id, msg.operator_id)):
+                    append_turn(
+                        self.settings, msg, "帮我开始", note,
+                        kind="action_card", transcript_text="准备开始",
+                    )
+                    turns = get_recent_turns(self.settings, msg)
+                    self.assertEqual(turns[-1]["assistant"], note)
+                physical = get_transcript_store(self.settings).last_message(
+                    session_identity(msg.channel, msg.chat_id, msg.operator_id)
+                )
+                self.assertEqual(physical["content"], "准备开始")
+                routed = get_transcript_store(self.settings).last_message(
+                    session_id_for(self.finance["id"])
+                )
+                self.assertEqual(routed["content"], "准备开始")
+
     async def test_flag_off_does_not_bind_or_route(self):
         with patch.dict(os.environ,{"CONVEYOR_AGENT_CHANNEL_ROUTING":"0"}):
             self.assertFalse(routing.enabled(self.settings))

@@ -294,7 +294,9 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         rows = self._transcript_rows(self.settings, msg)
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["content"], req_text)
-        self.assertTrue(rows[1]["content"].startswith("[已发按钮卡，还没点：开始"))
+        self.assertNotIn("已发按钮卡", rows[1]["content"])
+        self.assertNotIn("还没点", rows[1]["content"])
+        self.assertIn("准备在 todo-app", rows[1]["content"])
         self.assertEqual(rows[1]["kind"], "action_card")
 
         ctx = build_context_prompt(self.settings, msg)
@@ -348,7 +350,9 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turns), 2)
         self.assertIn("还没点", turns[1]["assistant"])
         rows = self._transcript_rows(self.settings, msg)
-        self.assertIn("还没点", rows[3]["content"])
+        self.assertNotIn("已发按钮卡", rows[3]["content"])
+        self.assertNotIn("还没点", rows[3]["content"])
+        self.assertEqual(rows[3]["content"], sent_text)
 
     async def test_refusals_and_failed_stop_record_nothing(self) -> None:
         msg = self._tg("")
@@ -443,6 +447,12 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turns), 1)
         self.assertIn("1. 开始", turns[0]["assistant"])
         self.assertIn("失效", turns[0]["assistant"])
+        rows = self._transcript_rows(settings, msg)
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertNotIn("已发数字选项", rows[1]["content"])
+        self.assertNotIn("还没选", rows[1]["content"])
+        self.assertNotIn("失效", rows[1]["content"])
+        self.assertIn("准备在 todo-app", rows[1]["content"])
 
         await chat_intents_phone.maybe_handle(self._fs("1"), FakePort(), settings, "1")
         turns = get_recent_turns(settings, msg)
