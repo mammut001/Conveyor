@@ -47,6 +47,21 @@ _NEGATED_DESTRUCTIVE_SPAN_RE = re.compile(
     r".*?(?=[，,。；;！!？?\n]|然后|再|并且|\band then\b|\bthen\b|$)",
     re.IGNORECASE,
 )
+_PATH_MODIFIER = r"(?:这个|那个|这些|那些|这几个|那几个|整个|所有|全部|里面?的?|下的?)"
+_PATH_NOUN = r"(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)"
+# Expects runs of spaces/tabs collapsed first so optional gaps never multiply.
+_PATH_CLAUSE = (
+    rf"(?: ?{_PATH_MODIFIER}(?: ?[^，,。；;！!？?\n]{{1,16}})?| ?的 ?{_PATH_NOUN})?"
+    rf"(?: ?{_PATH_NOUN})?"
+    r"(?: ?(?:全部|都|全|给|我|直接|就|也|立刻|马上)){0,6}"
+    r" ?"
+)
+_OLD_PATH_VERBS = r"(?:删了|删掉|删除|清空|抹掉|干掉)"
+_NEW_PATH_VERBS = r"(?:清除|清理|移除|销毁)"
+# Verbs added on this branch require a real path start (not inside a word,
+# date or URL) and must not be followed by a noun/attributive particle.
+_NEW_VERB_NO_FOLLOW_NOUN = r"(?! ?(?:脚本|工具|方法|策略|计划|方案|文档|指南|教程|的))"
+
 # Commands and command-like phrasings that are destructive on their own. They
 # count even inside a question ("rm -rf /srv/data 然后告诉我为什么…").
 _EXPLICIT_DESTRUCTIVE_RE = re.compile(
@@ -62,12 +77,8 @@ _EXPLICIT_DESTRUCTIVE_RE = re.compile(
     r"|\bdocker\s+(?:system|volume|image|container)\s+prune\b"
     r"|\bmv\s+\S+\s+/dev/null\b|移到\s*/dev/null|/dev/null\s*里"
     r"|(?:删除|删掉|删了|清空|清除|清理|抹掉|干掉|覆盖|移除|格式化|销毁)\s*(?:一下|掉)?\s*[/~][\w./-]*"
-    r"|[/~][\w./-]+[ \t]*"
-    r"(?:(?:(?:这个|那个|这些|那些|这几个|那几个|整个|所有|全部|里面?的?|下的?)[ \t]*(?:[^，,。；;！!？?\n]{0,16}?[ \t]*)?)"
-    r"|的[ \t]*(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)[ \t]*)?"
-    r"(?:目录|文件夹|文件|数据|日志|缓存|备份|镜像|容器|配置|东西|内容|项目|记录)?[ \t]*"
-    r"(?:都|全|全部|给|我|直接|就|也|立刻|马上)*[ \t]*"
-    r"(?:删了|删掉|删除|清空|清除|清理|抹掉|干掉|移除|销毁))",
+    r"|[/~][\w./-]+" + _PATH_CLAUSE + _OLD_PATH_VERBS
+    + r"|(?<![\w:/.-])[/~][\w./-]+" + _PATH_CLAUSE + _NEW_PATH_VERBS + _NEW_VERB_NO_FOLLOW_NOUN + r")",
     re.IGNORECASE,
 )
 _DESTRUCTIVE_PHRASE_RE = re.compile(
@@ -81,8 +92,13 @@ _DESTRUCTIVE_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _ZERO_WIDTH_RE = re.compile("[​-‏⁠﻿]")
+_HSPACE_RUN_RE = re.compile(r"[ \t]+")
 # A shell line continuation ("git push … \" then a newline) is one command line.
 _LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
+
+AMBIGUOUS_DELETE_REPLY = "不确定你要删的是哪个。请发「删除 <完整路径>」，我会弹出确认卡。"
+_ORDINARY_ASSISTANT_KINDS = frozenset({"chat", "codex", ""})
+_CANCELLED_PREFIXES = ("已取消", "已拒绝")
 
 
 # Short question about a past deletion ("你删了吗", "删了没", "删完了吗").
@@ -123,43 +139,88 @@ def is_bare_delete_confirmation(text: str) -> bool:
     return bool(raw and _BARE_DELETE_CONFIRM_RE.fullmatch(raw))
 
 
-def _previous_turn(settings: "Settings | None", msg: object, current_text: str) -> dict | None:
+def _previous_delete_request_arg(
+    settings: "Settings | None",
+    msg: object,
+    current_text: str,
+) -> str | None:
     if settings is None or msg is None:
         return None
-    from handlers.session import get_recent_turns
     try:
-        turns = get_recent_turns(settings, msg, n=5)
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.tools.confirm import is_cancellation_text, is_confirmation_text
+
+        channel = str(getattr(msg, "channel", "") or "")
+        chat_id = str(getattr(msg, "chat_id", "") or "")
+        operator_id = str(getattr(msg, "operator_id", "") or "")
+        session_id = session_identity(channel, chat_id, operator_id)
+        messages = list(get_transcript_store(settings).recent_messages(session_id, limit=10))
     except Exception:
         return None
-    current = current_text.strip()
-    for turn in reversed(turns):
-        assistant = str(turn.get("assistant") or "").strip()
-        user = str(turn.get("user") or "").strip()
-        # Never treat the current request as the previous turn.
-        if not assistant and user == current:
-            continue
-        return turn
-    return None
+    current = (current_text or "").strip()
+    # Web chat calls persist_request before routing, so the current message is already last.
+    if (
+        messages
+        and messages[-1].get("role") == "user"
+        and str(messages[-1].get("content") or "").strip() == current
+    ):
+        messages.pop()
+    if len(messages) < 2:
+        return None
+    assistant_msg = messages[-1]
+    user_msg = messages[-2]
+    if assistant_msg.get("role") != "assistant" or user_msg.get("role") != "user":
+        return None
+    if str(assistant_msg.get("kind") or "") not in _ORDINARY_ASSISTANT_KINDS:
+        return None
+    prev_assistant = str(assistant_msg.get("content") or "").strip()
+    if not prev_assistant or prev_assistant.startswith(_CANCELLED_PREFIXES):
+        return None
+    if not _ASKED_DELETE_RE.search(prev_assistant):
+        return None
+    prev_user = str(user_msg.get("content") or "").strip()
+    if (
+        not prev_user
+        or is_confirmation_text(prev_user)
+        or is_cancellation_text(prev_user)
+        or is_bare_delete_confirmation(prev_user)
+    ):
+        return None
+    return f"{prev_user}（{current}）"
+
+
+def destructive_approval_or_reply(
+    settings: "Settings | None",
+    msg: object,
+    text: str,
+) -> tuple[str | None, str | None]:
+    """Return (card_arg, None), (None, reply_text), or (None, None)."""
+    if is_bare_delete_confirmation(text):
+        if msg is not None:
+            from handlers.tools.confirm import get_pending_for_context
+
+            operator_id = str(getattr(msg, "operator_id", "") or "")
+            chat_id = str(getattr(msg, "chat_id", "") or "")
+            channel = str(getattr(msg, "channel", "") or "")
+            if operator_id and chat_id and channel:
+                pending = get_pending_for_context(operator_id, chat_id, channel)
+                if pending is not None and pending.tool_name == "pi.destructive_task":
+                    if pending.arg.strip():
+                        return pending.arg, None
+                    return None, AMBIGUOUS_DELETE_REPLY
+        card_arg = _previous_delete_request_arg(settings, msg, text)
+        if card_arg is not None:
+            return card_arg, None
+        return None, AMBIGUOUS_DELETE_REPLY
+    if is_destructive_request(text):
+        return text, None
+    return None, None
 
 
 def destructive_approval_arg(settings: "Settings | None", msg: object, text: str) -> str | None:
     """Return the approval-card arg if *text* requires pi.destructive_task, else None."""
-    if is_bare_delete_confirmation(text):
-        current = (text or "").strip()
-        prev = _previous_turn(settings, msg, current)
-        if prev is not None:
-            prev_assistant = str(prev.get("assistant") or "").strip()
-            prev_user = str(prev.get("user") or "").strip()
-            if (
-                prev_user
-                and not is_bare_delete_confirmation(prev_user)
-                and _ASKED_DELETE_RE.search(prev_assistant)
-            ):
-                return f"{prev_user}（{current}）"
-        return current
-    if is_destructive_request(text):
-        return text
-    return None
+    card_arg, _ = destructive_approval_or_reply(settings, msg, text)
+    return card_arg
 
 
 def is_destructive_request(text: str) -> bool:
@@ -175,10 +236,10 @@ def is_destructive_request(text: str) -> bool:
         return False
     if _BARE_DELETE_CONFIRM_RE.fullmatch(raw):
         return True
-    remainder = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw)
+    remainder = _HSPACE_RUN_RE.sub(" ", _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", raw))
     # Joined continuations are checked too; the text as written stays checked
     # as before, so joining can only add matches.
-    joined = _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw))
+    joined = _HSPACE_RUN_RE.sub(" ", _NEGATED_DESTRUCTIVE_SPAN_RE.sub(" ", _LINE_CONTINUATION_RE.sub(" ", raw)))
     flat = " ".join(joined.split())
     if any(_EXPLICIT_DESTRUCTIVE_RE.search(text) for text in (remainder, joined, flat)):
         return True

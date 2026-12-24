@@ -6,7 +6,12 @@ import logging
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.config import Settings
 from handlers.tools.audit import audit_tool_event
-from handlers.tools.confirm import create_pending, pop_pending, PendingToolAction
+from handlers.tools.confirm import (
+    create_pending,
+    get_pending_for_context,
+    pop_pending,
+    PendingToolAction,
+)
 from handlers.tools.registry import get_tool
 from handlers.tools.tool_policy import _danger_label, _memory_blocked
 
@@ -80,6 +85,16 @@ async def _request_confirmation(
         if not tg_pres.validate_route_target(settings, arg):
             await port.reply(msg, "无法转交任务：目标 Agent 不存在或已归档。")
             return
+    if tool_name == "pi.destructive_task":
+        existing = get_pending_for_context(msg.operator_id, msg.chat_id, msg.channel)
+        if existing is not None and existing.tool_name == tool_name and existing.arg == arg:
+            # Replace instead of leaving a second open pending card for the same confirmation.
+            pop_pending(existing.token)
+            try:
+                from conveyor.channels import approval_relay
+                approval_relay.mark_local(settings, existing.token, "cancelled")
+            except Exception:
+                logger.debug("Failed to cancel replaced approval in relay", exc_info=True)
     pending = create_pending(
         tool_name=tool_name,
         arg=arg,

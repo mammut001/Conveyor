@@ -165,7 +165,7 @@ async def run_web_chat(
             _record_console_turn(settings, msg, prompt, port)
         port.emit("done", {"outcome": outcome})
 
-    from handlers.chat import ask_chat, destructive_approval_arg, readonly_host_tool, routes_to_agent
+    from handlers.chat import ask_chat, destructive_approval_or_reply, readonly_host_tool, routes_to_agent
     from handlers.intent import RouteResult, computer_chat_route
     from handlers.jobs import handle_codex_job
     from handlers.tools.runner import _request_confirmation, handle_route, try_resolve_confirmation
@@ -214,7 +214,11 @@ async def run_web_chat(
                 await handle_route(msg, port, runner, settings, desktop)
                 _finish("answered")
                 return
-            approval_arg = destructive_approval_arg(settings, msg, prompt)
+            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                _finish("answered")
+                return
             if approval_arg is not None:
                 await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 _finish("answered")
@@ -246,7 +250,11 @@ async def run_web_chat(
             return
         # Delete/destructive requests require explicit operator confirmation.
         if runner is not None:
-            approval_arg = destructive_approval_arg(settings, msg, prompt)
+            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                _finish("answered")
+                return
             if approval_arg is not None:
                 await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 _finish("answered")
@@ -270,7 +278,11 @@ async def run_web_chat(
             return
         if outcome in {"escalate", "unavailable"}:
             if runner is not None:
-                approval_arg = destructive_approval_arg(settings, msg, prompt)
+                approval_arg, reply_text = destructive_approval_or_reply(settings, msg, prompt)
+                if reply_text is not None:
+                    await port.reply(msg, reply_text)
+                    _finish("answered")
+                    return
                 ran_job = approval_arg is None
                 if approval_arg is not None:
                     await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
@@ -359,11 +371,17 @@ async def decide_tool_approval(
         not already_recorded
         and not str(pending.chat_id or "").startswith("supwt-")
         and safe_result
-        and (status == "rejected" or (status == "accepted" and executed))
+        and status in ("accepted", "rejected")
     ):
         try:
             from handlers.session import append_turn
-            append_turn(settings, msg, msg.text, safe_result, kind="tool_result", mirror_transcript=False)
+            arg_text = pending.arg.strip()
+            user_label = (
+                f"{msg.text}：{pending.tool_name} {arg_text}"
+                if arg_text
+                else f"{msg.text}：{pending.tool_name}"
+            )
+            append_turn(settings, msg, user_label, safe_result, kind="tool_result", mirror_transcript=False)
         except Exception:
             logger.debug("Failed to bridge decided approval to session context", exc_info=True)
 

@@ -49,6 +49,20 @@ NOT_DESTRUCTIVE = [
     # ordinary multi-line requests about git and files
     "帮我看一下 git diff\n然后 git status 看看有没有改动", "git log --oneline \\\n  -n 5",
     "读一下 /srv/app 的配置\n然后列出 logs 目录的内容",
+    # False alarms for verbs added on this branch (inside word/date/URL or followed by noun/的)
+    "怎么做 CPU/内存清理",
+    "备份/恢复和清理有什么区别",
+    "介绍一下 iOS/安卓缓存清理的方法",
+    "写个 Python/Shell 清理脚本",
+    "每周/每月清理一次冰箱",
+    "今天12/24 清理了冰箱，记一下",
+    "看看 /var/log 下的日志清理脚本",
+    "看看 /var/log 下的日志清理工具",
+    "看看 /var/log 下的日志清理方法",
+    "看看 /var/log 下的日志清理策略",
+    "看看 /var/log 下的日志清理计划",
+    "看看 /var/log 下的日志清理的说明",
+    "帮我总结 https://example.com/post 里关于日志清理的内容",
 ]
 
 
@@ -199,6 +213,11 @@ class DeleteChatFlowTests(unittest.TestCase):
             "把 /srv/a 里面的缓存清理一下",
             "把 /srv/a 的文件移除",
             "把 /srv/a/b\n这个文件夹删了",
+            "把 /var/log 下的日志清理掉",
+            "/srv/a 清理一下",
+            "把 /srv/a 清除一下",
+            "/srv/a 移除",
+            "把 /srv/a 销毁掉",
         ):
             with self.subTest(text=text):
                 self.assertTrue(is_destructive_request(text))
@@ -263,6 +282,23 @@ class DeleteChatFlowTests(unittest.TestCase):
         self.assertIn("never promise", unconfirmed)
         self.assertNotIn("「删除 <full path>」", confirmed)
 
+    def test_destructive_regex_stays_linear_on_adversarial_inputs(self) -> None:
+        import time
+
+        cases = (
+            ("srv_spaces", "看看 /srv/data" + " " * 5000 + "x"),
+            ("this_spaces", "/a 这个" + " " * 5000 + "x"),
+            ("padded_lines", "\n".join("/srv/data/file.txt".ljust(200) for _ in range(200))),
+            ("many_du", "/a" + "都" * 5000),
+            ("repeat_20kb", "/srv/a/b " * 2500),
+        )
+        for name, text in cases:
+            with self.subTest(name=name):
+                t0 = time.perf_counter()
+                self.assertFalse(is_destructive_request(text))
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.2, f"{name} took {elapsed:.3f}s")
+
 
 class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
     def _drain(self, q):
@@ -293,15 +329,22 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
         import tempfile
         from pathlib import Path
         from channel.types import InboundMessage
-        from handlers.session import append_turn
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.tools.confirm import clear_all_pending
         from tests.test_pi_backend import _make_settings
 
+        clear_all_pending()
         with tempfile.TemporaryDirectory() as raw:
             settings = _make_settings(Path(raw))
-            msg = InboundMessage(channel="web", operator_id="web-console", chat_id="c1", message_id="m1", text="确认删除")
-            append_turn(settings, msg, "把 /srv/a 这个文件夹删了", '请回复"确认删除"，我就执行', mirror_transcript=False)
+            store = get_transcript_store(settings)
+            sid = session_identity("web", "c1", "web-console")
             for reply in ("确认删除", "确认，删吧", "删吧"):
                 with self.subTest(reply=reply):
+                    clear_all_pending()
+                    store.append_turn(
+                        sid, "把 /srv/a 这个文件夹删了", '请回复"确认删除"，我就执行',
+                        channel="web", operator_id="web-console", source_chat_id="c1", kind="chat",
+                    )
                     m = InboundMessage(channel="web", operator_id="web-console", chat_id="c1", message_id="m2", text=reply)
                     events, jobs = await self._run_web(settings, m, reply)
                     self.assertEqual(jobs, [])
@@ -309,38 +352,206 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(approvals), 1)
                     self.assertEqual(approvals[0]["tool_name"], "pi.destructive_task")
                     self.assertEqual(approvals[0]["arg"], f"把 /srv/a 这个文件夹删了（{reply}）")
+        clear_all_pending()
 
-            # Trailing incomplete record for the current request must not mask the previous turn.
-            append_turn(settings, msg, "确认删除", "", mirror_transcript=False)
-            events, jobs = await self._run_web(settings, msg, "确认删除")
-            self.assertEqual(jobs, [])
-            approvals = [d for e, d in events if e == "approval"]
-            self.assertEqual(approvals[0]["arg"], "把 /srv/a 这个文件夹删了（确认删除）")
-
-    async def test_web_chat_bare_confirm_without_matching_history_uses_message(self) -> None:
+    async def test_web_chat_bare_confirm_uses_full_transcript_text(self) -> None:
         import tempfile
         from pathlib import Path
         from channel.types import InboundMessage
-        from handlers.session import append_turn
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.tools.confirm import clear_all_pending
         from tests.test_pi_backend import _make_settings
 
+        clear_all_pending()
         with tempfile.TemporaryDirectory() as raw:
             settings = _make_settings(Path(raw))
+            store = get_transcript_store(settings)
+            # Request > 300 chars whose last sentence excludes a directory.
+            sid1 = session_identity("web", "long-req", "web-console")
+            long_req = "把 /srv/a 下面过期的缓存文件清理掉。" + "补充说明：" * 65 + "不要删除 /srv/a/keep。"
+            self.assertGreater(len(long_req), 300)
+            store.append_turn(
+                sid1, long_req, "确定要删除吗？",
+                channel="web", operator_id="web-console", source_chat_id="long-req", kind="chat",
+            )
+            m1 = InboundMessage(channel="web", operator_id="web-console", chat_id="long-req", message_id="m1", text="确认删除")
+            events, jobs = await self._run_web(settings, m1, "确认删除")
+            self.assertEqual(jobs, [])
+            approvals = [d for e, d in events if e == "approval"]
+            self.assertEqual(len(approvals), 1)
+            self.assertIn("不要删除 /srv/a/keep。", approvals[0]["arg"])
+
+            # Answer of 400 chars ending with the confirmation question.
+            clear_all_pending()
+            sid2 = session_identity("web", "long-ans", "web-console")
+            long_ans = "检查结果如下：" + "详情记录" * 100 + "确认删除吗？"
+            self.assertGreaterEqual(len(long_ans), 400)
+            store.append_turn(
+                sid2, "把 /srv/c 删掉", long_ans,
+                channel="web", operator_id="web-console", source_chat_id="long-ans", kind="chat",
+            )
+            m2 = InboundMessage(channel="web", operator_id="web-console", chat_id="long-ans", message_id="m2", text="确认删除")
+            events, jobs = await self._run_web(settings, m2, "确认删除")
+            self.assertEqual(jobs, [])
+            approvals = [d for e, d in events if e == "approval"]
+            self.assertEqual(len(approvals), 1)
+            self.assertEqual(approvals[0]["arg"], "把 /srv/c 删掉（确认删除）")
+        clear_all_pending()
+
+    async def test_web_chat_bare_confirm_prefers_open_pending_and_handles_expiry_and_reject(self) -> None:
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.chat_rules import AMBIGUOUS_DELETE_REPLY
+        from handlers.tools.confirm import (
+            clear_all_pending,
+            count_pending_for_context,
+            get_pending_for_context,
+        )
+        from tests.test_pi_backend import _make_settings
+
+        clear_all_pending()
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _make_settings(Path(raw))
+            store = get_transcript_store(settings)
+            sid = session_identity("web", "open-card", "web-console")
+            store.append_turn(
+                sid, "把 /srv/a 这个文件夹删了", "确定要删除这个文件夹吗？",
+                channel="web", operator_id="web-console", source_chat_id="open-card", kind="chat",
+            )
+            m_b = InboundMessage(channel="web", operator_id="web-console", chat_id="open-card", message_id="m1", text="删除 /srv/b")
+            events_b, jobs_b = await self._run_web(settings, m_b, m_b.text)
+            self.assertEqual(jobs_b, [])
+            self.assertEqual(len([d for e, d in events_b if e == "approval"]), 1)
+
+            # Case a: open pending for /srv/b wins over /srv/a history, leaving only 1 open card.
+            m_c = InboundMessage(channel="web", operator_id="web-console", chat_id="open-card", message_id="m2", text="确认删除")
+            events_c, jobs_c = await self._run_web(settings, m_c, m_c.text)
+            self.assertEqual(jobs_c, [])
+            approvals = [d for e, d in events_c if e == "approval"]
+            self.assertEqual(len(approvals), 1)
+            self.assertEqual(approvals[0]["arg"], "删除 /srv/b")
+            self.assertNotIn("/srv/a", approvals[0]["arg"])
+            self.assertEqual(count_pending_for_context("web-console", "open-card", "web"), 1)
+
+            # After that card expires -> case c (no card, reply asks for path).
+            pending = get_pending_for_context("web-console", "open-card", "web")
+            self.assertIsNotNone(pending)
+            pending.created_at = time.time() - pending.ttl_seconds - 10
+            m_exp = InboundMessage(channel="web", operator_id="web-console", chat_id="open-card", message_id="m3", text="确认删除")
+            events_exp, jobs_exp = await self._run_web(settings, m_exp, m_exp.text)
+            self.assertEqual(jobs_exp, [])
+            self.assertFalse(any(e == "approval" for e, _ in events_exp))
+            msgs_exp = [d["text"] for e, d in events_exp if e == "message"]
+            self.assertEqual(msgs_exp, [AMBIGUOUS_DELETE_REPLY])
+
+            # Reject by button -> 确认删除 gives case c.
+            clear_all_pending()
+            sid_btn = session_identity("web", "reject-btn", "web-console")
+            store.append_turn(
+                sid_btn, "把 /srv/a 删了", "确定要删吗？",
+                channel="web", operator_id="web-console", source_chat_id="reject-btn", kind="chat",
+            )
+            m_btn = InboundMessage(channel="web", operator_id="web-console", chat_id="reject-btn", message_id="m1", text="删除 /srv/b")
+            await self._run_web(settings, m_btn, m_btn.text)
+            pending_btn = get_pending_for_context("web-console", "reject-btn", "web")
+            self.assertIsNotNone(pending_btn)
+            with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+                await decide_tool_approval(pending_btn, False, settings)
+            m_btn_c = InboundMessage(channel="web", operator_id="web-console", chat_id="reject-btn", message_id="m2", text="确认删除")
+            events_btn, jobs_btn = await self._run_web(settings, m_btn_c, m_btn_c.text)
+            self.assertEqual(jobs_btn, [])
+            self.assertFalse(any(e == "approval" for e, _ in events_btn))
+            self.assertEqual([d["text"] for e, d in events_btn if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+
+            # Reject by typed 取消 -> 确认删除 gives case c.
+            clear_all_pending()
+            sid_txt = session_identity("web", "reject-txt", "web-console")
+            store.append_turn(
+                sid_txt, "把 /srv/a 删了", "确定要删吗？",
+                channel="web", operator_id="web-console", source_chat_id="reject-txt", kind="chat",
+            )
+            m_txt = InboundMessage(channel="web", operator_id="web-console", chat_id="reject-txt", message_id="m1", text="删除 /srv/b")
+            await self._run_web(settings, m_txt, m_txt.text)
+            m_cancel = InboundMessage(channel="web", operator_id="web-console", chat_id="reject-txt", message_id="m2", text="取消")
+            with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+                await self._run_web(settings, m_cancel, m_cancel.text)
+            m_txt_c = InboundMessage(channel="web", operator_id="web-console", chat_id="reject-txt", message_id="m3", text="确认删除")
+            events_txt, jobs_txt = await self._run_web(settings, m_txt_c, m_txt_c.text)
+            self.assertEqual(jobs_txt, [])
+            self.assertFalse(any(e == "approval" for e, _ in events_txt))
+            self.assertEqual([d["text"] for e, d in events_txt if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+        clear_all_pending()
+
+    async def test_web_chat_bare_confirm_without_matching_history_replies_ambiguous(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.chat_rules import AMBIGUOUS_DELETE_REPLY
+        from handlers.tools.confirm import clear_all_pending
+        from tests.test_pi_backend import _make_settings
+
+        clear_all_pending()
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _make_settings(Path(raw))
+            store = get_transcript_store(settings)
             # No history at all.
             m_empty = InboundMessage(channel="web", operator_id="web-console", chat_id="empty", message_id="m1", text="确认删除")
             events, jobs = await self._run_web(settings, m_empty, "确认删除")
             self.assertEqual(jobs, [])
-            approvals = [d for e, d in events if e == "approval"]
-            self.assertEqual(approvals[0]["arg"], "确认删除")
+            self.assertFalse(any(e == "approval" for e, _ in events))
+            self.assertEqual([d["text"] for e, d in events if e == "message"], [AMBIGUOUS_DELETE_REPLY])
 
             # Unrelated previous turn must not be attached.
+            sid_other = session_identity("web", "other", "web-console")
             m_other = InboundMessage(channel="web", operator_id="web-console", chat_id="other", message_id="m1", text="确认删除")
-            append_turn(settings, m_other, "把 /srv/a 删了", '请回复"确认删除"，我就执行', mirror_transcript=False)
-            append_turn(settings, m_other, "今天天气怎么样", "今天晴天", mirror_transcript=False)
+            store.append_turn(
+                sid_other, "把 /srv/a 删了", '请回复"确认删除"，我就执行',
+                channel="web", operator_id="web-console", source_chat_id="other", kind="chat",
+            )
+            store.append_turn(
+                sid_other, "今天天气怎么样", "今天晴天",
+                channel="web", operator_id="web-console", source_chat_id="other", kind="chat",
+            )
             events, jobs = await self._run_web(settings, m_other, "确认删除")
             self.assertEqual(jobs, [])
-            approvals = [d for e, d in events if e == "approval"]
-            self.assertEqual(approvals[0]["arg"], "确认删除")
+            self.assertFalse(any(e == "approval" for e, _ in events))
+            self.assertEqual([d["text"] for e, d in events if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+
+            # Non-ordinary assistant kinds, cancelled text, control-word user, and store error -> case c.
+            for idx, (user_t, asst_t, kind) in enumerate((
+                ("把 /srv/a 删了", "出错了：确认删除吗？", "error"),
+                ("把 /srv/a 删了", "请确认删除吗？", "notice"),
+                ("把 /srv/a 删了", "⚠️ 确认删除吗？", "tool_approval"),
+                ("把 /srv/a 删了", "已取消：确认删除", "chat"),
+                ("把 /srv/a 删了", "已拒绝：确认删除", "chat"),
+                ("确认", "确定要删除吗？", "chat"),
+                ("取消", "确定要删除吗？", "chat"),
+            )):
+                chat_id = f"skip-{idx}"
+                sid_skip = session_identity("web", chat_id, "web-console")
+                store.append_turn(
+                    sid_skip, user_t, asst_t,
+                    channel="web", operator_id="web-console", source_chat_id=chat_id, kind=kind,
+                )
+                m_skip = InboundMessage(channel="web", operator_id="web-console", chat_id=chat_id, message_id="m1", text="确认删除")
+                events, jobs = await self._run_web(settings, m_skip, "确认删除")
+                with self.subTest(case=(user_t, asst_t, kind)):
+                    self.assertEqual(jobs, [])
+                    self.assertFalse(any(e == "approval" for e, _ in events))
+                    self.assertEqual([d["text"] for e, d in events if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+
+            with patch("conveyor.core.transcript_store.get_transcript_store", side_effect=RuntimeError("db down")):
+                m_err = InboundMessage(channel="web", operator_id="web-console", chat_id="err", message_id="m1", text="确认删除")
+                from handlers.chat_rules import destructive_approval_or_reply
+                self.assertEqual(destructive_approval_or_reply(settings, m_err, "确认删除"), (None, AMBIGUOUS_DELETE_REPLY))
+        clear_all_pending()
 
     async def test_web_chat_live_sequence_gates_delete_and_allows_question(self) -> None:
         import tempfile
@@ -368,21 +579,29 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(jobs, ["你删了吗"])
             self.assertFalse(any(e == "approval" for e, _ in events))
 
-    async def test_dispatch_bare_confirm_uses_previous_turn_and_falls_back(self) -> None:
+    async def test_dispatch_bare_confirm_uses_previous_turn_and_replies_ambiguous(self) -> None:
         import importlib
         import tempfile
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from handlers.chat_rules import AMBIGUOUS_DELETE_REPLY
         from handlers.dispatch import dispatch
-        from handlers.session import append_turn
+        from handlers.tools.confirm import clear_all_pending
         from tests.test_computer_dispatch import FakePort, _msg, _settings
 
+        clear_all_pending()
         dispatch_mod = importlib.import_module("handlers.dispatch")
         with tempfile.TemporaryDirectory() as raw:
             settings = _settings(Path(raw), always_direct=False)
             m = _msg("确认删除")
-            append_turn(settings, m, "把 /srv/a 这个文件夹删了", "确定要删除这个文件夹吗？", mirror_transcript=False)
+            store = get_transcript_store(settings)
+            sid = session_identity(m.channel, m.chat_id, m.operator_id)
+            store.append_turn(
+                sid, "把 /srv/a 这个文件夹删了", "确定要删除这个文件夹吗？",
+                channel=m.channel, operator_id=m.operator_id, source_chat_id=m.chat_id, kind="chat",
+            )
             confirm, job = AsyncMock(), AsyncMock()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
@@ -396,13 +615,89 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as raw:
             settings = _settings(Path(raw), always_direct=False)
             confirm, job = AsyncMock(), AsyncMock()
+            port = FakePort()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
                     patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
-                await dispatch(_msg("确认删除"), FakePort(), settings, SimpleNamespace(name="pi"))
-            self.assertEqual(confirm.await_count, 1)
-            self.assertEqual(confirm.await_args.args[4], "确认删除")
+                await dispatch(_msg("确认删除"), port, settings, SimpleNamespace(name="pi"))
+            self.assertEqual(confirm.await_count, 0)
             self.assertEqual(job.await_count, 0)
+            self.assertEqual(port.replies[-1], AMBIGUOUS_DELETE_REPLY)
+        clear_all_pending()
+
+    async def test_other_call_sites_reply_ambiguous_on_bare_confirm(self) -> None:
+        import importlib
+        import queue
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from channel.types import Attachment, InboundMessage
+        from conveyor.web.web_chat import WebChatPort, run_web_chat
+        from handlers.chat_rules import AMBIGUOUS_DELETE_REPLY
+        from handlers.dispatch import dispatch
+        from handlers.tools.confirm import clear_all_pending
+        from tests.test_computer_dispatch import FakePort, _msg, _settings
+        from tests.test_pi_backend import _make_settings
+
+        clear_all_pending()
+        # web_chat non-pi runner direct gate and escalate fallback
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _make_settings(Path(raw))
+            # Direct non-pi gate
+            q1: queue.Queue = queue.Queue()
+            m1 = InboundMessage(channel="web", operator_id="web-console", chat_id="nonpi-direct", message_id="m1", text="确认删除")
+            port1 = WebChatPort(q1, settings, "web:web-console:nonpi-direct", prompt="确认删除")
+            with patch("conveyor.agents.main_router.maybe_route", AsyncMock(return_value=False)), \
+                    patch("handlers.chat.readonly_host_tool", return_value=None), \
+                    patch("handlers.intent.computer_chat_route", return_value=None), \
+                    patch("handlers.chat.ask_chat", AsyncMock(return_value=("escalate", None))) as ask, \
+                    patch("handlers.jobs.handle_codex_job", AsyncMock()) as job:
+                await run_web_chat(m1, port1, settings, SimpleNamespace(name="codex"), "确认删除")
+            events1 = self._drain(q1)
+            self.assertEqual(ask.await_count, 0)
+            self.assertEqual(job.await_count, 0)
+            self.assertFalse(any(e == "approval" for e, _ in events1))
+            self.assertEqual([d["text"] for e, d in events1 if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+
+            # Escalate/unavailable fallback gate
+            q2: queue.Queue = queue.Queue()
+            m2 = InboundMessage(channel="web", operator_id="web-console", chat_id="nonpi-escalate", message_id="m2", text="确认删除")
+            port2 = WebChatPort(q2, settings, "web:web-console:nonpi-escalate", prompt="确认删除")
+            with patch("conveyor.agents.main_router.maybe_route", AsyncMock(return_value=False)), \
+                    patch("handlers.chat.readonly_host_tool", return_value=None), \
+                    patch("handlers.intent.computer_chat_route", return_value=None), \
+                    patch("handlers.chat.destructive_approval_or_reply", side_effect=[(None, None), (None, AMBIGUOUS_DELETE_REPLY)]), \
+                    patch("handlers.chat.routes_to_agent", return_value=False), \
+                    patch("handlers.chat.ask_chat", AsyncMock(return_value=("escalate", None))) as ask, \
+                    patch("handlers.jobs.handle_codex_job", AsyncMock()) as job:
+                await run_web_chat(m2, port2, settings, SimpleNamespace(name="codex"), "确认删除")
+            events2 = self._drain(q2)
+            self.assertEqual(ask.await_count, 1)
+            self.assertEqual(job.await_count, 0)
+            self.assertFalse(any(e == "approval" for e, _ in events2))
+            self.assertEqual([d["text"] for e, d in events2 if e == "message"], [AMBIGUOUS_DELETE_REPLY])
+
+        # dispatch /run and attachment
+        dispatch_mod = importlib.import_module("handlers.dispatch")
+        with tempfile.TemporaryDirectory() as raw:
+            settings = _settings(Path(raw), always_direct=False)
+            from dataclasses import replace
+            for m in (
+                _msg("/run 确认删除"),
+                replace(_msg("确认删除"), attachments=(Attachment(kind="image", ref="f1"),)),
+            ):
+                confirm, job = AsyncMock(), AsyncMock()
+                port = FakePort()
+                with patch("handlers.tools.runner._request_confirmation", confirm), \
+                        patch.object(dispatch_mod, "handle_codex_job", job), \
+                        patch("handlers.dispatch.handle_context_job", job), \
+                        patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                    await dispatch(m, port, settings, SimpleNamespace(name="pi"))
+                self.assertEqual(confirm.await_count, 0)
+                self.assertEqual(job.await_count, 0)
+                self.assertEqual(port.replies[-1], AMBIGUOUS_DELETE_REPLY)
+        clear_all_pending()
 
 
 if __name__ == "__main__":

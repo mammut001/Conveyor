@@ -2092,7 +2092,7 @@ class WebChatTests(unittest.TestCase):
         msg_ok = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-ok", message_id=None, text="")
         turns_ok = get_recent_turns(self.settings, msg_ok)
         self.assertEqual(len(turns_ok), 1)
-        self.assertEqual(turns_ok[0]["user"], "确认")
+        self.assertEqual(turns_ok[0]["user"], "确认：notes.add remember milk")
         self.assertEqual(turns_ok[0]["assistant"], "已记下：remember milk")
         self.assertEqual(turns_ok[0]["kind"], "tool_result")
         self.assertEqual(
@@ -2108,17 +2108,22 @@ class WebChatTests(unittest.TestCase):
         msg_no = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-no", message_id=None, text="")
         turns_no = get_recent_turns(self.settings, msg_no)
         self.assertEqual(len(turns_no), 1)
-        self.assertEqual(turns_no[0]["user"], "取消")
+        self.assertEqual(turns_no[0]["user"], "取消：notes.add skip this")
         self.assertIn("已取消: notes.add", turns_no[0]["assistant"])
         self.assertEqual(len(self._saved_rows("web:web-console:ap-no")), 1)
 
-        # Failed approval and supwt- approval are not recorded
+        # Failed approved tool is recorded in session; supwt- approval is not
         a_err = create_pending("service_restart", "nginx", "web-console", "ap-err", "web")
         with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \
                 patch("handlers.tools.runner.run_tool", AsyncMock(side_effect=RuntimeError("boom"))):
             asyncio.run(decide_tool_approval(a_err, True, self.settings))
         msg_err = InboundMessage(channel="web", operator_id="web-console", chat_id="ap-err", message_id=None, text="")
-        self.assertEqual(get_recent_turns(self.settings, msg_err), [])
+        turns_err = get_recent_turns(self.settings, msg_err)
+        self.assertEqual(len(turns_err), 1)
+        self.assertEqual(turns_err[0]["user"], "确认：service_restart nginx")
+        self.assertIn("执行失败", turns_err[0]["assistant"])
+        self.assertEqual(turns_err[0]["kind"], "tool_result")
+        self.assertEqual(len(self._saved_rows("web:web-console:ap-err")), 1)
 
         a_sup = create_pending("notes.add", "sup", "web-console", "supwt-ap", "web")
         with patch("conveyor.channels.approval_relay.claim_local", return_value="ok"), \

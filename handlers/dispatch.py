@@ -134,8 +134,11 @@ async def dispatch(
             if getattr(runner, "name", "") == "pi":
                 # Pi has no sandbox: /run and /fix go through the same
                 # destructive-request approval as plain messages.
-                from handlers.chat import destructive_approval_arg
-                approval_arg = destructive_approval_arg(settings, msg, arg)
+                from handlers.chat import destructive_approval_or_reply
+                approval_arg, reply_text = destructive_approval_or_reply(settings, msg, arg)
+                if reply_text is not None:
+                    await port.reply(msg, reply_text)
+                    return
                 if approval_arg is not None:
                     from handlers.tools.runner import _request_confirmation
                     await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
@@ -173,8 +176,11 @@ async def dispatch(
     if msg.attachments:
         if getattr(runner, "name", "") == "pi":
             # Same approval as a plain message; the caption is the request.
-            from handlers.chat import destructive_approval_arg
-            approval_arg = destructive_approval_arg(settings, msg, msg.text)
+            from handlers.chat import destructive_approval_or_reply
+            approval_arg, reply_text = destructive_approval_or_reply(settings, msg, msg.text)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                return
             if approval_arg is not None:
                 from handlers.tools.runner import _request_confirmation
                 await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
@@ -193,8 +199,11 @@ async def dispatch(
         if followed is not None:
             await handle_route(msg, port, runner, settings, followed)
             return
-        from handlers.chat import destructive_approval_arg
-        approval_arg = destructive_approval_arg(settings, msg, msg.text)
+        from handlers.chat import destructive_approval_or_reply
+        approval_arg, reply_text = destructive_approval_or_reply(settings, msg, msg.text)
+        if reply_text is not None:
+            await port.reply(msg, reply_text)
+            return
         if approval_arg is not None:
             from handlers.tools.runner import _request_confirmation
             await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
