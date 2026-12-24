@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -96,8 +98,34 @@ MAX_PI_STDERR_BYTES = 32_000
 MAX_PI_PROGRESS_CHARS = 3_000
 # Time pi gets after SIGTERM to kill the process groups of its running tools.
 PI_TERMINATE_GRACE_SECONDS = 5.0
+# Hard limit on one shell or search tool call, in seconds (see _tool_time_limit).
+TOOL_LIMIT_RUN_SECONDS = 180.0
+TOOL_LIMIT_FIX_SECONDS = 900.0
+TOOL_DECLARED_CEILING_SECONDS = 1800.0
+TOOL_TIMEOUT_GRACE_SECONDS = 15.0
+LIMITED_TOOLS = frozenset({"bash", "grep", "find"})
+# Words _is_rate_limited looks for: they must never reach a limit error.
+_RATE_LIMIT_WORDS = re.compile(r"429|too many requests|rate limit|high demand", re.IGNORECASE)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _tool_time_limit(job: Job, args: Any) -> float:
+    """Seconds one shell or search tool call may run before the job is stopped.
+
+    A declared ``timeout`` (pi's bash argument) wins, with a grace so pi's own
+    kill fires first. Without one, FIX jobs get the longer limit so builds and
+    tests are not cut.
+    """
+    declared = args.get("timeout") if isinstance(args, dict) else None
+    if (
+        isinstance(declared, (int, float))
+        and not isinstance(declared, bool)
+        and math.isfinite(declared)
+        and declared > 0
+    ):
+        return min(float(declared), TOOL_DECLARED_CEILING_SECONDS) + TOOL_TIMEOUT_GRACE_SECONDS
+    return TOOL_LIMIT_FIX_SECONDS if job.mode == JobMode.FIX else TOOL_LIMIT_RUN_SECONDS
 
 
 def vendored_pi_bin() -> Path:
@@ -200,13 +228,20 @@ class PiBackend(CodexRunner):
 
     def _pi_system_prompt(self, job: Job) -> str:
         confirmed = bool(getattr(job, "destructive_confirmed", False))
+        timeout_rule = (
+            "Always pass the bash tool's `timeout` (seconds): 60 for searches and reads, longer only "
+            "for builds or tests, never above 1800. Never search whole trees such as /, /srv, /root or "
+            "/home; search the workspace or a named directory, and exclude node_modules, .git, "
+            "worktrees and caches. If a command times out, narrow it instead of repeating it. "
+        )
         if confirmed:
             return (
                 "You are Pi, Conveyor's autonomous execution agent on the operator's Linux server. "
                 "Reply concisely in the same language as the user (default Simplified Chinese). "
                 "The operator explicitly approved this destructive/deletion request through "
                 "Conveyor's approval step. Execute the requested deletion carefully using your "
-                "tools and report the exact files or resources removed."
+                "tools and report the exact files or resources removed. "
+                + timeout_rule
             )
         return (
             "You are Pi, Conveyor's autonomous execution agent on the operator's Linux server. "
@@ -224,7 +259,8 @@ class PiBackend(CodexRunner):
             "approval is NOT approval. If a task requires such an action, stop and ask the user "
             "to confirm it first. When a deletion is needed, name the full path and tell the user "
             "to send 「删除 <full path>」, which brings up the approval card; replying 「确认删除」 "
-            "does not work, and never promise to run a deletion after a plain reply."
+            "does not work, and never promise to run a deletion after a plain reply. "
+            + timeout_rule
         )
 
     def _explicit_provider_config(self) -> bool:
@@ -441,6 +477,10 @@ class PiBackend(CodexRunner):
             pending_tool_label = ""
             pending_tool_since: float | None = None
             last_pulse_at: float | None = None
+            # Hard limit per shell/search call: toolCallId -> (started, limit,
+            # label). Kept apart from the pulse state so parallel calls do not
+            # reset each other's timer.
+            running_tools: dict[str, tuple[float, float, str]] = {}
             # Round-10 progress verbosity gate. ``quiet`` drops every
             # user-facing intermediate progress update, the pulse included
             # (same rule the Codex stream applies).
@@ -473,6 +513,21 @@ class PiBackend(CodexRunner):
                 read_task = None
                 try:
                     while True:
+                        # Checked on every pass, not only on a silent tick, so a
+                        # command that keeps printing is stopped as well.
+                        if running_tools:
+                            now_mono = time.monotonic()
+                            for started, limit, label in running_tools.values():
+                                if now_mono - started < limit:
+                                    continue
+                                job.error = _RATE_LIMIT_WORDS.sub(
+                                    "…",
+                                    f"单条命令运行超过 {limit:g} 秒，任务已停止：{label}。"
+                                    "此前已做的修改会保留，请缩小范围后重试。",
+                                )
+                                job.last_event = job.error
+                                await self._stop_pi(process)
+                                return
                         if read_task is None:
                             read_task = asyncio.ensure_future(process.stdout.readline())
                         # Non-cancelling timed wait: on timeout the shielded
@@ -534,6 +589,13 @@ class PiBackend(CodexRunner):
                             pending_tool_label = ""
                             pending_tool_since = None
                             last_pulse_at = None
+                        tool_name = (parsed.payload or {}).get("name")
+                        if parsed.kind == "tool.started" and tool_name in LIMITED_TOOLS:
+                            running_tools[parsed.tool_call_id or ""] = (
+                                now_mono, _tool_time_limit(job, event.get("args")), parsed.progress,
+                            )
+                        elif parsed.kind in ("tool.completed", "tool.failed"):
+                            running_tools.pop(parsed.tool_call_id or "", None)
                         # Chain management for the thinking indicator. A
                         # reasoning tick extends the chain (and may fire the
                         # one-shot "💭 thinking..."); a meaningful non-thinking

@@ -90,6 +90,92 @@ class LaneTests(Case):
         self.assertIsNone(job_lanes.runner_of_job(self.runner, "q8"))
 
 
+class PiLaneTests(Case):
+    """Pi is the runner in production: the lane rules must not change under it."""
+
+    def test_folderless_agents_share_the_default_lane_under_pi(self) -> None:
+        from runner.pi_agent import PiBackend
+
+        other = self.store.create({"name": "NoFolder2"})
+        backend = PiBackend(self.settings)
+        queue = JobQueue(max_length=20)
+        queue.configure(self.settings, backend, recover=False)
+
+        async def run():
+            ids = {}
+            for name, agent in (("p1", self.plain), ("p2", other), ("a1", self.a)):
+                _, _, job = await queue.enqueue("run", name, self.msg(agent), _Port(), backend)
+                ids[name] = job.id
+            first = await queue.dequeue(require_idle=True)
+            second = await queue.dequeue(require_idle=True)
+            return ids, first.id, second.id
+
+        ids, first, second = asyncio.run(run())
+        self.assertEqual(first, ids["p1"])
+        self.assertEqual(second, ids["a1"])            # p2 waits: same default lane as p1
+
+
+class CommandLimitQueueTests(Case):
+    def test_a_stopped_command_frees_the_queue_for_the_next_job(self) -> None:
+        from runner.pi_agent import PiBackend
+        from runner.types import Job, JobMode, JobState
+
+        settings = _settings(self.root, agent_parallel_jobs=1, codex_timeout_seconds=5)
+        backend = PiBackend(settings)
+        script = self.root / "fake-pi"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type': 'tool_execution_start', 'toolName': 'bash', 'toolCallId': 't1',"
+            " 'args': {'command': 'grep -rIl x /srv'}}), flush=True)\n"
+            "time.sleep(5)\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        backend.pi_bin = str(script)
+        queue = JobQueue(max_length=20)
+        queue.configure(settings, backend, recover=False)
+        started: list[str] = []
+
+        async def start(job):
+            started.append(job.id)
+
+        async def run():
+            _, _, a = await queue.enqueue("run", "a1", self.msg(self.a), _Port(), backend)
+            _, _, b = await queue.enqueue("run", "b1", self.msg(self.b), _Port(), backend)
+            queue.set_start_callback(start)
+            first = await queue.dequeue(require_idle=True)
+            self.assertIsNone(await queue.dequeue(require_idle=True))     # limit of 1
+            job = Job(
+                "job-a", JobMode.RUN, "p", "unused", state=JobState.RUNNING,
+                worktree_path=self.root, log_path=self.root / "a.log",
+                final_message_path=self.root / "a-final.txt",
+            )
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            await backend._run_codex_attempt(job, on_progress)
+            job.state = JobState.FAILED
+            await queue.on_job_completed(
+                job.id, queue_job_id=first.id, final_state="failed", error=job.error or None)
+            conn = queue._get_conn()
+            try:
+                state, error = conn.execute(
+                    "SELECT state, error FROM queued_jobs WHERE id = ?", (a.id,)).fetchone()
+            finally:
+                conn.close()
+            return a, b, state, error
+
+        with mock.patch("runner.pi_agent.TOOL_LIMIT_RUN_SECONDS", 0.2), \
+                mock.patch("runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
+            a, b, state, error = asyncio.run(run())
+        self.assertEqual(state, QueueJobState.FAILED.value)
+        self.assertIn("grep -rIl x /srv", error)
+        self.assertEqual(started, [b.id])
+
+
 class QueueTests(Case):
     def scenario(self, settings=None):
         queue = self.queue(settings)
