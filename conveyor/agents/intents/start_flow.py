@@ -53,6 +53,8 @@ def _execute_create_project_now(
     settings: Any,
     session_id: str,
     project_name: str,
+    *,
+    description: str = "",
 ) -> tuple[str, dict[str, Any] | None]:
     try:
         result = svc.create_managed_project(settings, name=project_name)
@@ -67,7 +69,13 @@ def _execute_create_project_now(
     repo = result["repository"]
     worktree = result.get("worktree")
     _set_recent_repo(settings, session_id, str(repo["id"]))
-    return _build_created_project_card(settings, session_id, repo, worktree)
+    return _build_created_project_card(
+        settings,
+        session_id,
+        repo,
+        worktree,
+        description=description,
+    )
 
 
 def _handle_create_project_intent(
@@ -77,6 +85,8 @@ def _handle_create_project_intent(
 ) -> tuple[str, dict[str, Any] | None]:
     if not svc.is_enabled(settings):
         return "目前还没有开启项目管理功能，请先检查配置。", None
+
+    description = (intent.goal_text or "").strip()
 
     if intent.mentions_github:
         configured = _has_github_configured(settings)
@@ -91,6 +101,9 @@ def _handle_create_project_intent(
                 f"这个版本只会在本机为你创建托管的 Git 仓库{name_part}，"
                 "不会在 GitHub 上新建。要为你创建本机托管项目吗？"
             )
+        server_payload: dict[str, Any] = {"project_name": intent.project_name or ""}
+        if description:
+            server_payload["description"] = description
         card = create_action_card(
             settings,
             session_id=session_id,
@@ -102,7 +115,7 @@ def _handle_create_project_intent(
                     "action": "create_hosted_project",
                     "style": "primary",
                     "client_payload": {},
-                    "server_payload": {"project_name": intent.project_name or ""},
+                    "server_payload": server_payload,
                 },
                 {
                     "label": "取消",
@@ -116,10 +129,16 @@ def _handle_create_project_intent(
         return msg, card
 
     if not intent.project_name:
-        _set_pending_state(settings, session_id, "awaiting_project_name", {})
+        pending_payload = {"description": description} if description else {}
+        _set_pending_state(settings, session_id, "awaiting_project_name", pending_payload)
         return "项目叫什么名字？（英文字母、数字、短横线）", None
 
-    return _execute_create_project_now(settings, session_id, intent.project_name)
+    return _execute_create_project_now(
+        settings,
+        session_id,
+        intent.project_name,
+        description=description,
+    )
 
 
 def _handle_start_timed_goal_intent(

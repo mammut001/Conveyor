@@ -192,6 +192,36 @@ class DetectIntentTests(unittest.TestCase):
             "fix v1.5 layout",
         )
 
+    def test_extract_project_description(self) -> None:
+        cases = [
+            ("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomodoro", "做一个番茄钟小网页"),
+            ("帮我创建一个 repo 叫 todo-app，做一个待办应用", "做一个待办应用"),
+            ("帮我创建一个 repo 叫 todo-app", ""),
+            ("帮我创建一个项目，名字叫 sim-pomodoro", ""),
+            ("帮我创建一个项目，做一个番茄钟小网页，叫 sim-pomodoro", "做一个番茄钟小网页"),
+            ("帮我创建一个 repo 叫 todo-app，做一个叫番茄钟的小网页", "做一个叫番茄钟的小网页"),
+            ("帮我建一个叫 portal-web 的项目，用于管理后台", "用于管理后台"),
+            ("帮我创建一个项目，。！", ""),
+            ("帮我创建一个项目，的", ""),
+            ("create a repo named cool-app to build a timer", "build a timer"),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(chat_intents._extract_project_description(text), expected)
+
+        long_desc = "a" * 350
+        extracted = chat_intents._extract_project_description(f"帮我创建一个项目，做 {long_desc}")
+        self.assertEqual(len(extracted), chat_intents.MAX_PROJECT_DESCRIPTION_CHARS)
+        self.assertTrue(extracted.startswith("做 a"))
+
+    def test_is_activity_question_exact_match_only(self) -> None:
+        for text in ("你在干嘛", "你在干嘛？", "在忙什么", "在忙什么?", "你在做什么。", "现在在跑什么！", "  你在干嘛  "):
+            with self.subTest(text=text):
+                self.assertTrue(chat_intents.is_activity_question(text))
+        for text in ("", "你在干嘛，帮我查日志", "我想知道你在做什么功能", "我不在忙什么", "现在在跑什么测试"):
+            with self.subTest(text=text):
+                self.assertFalse(chat_intents.is_activity_question(text))
+
     def test_classify_intent_fallback_strict_json_and_error_safety(self) -> None:
         with tempfile.TemporaryDirectory(prefix="conveyor-ci-cls-") as tmp:
             settings = _make_settings(Path(tmp) / "env")
@@ -479,6 +509,11 @@ class ChatIntentsFlowTests(unittest.TestCase):
         act_status, act_res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
         self.assertEqual(act_status, HTTPStatus.OK)
         self.assertTrue(act_res["card"]["used"])
+        self.assertEqual(act_res["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            act_res["client_action"],
+            {"type": "prefill_chat", "text": "在 nav-demo 上持续改进 2 小时："},
+        )
 
         # ...yet navigation-only 打开项目 STILL stays usable afterwards!
         nav_after_status, nav_after_res = chat_intents.execute_action(None, self.settings, open_btn["id"])
@@ -1140,3 +1175,139 @@ class ChatIntentsDeciderTests(unittest.TestCase):
         self.assertTrue(handled)
         tg_card = tg_port.events[0][1]["action_card"]
         self.assertEqual([b["label"] for b in tg_card["buttons"]], ["1 小时", "3 小时", "10 小时", "取消"])
+
+    def test_create_project_prefill_keeps_description_single_and_two_step(self) -> None:
+        # 1. Single-message create carries description in server_payload & prefill text.
+        port = self._run("帮我创建一个 repo 叫 sim-pomodoro，做一个番茄钟小网页")[1]
+        card = port.events[0][1]["action_card"]
+        prefill_btn = next(b for b in card["buttons"] if b["action"] == "prefill_timed_goal")
+        self.assertNotIn("description", prefill_btn["payload"])
+        status, res = chat_intents.execute_action(None, self.settings, prefill_btn["id"])
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(res["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            res["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomodoro 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+        # 2. Two-message flow (decider picks create_project without name, then owner sends name).
+        with patch.object(
+            chat_intents.intent_decider,
+            "decide_intent",
+            return_value=Decision("create_project", 0.95, {"create_project": 0.95}, "gemini", 80),
+        ):
+            handled_ask, ask_port = self._run("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomo-2")
+        self.assertTrue(handled_ask)
+        self.assertEqual(ask_port.events[0][1]["text"], "项目叫什么名字？（英文字母、数字、短横线）")
+        handled_create, created_port = self._run("sim-pomo-2")
+        self.assertTrue(handled_create)
+        card2 = created_port.events[0][1]["action_card"]
+        prefill_btn2 = next(b for b in card2["buttons"] if b["action"] == "prefill_timed_goal")
+        status2, res2 = chat_intents.execute_action(None, self.settings, prefill_btn2["id"])
+        self.assertEqual(status2, HTTPStatus.OK)
+        self.assertEqual(res2["outcome"], "已填到输入框，确认后发送就开始")
+        self.assertEqual(
+            res2["client_action"],
+            {"type": "prefill_chat", "text": "在 sim-pomo-2 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+        # 3. GitHub mention keeps description through the confirmation button.
+        handled_gh, gh_port = self._run("帮我建一个 GitHub repo 叫 gh-pomo，做一个番茄钟小网页")
+        self.assertTrue(handled_gh)
+        gh_confirm_btn = gh_port.events[0][1]["action_card"]["buttons"][0]
+        gh_status, gh_res = chat_intents.execute_action(None, self.settings, gh_confirm_btn["id"])
+        self.assertEqual(gh_status, HTTPStatus.OK)
+        gh_created_card = gh_res["follow_up_message"]["action_card"]
+        gh_prefill_btn = next(b for b in gh_created_card["buttons"] if b["action"] == "prefill_timed_goal")
+        _, gh_prefill_res = chat_intents.execute_action(None, self.settings, gh_prefill_btn["id"])
+        self.assertEqual(
+            gh_prefill_res["client_action"],
+            {"type": "prefill_chat", "text": "在 gh-pomo 上持续改进 2 小时：做一个番茄钟小网页"},
+        )
+
+    def test_progress_prefers_recent_repo_and_prefixes_when_recent_has_no_active_goal(self) -> None:
+        c_other = svc.create_managed_project(self.settings, name="conveyor-testbed")
+        c_recent = svc.create_managed_project(self.settings, name="sim-pomodoro")
+        r_other = c_other["repository"]
+        w_other = next(w for w in r_other["worktrees"] if w["managed"] and not w["is_main"])
+        r_recent = c_recent["repository"]
+        w_recent = next(w for w in r_recent["worktrees"] if w["managed"] and not w["is_main"])
+
+        # Only conveyor-testbed has an active goal; sim-pomodoro is this session's recent project.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": r_other["id"],
+            "worktree_id": w_other["id"],
+            "outcome": "修测试",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        chat_intents._set_recent_repo(self.settings, self.session_id, r_recent["id"])
+
+        handled, port = self._run("做到哪了")
+        self.assertTrue(handled)
+        text = port.events[0][1]["text"]
+        self.assertTrue(text.startswith("sim-pomodoro 还没有在跑的目标。conveyor-testbed"))
+        # Recent repo must not be overwritten by the fallback mention.
+        self.assertEqual(
+            chat_intents._get_session_state(self.settings, self.session_id)["recent_repo_id"],
+            r_recent["id"],
+        )
+
+        # Once sim-pomodoro itself has an active goal, answer about it directly without prefix.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": r_recent["id"],
+            "worktree_id": w_recent["id"],
+            "outcome": "做番茄钟",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        handled2, port2 = self._run("做到哪了")
+        self.assertTrue(handled2)
+        text2 = port2.events[0][1]["text"]
+        self.assertTrue(text2.startswith("sim-pomodoro（"))
+        self.assertNotIn("还没有在跑的目标", text2)
+
+    def test_activity_question_replies_only_when_goal_is_running(self) -> None:
+        # No goals -> unhandled and does not consult decider.
+        with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+            handled, port = self._run("你在干嘛")
+        self.assertFalse(handled)
+        self.assertEqual(port.events, [])
+        spy_decide.assert_not_called()
+
+        # Non-running active state (waiting_user) -> still unhandled.
+        c = svc.create_managed_project(self.settings, name="sim-pomodoro")
+        repo = c["repository"]
+        wt = next(w for w in repo["worktrees"] if w["managed"] and not w["is_main"])
+        with patch.object(
+            goals_mod,
+            "list_goals",
+            return_value=[{"id": "g-wait", "repo_id": repo["id"], "worktree_id": wt["id"], "state": "waiting_user"}],
+        ):
+            with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+                handled_wait, _ = self._run("你在干嘛")
+        self.assertFalse(handled_wait)
+        spy_decide.assert_not_called()
+
+        # Real running goal -> handled with the progress line.
+        goals_mod.create_goal(None, self.settings, {
+            "repo_id": repo["id"],
+            "worktree_id": wt["id"],
+            "outcome": "做番茄钟",
+            "duration_minutes": 120,
+            "mode": "continuous",
+        })
+        for q in ("你在干嘛", "在忙什么？", "你在做什么", "现在在跑什么！"):
+            with self.subTest(question=q):
+                with patch.object(chat_intents.intent_decider, "decide_intent") as spy_decide:
+                    handled_run, run_port = self._run(q)
+                self.assertTrue(handled_run)
+                spy_decide.assert_not_called()
+                self.assertIn("sim-pomodoro", run_port.events[0][1]["text"])
+                self.assertEqual(run_port.events[0][1]["action_card"]["buttons"][0]["label"], "查看进度")
+
+        # Longer sentence containing those words is not intercepted as an activity question.
+        with patch.object(chat_intents.intent_decider, "decide_intent", return_value=None) as spy_decide:
+            handled_long, _ = self._run("你在干嘛，帮我查一下日志")
+        self.assertFalse(handled_long)
+        spy_decide.assert_called_once()

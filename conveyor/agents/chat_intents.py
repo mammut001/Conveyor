@@ -53,6 +53,7 @@ from conveyor.agents.intents.delivery import (
 from conveyor.agents.intents.detection import (
     MAX_DURATION_MINUTES,
     MAX_GOAL_TITLE_CHARS,
+    MAX_PROJECT_DESCRIPTION_CHARS,
     MIN_DURATION_MINUTES,
     _AMBIGUOUS_INTENT_HINT_RE,
     _CLAUSE_SPLIT_RE,
@@ -94,6 +95,7 @@ from conveyor.agents.intents.detection import (
     Intent,
     _clean_project_candidate,
     _extract_goal_text,
+    _extract_project_description,
     _is_clear_negative,
     _is_word_char,
     _parse_duration_match,
@@ -101,6 +103,7 @@ from conveyor.agents.intents.detection import (
     _strip_goal_edges,
     detect_intent,
     detect_status_intent,
+    is_activity_question,
 )
 from conveyor.agents.intents.formatting import (
     DEFAULT_TIMED_GOAL_OUTCOME,
@@ -120,6 +123,7 @@ from conveyor.agents.intents.goal_flow import (
     _handle_progress_intent,
     _handle_resume_intent,
     _handle_stop_intent,
+    _has_running_goal,
 )
 from conveyor.agents.intents.goal_reports import (
     post_goal_finish_report,

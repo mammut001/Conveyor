@@ -17,8 +17,12 @@ from .delivery import (
     _emit_decider_notice,
     _emit_plain_reply,
 )
-from .detection import detect_intent, detect_status_intent
-from .goal_flow import _dispatch_decider_choice
+from .detection import detect_intent, detect_status_intent, is_activity_question
+from .goal_flow import (
+    _dispatch_decider_choice,
+    _handle_progress_intent,
+    _has_running_goal,
+)
 from .start_flow import (
     _execute_create_project_now,
     _handle_create_project_intent,
@@ -96,7 +100,13 @@ async def resolve_intent_turn(
         if raw in {"取消", "算了", "不用了", "不建了", "cancel"}:
             return (True, "好的，已取消创建项目。", None, "")
         candidate = raw.strip().strip("`\"'「『」』")
-        reply_text, card = _execute_create_project_now(settings, session_id, candidate)
+        description = str((pending.get("pending_payload") or {}).get("description") or "").strip()
+        reply_text, card = _execute_create_project_now(
+            settings,
+            session_id,
+            candidate,
+            description=description,
+        )
         return (True, reply_text, card, "")
 
     # 2. Deterministic pattern first (always wins).
@@ -114,6 +124,12 @@ async def resolve_intent_turn(
     if status is not None:
         reply_text, card = _dispatch_decider_choice(settings, session_id, status, raw)
         return (True, reply_text, card, "")
+
+    if is_activity_question(raw):
+        if _has_running_goal(settings):
+            reply_text, card = _handle_progress_intent(settings, session_id, raw)
+            return (True, reply_text, card, "")
+        return (False, "", None, "")
 
     # 3. Decision model (Gemini Decisions / Jev / custom) if configured.
     if not raw.startswith("/"):

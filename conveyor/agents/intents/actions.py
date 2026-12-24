@@ -85,19 +85,27 @@ def _execute_claimed_action(
     elif action == "prefill_timed_goal":
         repo_id = str(server_payload.get("repo_id") or "")
         repo_name = str(server_payload.get("repo_name") or "")
+        description = str(server_payload.get("description") or "").strip()
         if repo_id:
             _set_recent_repo(settings, session_id, repo_id)
-        outcome = f"已准备在 {repo_name} 上设定定时任务" if repo_name else "已准备设定定时任务"
+        outcome = "已填到输入框，确认后发送就开始"
         prefix = f"在 {repo_name} 上持续改进 2 小时：" if repo_name else "持续改进 2 小时："
-        client_action = {"type": "prefill_chat", "text": prefix}
+        client_action = {"type": "prefill_chat", "text": f"{prefix}{description}" if description else prefix}
     elif action == "create_hosted_project":
         pname = str(server_payload.get("project_name") or "").strip()
+        description = str(server_payload.get("description") or "").strip()
         if not pname:
-            _set_pending_state(settings, session_id, "awaiting_project_name", {})
+            pending_payload = {"description": description} if description else {}
+            _set_pending_state(settings, session_id, "awaiting_project_name", pending_payload)
             outcome = "等待输入项目名称"
             follow_up_text = "项目叫什么名字？（英文字母、数字、短横线）"
         else:
-            follow_up_text, follow_up_card = _execute_create_project_now(settings, session_id, pname)
+            follow_up_text, follow_up_card = _execute_create_project_now(
+                settings,
+                session_id,
+                pname,
+                description=description,
+            )
             outcome = f"已处理本地托管项目「{pname}」"
     elif action == "pick_project":
         repo_id = str(server_payload.get("repo_id") or "")
