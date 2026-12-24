@@ -27,7 +27,7 @@ from handlers.context import detect_context_intent, handle_context_job, memo_tex
 from handlers.intent import COMPUTER_STOP_TEXTS, RouteResult, desktop_followup_route, route_intent
 from handlers.jobs import handle_codex_job
 from handlers.memo import detect_memory_intent, handle_memo
-from handlers.tools.runner import handle_hybrid, handle_route, try_resolve_confirmation
+from handlers.tools.runner import _invoke_tool, handle_hybrid, handle_route, try_resolve_confirmation
 from conveyor.core.refinement_store import should_route_refinement
 from runner import CodexRunner, JobMode
 
@@ -101,6 +101,17 @@ async def dispatch(
     parsed = parse_command(msg.text)
     if parsed is None and msg.reply_to is None and not msg.attachments:
         parsed = parse_conversation_control(msg.text)
+    if parsed is None and not msg.attachments and msg.channel == "telegram":
+        from handlers import goal_commands
+        from handlers.reminder_cancel import resolve as resolve_reminder_cancel
+        if goal_commands.owner_private(msg, settings):
+            reminder_id, reminder_reply = resolve_reminder_cancel(settings, msg.operator_id, msg.text)
+            if reminder_reply is not None:
+                await port.reply(msg, reminder_reply)
+                return
+            if reminder_id is not None:
+                await _invoke_tool(msg, port, settings, "reminders.cancel", str(reminder_id), runner=runner)
+                return
     if parsed is None:
         # Owner-only phone (Telegram/Feishu) chat intents, run exactly like the web
         # 对话 (patterns → decider → cards). No-op for groups and non-owners, so it

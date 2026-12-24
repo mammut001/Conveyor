@@ -43,6 +43,7 @@ class RunnerCliEntrypointTest(unittest.TestCase):
             text,
         )
         self.assertIn("cannot change or cancel a reminder", text)
+        self.assertIn("「取消提醒 <编号>」", text)
 
 
 if __name__ == "__main__":
