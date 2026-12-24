@@ -76,15 +76,15 @@ def check_provider_models(settings: Settings) -> CheckResult:
             return CheckResult("provider", True, "codex default provider (no API key probe)")
 
     env_key = str(provider.get("env_key") or "OPENAI_API_KEY")
-    key = os.getenv(env_key)
+    key = (os.getenv(env_key) or "").strip()
     if not key:
         # Keys saved from the web console may only be in the private overlay file.
         try:
             from conveyor.core.provider_config import _read_env_value, env_path
 
-            key = _read_env_value(env_path(), env_key)
+            key = (_read_env_value(env_path(), env_key) or "").strip()
         except Exception:
-            key = None
+            key = ""
     if not key:
         return CheckResult("provider", False, f"{env_key} is not set (provider={provider_id})")
 
@@ -103,11 +103,13 @@ def check_provider_models(settings: Settings) -> CheckResult:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.load(response)
     except urllib.error.HTTPError as exc:
-        body = exc.read(300).decode("utf-8", "replace").replace(key, "[REDACTED]")
+        body = exc.read(4096).decode("utf-8", "replace").replace(key, "[REDACTED]")[:300]
         return CheckResult("provider", False, f"{base_url}/models HTTP {exc.code}: {body}")
-    except Exception as exc:
+    except (urllib.error.URLError, OSError) as exc:
         detail = str(exc).replace(key, "[REDACTED]")
         return CheckResult("provider", False, f"{base_url}/models failed: {detail}")
+    except Exception as exc:
+        return CheckResult("provider", False, f"{base_url}/models failed: {exc.__class__.__name__}")
 
     model_ids = {item.get("id") for item in data.get("data", []) if isinstance(item, dict)}
     if model and model not in model_ids:
@@ -254,11 +256,15 @@ def check_chat_provider(settings: Settings) -> CheckResult | None:
     if config is None:
         return CheckResult("chat provider", False, "chat_mode=auto but chat key/model missing")
 
+    api_key = (config.api_key or "").strip()
+    if not api_key:
+        return CheckResult("chat provider", False, "chat_mode=auto but chat key/model missing")
+
     base_url = str(config.base_url).rstrip("/")
     model = config.model
     request = urllib.request.Request(
         f"{base_url}/models",
-        headers=provider_headers(base_url, config.api_key),
+        headers=provider_headers(base_url, api_key),
     )
     try:
         with urllib.request.urlopen(request, timeout=15) as response:

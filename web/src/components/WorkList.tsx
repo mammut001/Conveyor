@@ -154,12 +154,18 @@ export function WorkList({
     || (view === 'tasks' && pickedRow.kind === 'job')
     || (view === 'workflows' && pickedRow.kind === 'workflow')
   ))
+  const sessionJobKey = view === 'tasks' && selectedSessionId
+    ? rows.find(row => row.kind === 'job' && row.sessionId === selectedSessionId)?.key || ''
+    : ''
   const currentKey = pickedFits && pickedRow
     ? pickedRow.key
-    : defaultWorkKey(view, currentRows, selectedSessionId) || defaultWorkKey(view, oldRows, selectedSessionId)
-  // Keep old leftovers open while the owner's selected current row lives in them.
-  const pickedOld = Boolean(pickedFits && pickedRow && oldRows.some(row => row.key === pickedRow.key))
-  const showOld = oldExpanded || pickedOld
+    : sessionJobKey || defaultWorkKey(view, currentRows, selectedSessionId) || defaultWorkKey(view, oldRows, selectedSessionId)
+  // Expand the old section once when the active row (picked or the open session's job) moves into it.
+  const focusKey = pickedFits && pickedRow ? pickedRow.key : sessionJobKey
+  const focusOldKey = focusKey && oldRows.some(row => row.key === focusKey) ? focusKey : ''
+  useEffect(() => {
+    if (focusOldKey) setOldExpanded(true)
+  }, [focusOldKey])
 
   const open = (row: WorkRow) => {
     setPicked(row.key)
@@ -218,12 +224,12 @@ export function WorkList({
           <button
             type="button"
             className="work-old-toggle shell-button"
-            aria-expanded={showOld}
+            aria-expanded={oldExpanded}
             onClick={() => setOldExpanded(open => !open)}
           >
             以前没做完的 {oldRows.length} 个
           </button>
-          {showOld && renderGroups(oldGroups)}
+          {oldExpanded && renderGroups(oldGroups)}
         </>
       )}
     </section>

@@ -36,6 +36,7 @@ async function install(page: Page, options: Options = {}) {
   const state = {
     jobsMode: 'ok' as 'ok' | 'fail',
     jobs: [RUNNING_JOB] as unknown[],
+    sessions: [] as unknown[],
     jobsEtag: '"jobs-v1"',
     sessionsEtag: '"sessions-v1"',
     workflowsStatus: 409,
@@ -92,7 +93,7 @@ async function install(page: Page, options: Options = {}) {
       const status = isWorkList && ifNoneMatch === state.sessionsEtag ? 304 : 200
       if (isWorkList) seen.push({ path, ifNoneMatch, status })
       if (status === 304) return route.fulfill({ status: 304, headers: { etag: state.sessionsEtag } })
-      return json({ sessions: [] }, 200, { etag: state.sessionsEtag })
+      return json({ sessions: state.sessions }, 200, { etag: state.sessionsEtag })
     }
     if (path === '/api/workflows') {
       if (isWorkList) seen.push({ path, ifNoneMatch, status: state.workflowsStatus })
@@ -492,4 +493,143 @@ test('short work list keeps its natural height above a tall supervisor workspace
     expect(toggleBox!.y + toggleBox!.height).toBeLessThanOrEqual(listBox!.y + listBox!.height + 1)
     expect(wsBox!.height).toBeGreaterThanOrEqual(200)
   }
+})
+
+test('old row can be folded back and stays closed after a refresh', async ({ page }) => {
+  await page.clock.install()
+  const { state, seen } = await install(page)
+  const tenDaysAgo = daysAgo(10)
+  const today = daysAgo(0)
+  state.jobs = [
+    {
+      id: 'job-current-a',
+      state: 'running',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'session-a',
+      operator_id: 'web-console',
+      prompt_preview: '当前会话的改动',
+      created_at: today,
+      updated_at: today,
+      metadata: {},
+    },
+    {
+      id: 'job-old-b',
+      state: 'failed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'session-b',
+      operator_id: 'web-console',
+      prompt_preview: '十天前失败的改动',
+      created_at: tenDaysAgo,
+      updated_at: tenDaysAgo,
+      metadata: {},
+    },
+  ]
+  state.sessions = [
+    {
+      id: 'session-a',
+      channel: 'web',
+      title: '当前会话的改动',
+      created_at: today,
+      last_activity: today,
+      latest_job: { id: 'job-current-a' },
+    },
+    {
+      id: 'session-b',
+      channel: 'web',
+      title: '十天前失败的改动',
+      created_at: tenDaysAgo,
+      last_activity: tenDaysAgo,
+      latest_job: { id: 'job-old-b' },
+    },
+  ]
+
+  await page.goto('/#tasks')
+  const list = page.locator('.work-list')
+  const toggle = list.getByRole('button', { name: '以前没做完的 1 个' })
+  const oldRow = list.getByRole('button', { name: '打开：十天前失败的改动' })
+
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(oldRow).toBeVisible()
+
+  await oldRow.click()
+  await expect(oldRow).toHaveAttribute('aria-current', 'true')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(oldRow).toHaveCount(0)
+
+  seen.length = 0
+  await page.clock.fastForward(5_100)
+  await expect.poll(() => seen.some(item => item.path === '/api/jobs')).toBe(true)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(oldRow).toHaveCount(0)
+})
+
+test('reload with the open session job in old rows expands and marks that row current', async ({ page }) => {
+  const { state } = await install(page)
+  const tenDaysAgo = daysAgo(10)
+  const today = daysAgo(0)
+  state.jobs = [
+    {
+      id: 'job-current-a',
+      state: 'running',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'session-a',
+      operator_id: 'web-console',
+      prompt_preview: '当前会话的改动',
+      created_at: today,
+      updated_at: today,
+      metadata: {},
+    },
+    {
+      id: 'job-old-b',
+      state: 'failed',
+      mode: 'fix',
+      channel: 'web',
+      chat_id: 'session-b',
+      operator_id: 'web-console',
+      prompt_preview: '十天前失败的改动',
+      created_at: tenDaysAgo,
+      updated_at: tenDaysAgo,
+      metadata: {},
+    },
+  ]
+  state.sessions = [
+    {
+      id: 'session-a',
+      channel: 'web',
+      title: '当前会话的改动',
+      created_at: today,
+      last_activity: today,
+      latest_job: { id: 'job-current-a' },
+    },
+    {
+      id: 'session-b',
+      channel: 'web',
+      title: '十天前失败的改动',
+      created_at: tenDaysAgo,
+      last_activity: tenDaysAgo,
+      latest_job: { id: 'job-old-b' },
+    },
+  ]
+
+  await page.goto('/#tasks')
+  const list = page.locator('.work-list')
+  await list.getByRole('button', { name: '以前没做完的 1 个' }).click()
+  await list.getByRole('button', { name: '打开：十天前失败的改动' }).click()
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('conveyor-selected-session'))).toBe('session-b')
+
+  await page.reload()
+  const toggle = list.getByRole('button', { name: '以前没做完的 1 个' })
+  const oldRow = list.getByRole('button', { name: '打开：十天前失败的改动' })
+  const currentRow = list.getByRole('button', { name: '打开：当前会话的改动' })
+
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(oldRow).toBeVisible()
+  await expect(oldRow).toHaveAttribute('aria-current', 'true')
+  await expect(currentRow).not.toHaveAttribute('aria-current', 'true')
 })
