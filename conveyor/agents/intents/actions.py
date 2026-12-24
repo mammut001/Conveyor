@@ -130,6 +130,10 @@ def card_context_text(text: str, card: dict[str, Any] | None, channel: str = "")
     return f"[已发按钮卡，还没点：{joined}]\n{text}"
 
 
+def format_phone_prefill(text: str) -> str:
+    return f"把这句话补全再发给我：{text.strip()}"
+
+
 def _record_action_turn(
     server: Any,
     settings: Any,
@@ -144,11 +148,11 @@ def _record_action_turn(
     msg: Any = None,
     mirror_transcript: bool = False,
 ) -> None:
-    if failed or action in _PREFILL_ONLY_ACTIONS:
-        return
-    if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
-        return
     if msg is None:
+        if failed or action in _PREFILL_ONLY_ACTIONS:
+            return
+        if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
+            return
         identity = _resolve_session_identity(server, settings, session_id)
         if identity is None:
             return
@@ -164,7 +168,13 @@ def _record_action_turn(
             chat_type="p2p",
         )
         mirror_transcript = False
-    assistant_text = follow_up_text if follow_up_text.strip() else outcome
+        assistant_text = follow_up_text if follow_up_text.strip() else outcome
+    elif follow_up_text.strip():
+        assistant_text = follow_up_text
+    elif isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
+        assistant_text = format_phone_prefill(str(client_action.get("text") or ""))
+    else:
+        assistant_text = outcome
     if not assistant_text:
         return
     from handlers.session import record_side_turn

@@ -20,7 +20,7 @@ from conveyor.web.web_chat_port import WebChatPort
 from handlers.busy_chat import answer_if_busy, is_light_message
 from handlers.dispatch import dispatch
 from handlers.job_queue import JobQueue, QueueJobState
-from handlers.session import build_context_prompt
+from handlers.session import append_turn, build_context_prompt
 from runner import CodexRunner
 from runner.chat_client import ChatConfig, ChatError
 
@@ -121,8 +121,18 @@ class LightMessageTests(unittest.TestCase):
             "谢谢",
             "你是谁？",
             "什么是 HTTP 304？",
+            "什么是分布式锁",
             "什么是递归？",
-            "为什么天空是蓝的",
+            "什么叫幂等",
+            "幂等是什么意思",
+            "TCP 和 UDP 的区别",
+            "TCP跟UDP有什么区别是什么",
+            "what is a mutex",
+            "what is a mutex?",
+            "what are goroutines",
+            "what does idempotent mean",
+            "difference between TCP and UDP",
+            "what is the difference between TCP and UDP",
         ]
         not_light = [
             "好",
@@ -141,13 +151,53 @@ class LightMessageTests(unittest.TestCase):
             "帮我写首诗",
             "帮我改一下按钮",
             "怎么把按钮改成蓝色",
+            "为什么天空是蓝的",
             "为什么失败了",
             "你好，帮我查日志",
+            "你好，谢谢",
             "删除 /srv/x",
             "/run hi",
             "x" * 81,
             "你好\n第二行",
             "",
+            # Review negatives
+            "发邮件告诉小王为什么延期",
+            "通知大家为什么停机",
+            "优化一下首页，不管怎么做",
+            "写份报告说明为什么亏损",
+            "记一下为什么选 Postgres",
+            "分析一下为什么登录慢",
+            "send an email to Bob to explain the delay",
+            "check why the build is red",
+            "批准，不用解释为什么",
+            "好，怎么做你定",
+            "怎么都行",
+            "选第二个，不管怎么样",
+            "停下，怎么回事",
+            "go ahead and explain why",
+            "为什么",
+            "怎么了",
+            "怎么样了",
+            "第二点是什么意思",
+            "你为什么改了首页",
+            "磁盘为什么满了",
+            "网站为什么打不开",
+            "CI 为什么红了",
+            "日程是什么",
+            "比特币为什么跌了",
+            "what is on my calendar",
+            "what is the disk usage",
+            "what are my reminders",
+            # Narrow allow-list boundaries
+            "define mutex",
+            "HTTP 304是什么",
+            "什么是 " + "a" * 31,
+            "什么是 A；B",
+            "什么是CI",
+            "什么是PR",
+            "what is the last message",
+            "what is on the server",
+            "what is my IP",
         ]
         for text in light:
             with self.subTest(light=text):
@@ -456,6 +506,155 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
         queued_rows = [r for r in self._rows() if r[0] != running_id]
         self.assertEqual(len(queued_rows), 1)
         self.assertEqual(queued_rows[0][2], "你好")
+
+    def _reset_queued_except(self, running_id: str) -> None:
+        conn = self.queue._get_conn()
+        try:
+            with conn:
+                conn.execute("DELETE FROM queued_jobs WHERE id != ?", (running_id,))
+        finally:
+            conn.close()
+
+    async def test_last_turn_question_or_card_queues_greeting_but_allows_concept(self) -> None:
+        running_id = await self._start_job_for_a()
+        prev_turns = [
+            "要继续吗？",
+            "Should I proceed?",
+            "[已发按钮卡，还没点：开始 / 取消]\n准备开始",
+            "[已发数字选项，还没选：1. 开始 / 2. 取消；发别的话后这些选项失效]\n选一个",
+            "等你确认：在待处理里批准后才会写进项目。",
+            "已拒绝这次操作",
+        ]
+        for idx, prev_assistant in enumerate(prev_turns):
+            with self.subTest(prev=prev_assistant):
+                self._reset_queued_except(running_id)
+                chat_id = f"agent-g2-{idx}"
+                msg = _msg("谢谢", chat_id=chat_id)
+                append_turn(self.settings, msg, "prev", prev_assistant, kind="chat", mirror_transcript=False)
+                with (
+                    mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+                    mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+                    mock.patch(
+                        "runner.chat_client.complete_chat",
+                        new=mock.AsyncMock(return_value={"content": "表示缓存未修改。\n[[CONFIDENCE: high]]"}),
+                    ) as mock_chat,
+                ):
+                    out = await answer_if_busy(msg, self.settings, self.runner, "谢谢")
+                    concept = await answer_if_busy(msg, self.settings, self.runner, "什么是 HTTP 304")
+                self.assertIsNone(out)
+                # Only the concept question calls the model.
+                self.assertEqual(mock_chat.await_count, 1)
+                self.assertEqual(concept, "表示缓存未修改。")
+
+    async def test_guard_3_and_4_flow_on_web_and_dispatch(self) -> None:
+        running_id = await self._start_job_for_a()
+        # Guard 3 (last turn asks question / has card) -> greeting queues once on web and dispatch.
+        for surface in ("web", "dispatch"):
+            with self.subTest(guard="last_turn_card", surface=surface):
+                self._reset_queued_except(running_id)
+                if surface == "web":
+                    chat_id = agents.chat_id_for(self.agent_b["id"])
+                    msg = _msg("你好", chat_id=chat_id)
+                    append_turn(
+                        self.settings, msg, "建项目",
+                        "[已发按钮卡，还没点：开始 / 取消]\n准备开始",
+                        kind="action_card", mirror_transcript=False,
+                    )
+                    durable = session_identity("web", chat_id, "web-console")
+                    event_q: std_queue.Queue = std_queue.Queue()
+                    port = WebChatPort(event_q, self.settings, durable, prompt="你好")
+                    with (
+                        mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+                        mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+                        mock.patch("runner.chat_client.complete_chat", new_callable=mock.AsyncMock) as mock_chat,
+                    ):
+                        await run_web_chat(msg, port, self.settings, self.runner, "你好")
+                    mock_chat.assert_not_awaited()
+                    events = _drain_events(event_q)
+                    msg_texts = [d["text"] for n, d in events if n == "message"]
+                    self.assertEqual(len(msg_texts), 1)
+                    self.assertIn("已排队", msg_texts[0])
+                    self.assertEqual(events[-1], ("done", {"outcome": "queued"}))
+                else:
+                    msg = _msg("你好", channel="telegram", operator_id="1", chat_id="tg-g3")
+                    append_turn(
+                        self.settings, msg, "问一下", "要删除吗？",
+                        kind="chat", mirror_transcript=False,
+                    )
+                    port = _FakePort()
+                    with (
+                        mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+                        mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+                        mock.patch("runner.chat_client.complete_chat", new_callable=mock.AsyncMock) as mock_chat,
+                    ):
+                        await dispatch(msg, port, self.settings, self.runner)
+                    mock_chat.assert_not_awaited()
+                    self.assertEqual(port.replies, [])
+                    self.assertEqual(len(port.notices), 1)
+                    self.assertIn("已排队", port.notices[0])
+                queued = [r for r in self._rows() if r[0] != running_id]
+                self.assertEqual(len(queued), 1)
+                self.assertEqual(queued[0][1], QueueJobState.QUEUED.value)
+
+        # Guard 4 (answer claims or promises an action) -> rejected and queued once on web and dispatch.
+        claim_replies = [
+            "已记下这件事。\n[[CONFIDENCE: high]]",
+            "我已经安排好了。\n[[CONFIDENCE: high]]",
+            "马上处理。\n[[CONFIDENCE: high]]",
+            "这就去修改。\n[[CONFIDENCE: high]]",
+            "我来帮你查。\n[[CONFIDENCE: high]]",
+            "正在创建。\n[[CONFIDENCE: high]]",
+            "稍后通知你。\n[[CONFIDENCE: high]]",
+            "我会发送邮件。\n[[CONFIDENCE: high]]",
+            "I've noted that.\n[[CONFIDENCE: high]]",
+            "I'll handle it.\n[[CONFIDENCE: high]]",
+            "I have started the task.\n[[CONFIDENCE: high]]",
+            "I have sent the report.\n[[CONFIDENCE: high]]",
+            "I have scheduled it.\n[[CONFIDENCE: high]]",
+            "I have done that.\n[[CONFIDENCE: high]]",
+        ]
+        for surface in ("web", "dispatch"):
+            for reply_text in claim_replies:
+                with self.subTest(guard="action_claim", surface=surface, reply=reply_text):
+                    self._reset_queued_except(running_id)
+                    if surface == "web":
+                        chat_id = "agent-g4-web"
+                        msg = _msg("什么是 HTTP 304", chat_id=chat_id)
+                        durable = session_identity("web", chat_id, "web-console")
+                        event_q = std_queue.Queue()
+                        port = WebChatPort(event_q, self.settings, durable, prompt="什么是 HTTP 304")
+                        with (
+                            mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+                            mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+                            mock.patch(
+                                "runner.chat_client.complete_chat",
+                                new=mock.AsyncMock(return_value={"content": reply_text}),
+                            ),
+                        ):
+                            await run_web_chat(msg, port, self.settings, self.runner, "什么是 HTTP 304")
+                        events = _drain_events(event_q)
+                        msg_texts = [d["text"] for n, d in events if n == "message"]
+                        self.assertEqual(len(msg_texts), 1)
+                        self.assertIn("已排队", msg_texts[0])
+                        self.assertEqual(events[-1], ("done", {"outcome": "queued"}))
+                    else:
+                        msg = _msg("什么是 HTTP 304", channel="telegram", operator_id="1", chat_id="tg-g4")
+                        port = _FakePort()
+                        with (
+                            mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+                            mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+                            mock.patch(
+                                "runner.chat_client.complete_chat",
+                                new=mock.AsyncMock(return_value={"content": reply_text}),
+                            ),
+                        ):
+                            await dispatch(msg, port, self.settings, self.runner)
+                        self.assertEqual(port.replies, [])
+                        self.assertEqual(len(port.notices), 1)
+                        self.assertIn("已排队", port.notices[0])
+                    queued = [r for r in self._rows() if r[0] != running_id]
+                    self.assertEqual(len(queued), 1)
+                    self.assertEqual(queued[0][1], QueueJobState.QUEUED.value)
 
 
 if __name__ == "__main__":

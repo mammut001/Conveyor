@@ -263,9 +263,16 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
                 expected = f"把这句话补全再发给我：在 {repo_name} 上持续改进 5 小时：做商城"
                 self.assertEqual(reply.replies, [expected])
                 self.assertNotIn("已填到输入框", "\n".join(reply.replies))
-                # Prefill is a local-only helper step, adding nothing to either store.
-                self.assertEqual(get_recent_turns(settings, msg), turns_before)
-                self.assertEqual(self._transcript_rows(settings, msg), rows_before)
+                # Phone prefill press is recorded once with the phone text, not the web outcome.
+                turns_after = get_recent_turns(settings, msg)
+                self.assertEqual(len(turns_after), len(turns_before) + 1)
+                self.assertEqual(turns_after[-1]["user"], "点击「让它开始干活」")
+                self.assertEqual(turns_after[-1]["assistant"], expected)
+                self.assertEqual(turns_after[-1]["kind"], "action_card")
+                rows_after = self._transcript_rows(settings, msg)
+                self.assertEqual(len(rows_after), len(rows_before) + 2)
+                self.assertEqual(rows_after[-2]["content"], "点击「让它开始干活」")
+                self.assertEqual(rows_after[-1]["content"], expected)
 
     # -- session and transcript recording -----------------------------------
 
@@ -369,7 +376,7 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(get_recent_turns(self.settings, non_owner), [])
         self.assertEqual(self._transcript_rows(self.settings, non_owner), [])
 
-        # Failed stop sends the error reply and records nothing.
+        # Failed stop sends the error reply and records it once so the old card is closed.
         fail_card = chat_intents.create_action_card(
             self.settings,
             session_id="telegram:c1",
@@ -379,9 +386,52 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         )
         fail_port = FakePort()
         await chat_intents_phone.run_action(self.settings, msg, fail_port, fail_card["buttons"][0]["id"])
-        self.assertTrue(fail_port.replies)
-        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
-        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 2)
+        self.assertEqual(len(fail_port.replies), 1)
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["user"], "点击「停止」")
+        self.assertEqual(turns[1]["assistant"], fail_port.replies[0])
+        self.assertEqual(turns[1]["kind"], "action_card")
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[2]["content"], "点击「停止」")
+        self.assertEqual(rows[3]["content"], fail_port.replies[0])
+
+        # Replay of the failed stop card stays unrecorded.
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), fail_card["buttons"][0]["id"])
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 2)
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 4)
+
+        # Failed 开始 press records the failure text once (no dead 「还没点」 card left last).
+        start_fail_card = chat_intents.create_action_card(
+            self.settings,
+            session_id="telegram:c1",
+            title="t",
+            text="开始吗",
+            buttons=[{
+                "label": "开始",
+                "action": "confirm_start_timed_goal",
+                "server_payload": {"repo_id": "missing", "duration_minutes": 60, "goal_text": "demo"},
+            }],
+        )
+        start_fail_port = FakePort()
+        await chat_intents_phone.run_action(self.settings, msg, start_fail_port, start_fail_card["buttons"][0]["id"])
+        self.assertEqual(len(start_fail_port.replies), 1)
+        self.assertIn("找不到对应的项目", start_fail_port.replies[0])
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(turns[2]["user"], "点击「开始」")
+        self.assertIn("找不到对应的项目", turns[2]["assistant"])
+        self.assertEqual(turns[2]["kind"], "action_card")
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[4]["content"], "点击「开始」")
+        self.assertIn("找不到对应的项目", rows[5]["content"])
+
+        # Replay of the failed 开始 card stays unrecorded.
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), start_fail_card["buttons"][0]["id"])
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 3)
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 6)
 
     async def test_feishu_card_and_choice_record_with_feishu_note_and_click(self) -> None:
         settings = replace(self.settings, lark_allowed_open_id="ou_owner")
