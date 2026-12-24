@@ -575,6 +575,9 @@ async def execute_confirmed_result(
             await port.reply(msg, ack_text)
     else:
         await port.reply(msg, result_text)
+    if msg.channel == "telegram" and action.tool_name == "reminders.cancel":
+        from handlers.reminder_cancel import remember_confirmed
+        remember_confirmed(settings, msg, result_text)
     return ConfirmationOutcome("accepted", executed=executed, result=result_text)
 
 

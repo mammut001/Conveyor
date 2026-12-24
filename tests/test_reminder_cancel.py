@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from channel.types import InboundMessage
 from conveyor.web.web_chat import WebChatPort, decide_tool_approval, run_web_chat
-from handlers.reminder_cancel import NO_OWNER_REPLY, resolve
-from handlers.tools.confirm import clear_all_pending, get_pending_for_context
+from handlers.reminder_cancel import AGENT_REPLY, GROUP_REPLY, NO_OWNER_REPLY, handle_chat, resolve
+from handlers.session import append_turn, get_recent_turns
+from handlers.tools.confirm import clear_all_pending, count_pending_for_context, get_pending_for_context
 from personal_tools import cli
 from personal_tools.reminders import cancel_summary
 from personal_tools.store import PersonalToolsStore
@@ -41,6 +42,9 @@ class _Base(unittest.IsolatedAsyncioTestCase):
 
     def status(self, reminder_id: int) -> str:
         return PersonalToolsStore(self.settings).get_reminder(reminder_id).status
+
+    def _web_msg(self, text: str) -> InboundMessage:
+        return InboundMessage(channel="web", operator_id="web-console", chat_id="c1", message_id="m1", text=text)
 
     async def _web(self, text: str):
         q: queue.Queue = queue.Queue()
@@ -109,13 +113,76 @@ class ParserTest(_Base):
             with self.subTest(text=text):
                 self.assertEqual(resolve(self.settings, "web-console", text), (None, None))
 
-    def test_text_form_with_one_pending_match_opens_the_card(self) -> None:
+    def test_everyday_wordings_open_the_card(self) -> None:
         rid = self.create("明天早上8点 交房租")
-        self.create("明天晚上8点 买菜")
-        for text in ("房租那个取消掉", "把房租的提醒取消掉", "房租那个提醒取消掉",
-                     "取消交房租的提醒", "取消房租那个"):
+        for text in (
+            f"「取消提醒 {rid}」", f"『取消提醒 {rid}』", f"“取消提醒 {rid}”", f"`取消提醒 {rid}`",
+            f"帮我取消提醒 {rid}", f"请取消提醒 {rid}", f"麻烦帮我取消提醒 {rid}", f"请帮我取消提醒 {rid}",
+            f"取消提醒 {rid} 号", f"把 {rid} 号提醒取消掉", f"{rid}号提醒取消", f"取消第 {rid} 条提醒",
+            f"取消提醒：{rid}", f"取消提醒 {rid} 吧", f"取消掉提醒 {rid}", f"把提醒 {rid} 取消了",
+            f"删除 {rid} 号提醒吧",
+        ):
             with self.subTest(text=text):
                 self.assertEqual(resolve(self.settings, "web-console", text), (rid, None))
+
+    def test_text_forms_with_one_pending_match_open_the_card(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        self.create("明天晚上8点 买菜")
+        for text in ("把房租的提醒取消掉", "房租那个提醒取消掉", "取消房租提醒", "取消房租那个提醒",
+                     "帮我把房租的提醒取消", "删除房租的提醒", "删掉房租那个提醒", "把房租那个提醒删掉",
+                     "取消交房租的提醒"):
+            with self.subTest(text=text):
+                self.assertEqual(resolve(self.settings, "web-console", text), (rid, None))
+
+    def test_text_form_without_reminder_word_needs_a_reminder_turn(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        self.create("明天晚上8点 买菜")
+        msg = self._web_msg("房租那个取消掉")
+        for text in ("房租那个取消掉", "取消房租那个"):
+            with self.subTest(text=text):
+                self.assertEqual(resolve(self.settings, "web-console", text, msg=msg), (None, None))
+        append_turn(self.settings, msg, "提醒我交房租", "好的", mirror_transcript=False)
+        for text in ("房租那个取消掉", "取消房租那个"):
+            with self.subTest(text=text):
+                self.assertEqual(resolve(self.settings, "web-console", text, msg=msg), (rid, None))
+        append_turn(self.settings, msg, "今天天气怎么样", "晴", mirror_transcript=False)
+        self.assertEqual(resolve(self.settings, "web-console", "房租那个取消掉", msg=msg), (None, None))
+
+    def test_text_form_without_reminder_word_lists_several_matches_after_a_reminder_turn(self) -> None:
+        first = self.create("明天早上8点 交电费")
+        second = self.create("明天晚上8点 交电费")
+        msg = self._web_msg("电费那个取消掉")
+        append_turn(self.settings, msg, "提醒我交电费", "好的", mirror_transcript=False)
+        target, reply = resolve(self.settings, "web-console", "电费那个取消掉", msg=msg)
+        self.assertIsNone(target)
+        self.assertIn(f"「取消提醒 {first}」", reply)
+        self.assertIn(f"「取消提醒 {second}」", reply)
+
+    def test_named_agent_that_cannot_cancel_gets_a_reply_and_no_card(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        with patch("conveyor.agents.named_agents.tool_allowed", return_value=False):
+            self.assertEqual(resolve(self.settings, "web-console", f"取消提醒 {rid}", msg=self._web_msg("")),
+                             (None, AGENT_REPLY))
+
+    async def test_feishu_numbered_form_from_owner_gets_a_reply_and_no_card(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        settings = dataclasses.replace(self.settings, lark_allowed_open_id="ou_owner")
+        port = FakePort()
+        owner = InboundMessage(channel="feishu", operator_id="ou_owner", chat_id="oc_1", message_id="m1",
+                               text=f"取消提醒 {rid}", chat_type="p2p")
+        self.assertTrue(await handle_chat(owner, port, settings, None, owner.text))
+        self.assertEqual(port.replies, [GROUP_REPLY])
+        self.assertIsNone(get_pending_for_context("ou_owner", "oc_1", "feishu"))
+        self.assertEqual(self.status(rid), "pending")
+
+    async def test_feishu_numbered_form_from_someone_else_passes_through(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        settings = dataclasses.replace(self.settings, lark_allowed_open_id="ou_owner")
+        port = FakePort()
+        other = InboundMessage(channel="feishu", operator_id="ou_other", chat_id="oc_1", message_id="m1",
+                               text=f"取消提醒 {rid}", chat_type="group")
+        self.assertFalse(await handle_chat(other, port, settings, None, other.text))
+        self.assertEqual(port.replies, [])
 
     def test_text_form_with_several_matches_and_no_reminder_word_passes_through(self) -> None:
         self.create("明天早上8点 交电费")
@@ -178,6 +245,7 @@ class WebFlowTest(_Base):
 
     async def test_text_form_raises_card_for_the_single_match(self) -> None:
         rid = self.create("明天早上8点 交房租")
+        append_turn(self.settings, self._web_msg(""), "提醒我交房租", "好的", mirror_transcript=False)
         events, job, _ = await self._web("房租那个取消掉")
         approvals = [d for e, d in events if e == "approval"]
         self.assertEqual([a["arg"] for a in approvals], [str(rid)])
@@ -214,11 +282,25 @@ class WebFlowTest(_Base):
 
     async def test_card_is_recorded_in_the_conversation(self) -> None:
         rid = self.create("明天早上8点 交房租")
-        record = Mock()
-        with patch("conveyor.web.web_chat._record_console_turn", record):
-            await self._web(f"取消提醒 {rid}")
-        record.assert_called_once()
-        self.assertEqual(record.call_args.args[1].text, f"取消提醒 {rid}")
+        await self._web(f"取消提醒 {rid}")
+        last = get_recent_turns(self.settings, self._web_msg(""))[-1]
+        self.assertEqual(last["user"], f"取消提醒 {rid}")
+        self.assertRegex(last["assistant"], rf"^已弹出确认卡：取消提醒 #{rid} · .+ · .+（还没执行）$")
+
+    async def test_repeated_command_leaves_one_card(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        await self._web(f"取消提醒 {rid}")
+        await self._web(f"取消提醒 {rid}")
+        self.assertEqual(count_pending_for_context("web-console", "c1", "web"), 1)
+
+    async def test_named_agent_that_cannot_cancel_gets_no_card(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        with patch("conveyor.agents.named_agents.tool_allowed", return_value=False):
+            events, job, _ = await self._web(f"取消提醒 {rid}")
+        self.assertEqual([d for e, d in events if e == "approval"], [])
+        self.assertTrue(any(AGENT_REPLY in str(d) for e, d in events))
+        self.assertIsNone(get_pending_for_context("web-console", "c1", "web"))
+        job.assert_not_awaited()
 
     async def test_typed_cancel_while_card_is_open_rejects_the_card(self) -> None:
         rid = self.create("明天早上8点 交房租")
@@ -265,6 +347,16 @@ class TelegramFlowTest(_Base):
         await self._tg("取消")
         await self._tg("房租那个取消掉")
         self.assertEqual(get_pending_for_context(OWNER, "chat-1", "telegram").arg, str(rid))
+
+    async def test_card_and_typed_confirm_are_recorded_once(self) -> None:
+        rid = self.create("明天早上8点 交房租")
+        await self._tg(f"取消提醒 {rid}")
+        self.assertIn("已弹出确认卡：取消提醒 #", get_recent_turns(self.settings, _msg(""))[-1]["assistant"])
+        await self._tg("确认")
+        turns = get_recent_turns(self.settings, _msg(""))
+        self.assertEqual(turns[-1]["user"], "确认")
+        self.assertEqual(turns[-1]["kind"], "tool_result")
+        self.assertEqual(self.status(rid), "cancelled")
 
     async def test_path_delete_still_raises_pi_destructive(self) -> None:
         await self._tg("删除 /srv/a")

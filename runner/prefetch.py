@@ -65,7 +65,8 @@ def _tool_registry_text(self, job: Job) -> str:
         '    List:   cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.list\n'
         "    This command cannot change or cancel a reminder. To cancel one, run List\n"
         "    above to get its number, then tell the user to send exactly 「取消提醒 <编号>」\n"
-        "    (for example 「取消提醒 7」), which brings up the confirmation card. If several\n"
+        "    (for example 「取消提醒 7」), which brings up the confirmation card in the web\n"
+        "    console or the owner's Telegram private chat only. If several\n"
         "    could match, list them with their numbers. Never tell the user to send\n"
         "    reminders.cancel or a /tool command, never edit the reminder database, and\n"
         "    never say it is cancelled.\n\n"
