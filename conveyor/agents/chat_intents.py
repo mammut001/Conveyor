@@ -104,6 +104,7 @@ from conveyor.agents.intents.detection import (
     detect_intent,
     detect_status_intent,
     is_activity_question,
+    is_schedule_list_question,
 )
 from conveyor.agents.intents.formatting import (
     DEFAULT_TIMED_GOAL_OUTCOME,

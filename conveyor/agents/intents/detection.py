@@ -496,3 +496,27 @@ def is_activity_question(text: str) -> bool:
     if not raw:
         return False
     return bool(_RUNNING_ACTIVITY_QUESTION_RE.fullmatch(raw))
+
+
+_SCHEDULE_SYSTEM_TERM_RE = re.compile(
+    r"服务器|系统|\bsystemd\b|\bcron\b|\btimers?\b",
+    re.IGNORECASE,
+)
+_SCHEDULE_LIST_TARGET = r"(?:定时任务|提醒)(?:[和及与、](?:定时任务|提醒))?"
+_SCHEDULE_LIST_QUESTION_RE = re.compile(
+    rf"^(?:"
+    rf"(?:现在)?(?:我)?(?:现在)?(?:都)?(?:还)?有哪些{_SCHEDULE_LIST_TARGET}"
+    rf"|(?:现在)?(?:我)?(?:现在)?(?:还)?有(?:没有)?{_SCHEDULE_LIST_TARGET}"
+    rf"|(?:现在)?列出(?:我的)?{_SCHEDULE_LIST_TARGET}"
+    rf")(?:吗)?[?？!！。，,、~～….\s]*$"
+)
+
+
+def is_schedule_list_question(text: str) -> bool:
+    """Return True when the whole message asks to list Conveyor's routines/reminders."""
+    raw = (text or "").strip()
+    if not raw or raw.startswith("/"):
+        return False
+    if _SCHEDULE_SYSTEM_TERM_RE.search(raw):
+        return False
+    return bool(_SCHEDULE_LIST_QUESTION_RE.fullmatch(raw))
