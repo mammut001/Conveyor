@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
-from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback
 
 logger = logging.getLogger("conveyor.runner.cli_backend")
@@ -152,6 +152,8 @@ class CliBackend(CodexRunner):
             start_new_session=True,
         )
         job.process = process
+        if await cancel_after_spawn(job, process):
+            return
         assert process.stdout is not None
         assert job.log_path is not None
         assert job.final_message_path is not None

@@ -251,6 +251,30 @@ class RunTests(unittest.TestCase):
             self.assertNotEqual(job.return_code, 0)
             self.assertIsNone(job.process)
 
+    def test_stop_requested_during_spawn_stops_process_before_running(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "wt"
+            root.mkdir()
+            bindir = Path(temp) / "bin"
+            bindir.mkdir()
+            _fake_cli(bindir, "grok", "open('ran.txt', 'w').write('ran')\nprint('done')\n")
+            real_create = asyncio.create_subprocess_exec
+            job = _job(root)
+
+            async def create_and_cancel(*args, **kwargs):
+                proc = await real_create(*args, **kwargs)
+                job.cancel_requested = True
+                return proc
+
+            with patch.dict(os.environ, {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}):
+                backend = create_worker_backend("grok", _settings(root))
+                with patch("runner.cli_backend.asyncio.create_subprocess_exec", side_effect=create_and_cancel):
+                    self._run(backend, job)
+            self.assertIsNone(job.process)
+            self.assertEqual(job.error, "cancelled")
+            self.assertFalse((root / "ran.txt").exists())
+            self.assertFalse(job.final_message_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

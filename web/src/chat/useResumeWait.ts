@@ -5,7 +5,13 @@ import { mapHistoryMessages } from './history';
 const RESUME_LOOKBACK_MS = 15 * 60 * 1000;
 const RESUME_WAIT_LIMIT_MS = 10 * 60 * 1000;
 const RESUME_POLL_INTERVAL_MS = 3000;
+const RESUME_SLOW_POLL_INTERVAL_MS = 10 * 1000;
 const RESUME_TICK_TIMEOUT_MS = 15 * 1000;
+const INTERIM_KINDS = new Set(['status', 'change_card', 'delegation_card', 'notice']);
+
+function isInterimMessage(m: HistoryMessage | undefined): boolean {
+  return Boolean(m?.kind && INTERIM_KINDS.has(m.kind));
+}
 
 type ResumeWaitState = {
   sessionId: string;
@@ -79,7 +85,7 @@ export function useResumeWait({
 
   const checkResumeWaiting = useCallback(async (msgs: ChatMessage[]) => {
     const askedFor = sessionIdRef.current;
-    if (!askedFor) return;
+    if (!askedFor || msgs.length === 0) return;
     const lastMessage = [...msgs].reverse().find(m => !m.notice);
     const now = new Date();
     const created = lastMessage ? new Date(lastMessage.created_at) : null;
@@ -98,21 +104,23 @@ export function useResumeWait({
       if (!res.ok) return;
       const data = await res.json();
       const jobs: any[] = Array.isArray(data.jobs) ? data.jobs : [];
-      const job = recentUser
+      const exactMatch = recentUser
         ? jobs.find(j => (
           j.channel === 'web'
           && (j.state === 'queued' || j.state === 'running')
           && jobMatchesSession(j, askedFor)
           && j.metadata?.original_text === lastMessage?.text
         ))
-        : jobs.find(j => (
-          j.channel === 'web'
-          && (j.state === 'queued' || j.state === 'running')
-          && jobHasSession(j)
-          && jobMatchesSession(j, askedFor)
-        ));
+        : undefined;
+      const job = exactMatch || jobs.find(j => (
+        j.channel === 'web'
+        && (j.state === 'queued' || j.state === 'running')
+        && jobHasSession(j)
+        && jobMatchesSession(j, askedFor)
+      ));
       if (job && !sendingRef.current && sessionIdRef.current === askedFor) {
-        setResumeWait({ sessionId: askedFor, jobId: String(job.id || ''), byId: !recentUser });
+        const jobId = String(job.id || '');
+        setResumeWait({ sessionId: askedFor, jobId, byId: !exactMatch && Boolean(jobId) });
       }
     } catch { }
   }, [token, sendingRef]);
@@ -156,7 +164,7 @@ export function useResumeWait({
 
     const tick = async () => {
       if (!alive) return;
-      if (elapsedVisibleMs() >= RESUME_WAIT_LIMIT_MS) {
+      if (!waitById && elapsedVisibleMs() >= RESUME_WAIT_LIMIT_MS) {
         alive = false;
         activeController?.abort();
         setResumeWait(null);
@@ -169,7 +177,7 @@ export function useResumeWait({
       activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), RESUME_TICK_TIMEOUT_MS);
       try {
-        let lastMessage: ChatMessage | undefined;
+        let lastMessageText: string | undefined;
         if (!waitById) {
           const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
             headers: { Authorization: `Bearer ${token}` },
@@ -178,13 +186,14 @@ export function useResumeWait({
           if (!alive || !res.ok) return;
           const data = await res.json();
           if (!alive || !Array.isArray(data.messages)) return;
-          const newMessages = mapHistoryMessages(data.messages);
-          lastMessage = [...newMessages].reverse().find(m => !m.notice);
-          if (lastMessage && lastMessage.role === 'assistant') {
-            setMessages(newMessages);
+          const rawMessages = data.messages as HistoryMessage[];
+          const lastRaw = [...rawMessages].reverse().find(m => !isInterimMessage(m));
+          if (lastRaw && lastRaw.role === 'assistant') {
+            setMessages(mapHistoryMessages(rawMessages));
             setResumeWait(null);
             return;
           }
+          lastMessageText = lastRaw?.text;
         }
 
         const jobsRes = await fetch('/api/jobs', {
@@ -195,7 +204,7 @@ export function useResumeWait({
         const jobsData = await jobsRes.json();
         if (!alive) return;
         const jobs: any[] = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
-        const job = waitById && waitJobId
+        const job = waitById
           ? jobs.find(j => (
             j.id === waitJobId
             && j.channel === 'web'
@@ -206,7 +215,7 @@ export function useResumeWait({
             j.channel === 'web'
             && (j.state === 'queued' || j.state === 'running')
             && jobMatchesSession(j, sessionId)
-            && (waitJobId ? j.id === waitJobId : j.metadata?.original_text === lastMessage?.text)
+            && (waitJobId ? j.id === waitJobId : j.metadata?.original_text === lastMessageText)
           ));
         if (!job) {
           setResumeWait(null);
@@ -220,9 +229,19 @@ export function useResumeWait({
       }
     };
 
-    const interval = window.setInterval(() => {
-      void tick();
-    }, RESUME_POLL_INTERVAL_MS);
+    let timerId: number | null = null;
+    const scheduleNext = () => {
+      if (!alive) return;
+      const delay = waitById && elapsedVisibleMs() >= RESUME_WAIT_LIMIT_MS
+        ? RESUME_SLOW_POLL_INTERVAL_MS
+        : RESUME_POLL_INTERVAL_MS;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void tick();
+        scheduleNext();
+      }, delay);
+    };
+    scheduleNext();
     const onVisibilityChange = () => {
       syncVisibilityClock(Date.now());
       if (document.visibilityState === 'visible') {
@@ -233,10 +252,10 @@ export function useResumeWait({
     return () => {
       alive = false;
       activeController?.abort();
-      window.clearInterval(interval);
+      if (timerId !== null) window.clearTimeout(timerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [resumeWaiting, waitJobId, waitById, sessionId, token, loadHistory, setMessages]);
 
-  return { resumeWaiting, resumeJobId: waitJobId, startResumeWait };
+  return { resumeWaiting, resumeJobId: waitJobId, resumeWaitById: waitById, startResumeWait };
 }

@@ -23,7 +23,7 @@ from conveyor.agents.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.attachments import attachments_root, prompt_images
 from runner.core import CodexRunner
-from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback, RedactedProseBuffer, StreamedProse
 
 
@@ -123,6 +123,8 @@ class ClaudeCodeBackend(CodexRunner):
             start_new_session=True,
         )
         job.process = process
+        if await cancel_after_spawn(job, process):
+            return
         assert process.stdin is not None
         payload = (job.mode.stdin_prefix + self._prefetch_memory(job) + job.prompt).encode("utf-8")
         process.stdin.write(payload)

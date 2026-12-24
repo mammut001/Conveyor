@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from conveyor.core.config import Settings
 from runner.claude_code import ClaudeCodeBackend
@@ -171,6 +172,56 @@ class ProcessGroupTests(unittest.TestCase):
                 self.assertEqual(scenario.job.error, "")
                 self.assertEqual(scenario.final.read_text(encoding="utf-8"), "done")
                 scenario.assert_grandchild_gone(self)
+
+    def test_cancel_during_spawn_stops_codex_attempt_before_stdin_or_readers(self) -> None:
+        from runner import process_group as pg
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            scenario = _Scenario(directory, "codex", "")
+            fake = directory / "fake-codex"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "trap 'exit 143' TERM\n"
+                "while true; do sleep 0.05; done\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            scenario.job.log_path = directory / "attempt.log"
+            real_create = asyncio.create_subprocess_exec
+            real_stop = pg.stop_group
+            spawned: list[int] = []
+            stopped: list[int] = []
+
+            async def create_and_cancel(*args, **kwargs):
+                proc = await real_create(*args, **kwargs)
+                spawned.append(proc.pid)
+                scenario.job.cancel_requested = True
+                scenario.job.last_event = "cancelling"
+                return proc
+
+            async def spy_stop(proc, *args, **kwargs):
+                stopped.append(proc.pid)
+                return await real_stop(proc, *args, **kwargs)
+
+            async def spy_cancel_after_spawn(job, proc):
+                return await pg.cancel_after_spawn(job, proc, stop=spy_stop)
+
+            started = time.monotonic()
+            with patch("asyncio.create_subprocess_exec", side_effect=create_and_cancel), \
+                    patch("runner.operators.run.cancel_after_spawn", side_effect=spy_cancel_after_spawn):
+                asyncio.run(asyncio.wait_for(scenario.attempt(), BOUND_SECONDS))
+
+            self.assertLess(time.monotonic() - started, BOUND_SECONDS)
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(stopped, spawned)
+            self.assertIsNone(scenario.job.process)
+            self.assertEqual(scenario.job.error, "cancelled")
+            self.assertIsNotNone(scenario.job.return_code)
+            self.assertFalse(scenario.final.exists())
+            self.assertFalse(scenario.job.log_path.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(spawned[0], 0)
 
 
 if __name__ == "__main__":

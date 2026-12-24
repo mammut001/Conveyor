@@ -444,6 +444,43 @@ class ClaudeCodeBackendTests(unittest.TestCase):
 
             asyncio.run(scenario())
 
+    def test_stop_requested_during_spawn_stops_provider_before_running(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            root.mkdir()
+            fake = root / "fake-claude"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "open('ran.txt', 'w').write('ran')\n"
+                "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done'}), flush=True)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            backend = ClaudeCodeBackend(_settings(root))
+            backend.claude_bin = str(fake)
+            job = Job("job-1", JobMode.FIX, "edit safely", "unused")
+            job.worktree_path = root
+            job.log_path = root / "attempt.jsonl"
+            job.final_message_path = root / "final.txt"
+            real_create = asyncio.create_subprocess_exec
+
+            async def create_and_cancel(*args, **kwargs):
+                proc = await real_create(*args, **kwargs)
+                job.cancel_requested = True
+                return proc
+
+            async def on_progress(_value: str) -> None:
+                pass
+
+            with patch("runner.claude_code.asyncio.create_subprocess_exec", side_effect=create_and_cancel):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+
+            self.assertIsNone(job.process)
+            self.assertEqual(job.error, "cancelled")
+            self.assertFalse((root / "ran.txt").exists())
+            self.assertFalse(job.final_message_path.exists())
+
     def test_full_lifecycle_cancel_terminates_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "repo"

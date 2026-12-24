@@ -210,7 +210,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   }, [loadHistory, takeInflight, restoreInterrupted]);
 
-  const { resumeWaiting, resumeJobId, startResumeWait } = useResumeWait({
+  const { resumeWaiting, resumeJobId, resumeWaitById, startResumeWait } = useResumeWait({
     sessionId,
     busy,
     token,
@@ -259,7 +259,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     setSessionId(sid);
     if (!agentSessionId) localStorage.setItem('conveyor-chat-session', sid);
     onSessionChangeRef.current?.(sid);
-    void loadHistory(sid);
+    const startVersion = historyVersionRef.current + 1;
+    void loadHistory(sid).then(stored => {
+      if (stored && historyVersionRef.current === startVersion && sessionIdRef.current === sid) {
+        void checkResumeWaitingRef.current(mapHistoryMessages(stored));
+      }
+    });
     textareaRef.current?.focus();
   }, [agentSessionId, clearActiveJob, loadHistory]);
   const openedNonceRef = useRef(0);
@@ -275,7 +280,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     active,
     sessionId,
     busy,
-    resumeWaiting,
+    resumeWaiting: resumeWaiting && !resumeWaitById,
     token,
     sendingRef,
     historyVersionRef,

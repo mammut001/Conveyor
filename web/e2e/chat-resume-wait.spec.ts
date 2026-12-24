@@ -382,7 +382,8 @@ test('a hung resume-wait poll aborts after 15 s and polling continues', async ({
   await page.clock.fastForward(3_100)
   await expect(page.getByText('超时后重试拿到的回复')).toBeVisible()
   await expect(page.getByText('还在回复，好了会自动显示…')).toBeHidden()
-  expect(control.s1PollRequests).toBe(2)
+  // The app's own transcript refresh also reads history, so only a lower bound is stable.
+  expect(control.s1PollRequests).toBeGreaterThanOrEqual(2)
 
   // Release the held handler so route teardown does not dangle.
   never.resolve()
@@ -477,4 +478,358 @@ test('reaching the 10-minute limit ends the wait and reads history once more eve
   expect(control.s1PollRequests).toBe(2)
 
   never.resolve()
+})
+
+test('a by-id wait keeps going past 10 visible minutes and slows polling to 10 s', async ({ page }) => {
+  let jobRunning = true
+  let jobsRequests = 0
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => json(route, {
+      session_id: S1,
+      messages: [
+        { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+        { role: 'assistant', text: '⏳ 任务已排队', kind: 'status', created_at: iso(1) },
+      ],
+    }),
+    onJobs: route => {
+      // App.tsx polls /api/jobs every 3 s and sends If-None-Match once it has an ETag; the wait's tick does not.
+      if (!route.request().headers()['if-none-match']) jobsRequests += 1
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { etag: '"jobs-long"' },
+        body: JSON.stringify({
+          jobs: jobRunning ? [{
+            id: 'j-long',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'webchat-one',
+            state: 'running',
+            metadata: { session_id: S1, original_text: 'other' },
+          }] : [],
+        }),
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+  await expect(statusRow).toBeVisible()
+  await expect(statusRow.getByRole('button', { name: '停止' })).toBeVisible()
+
+  // Advance past 10 visible minutes in 30 s steps so mocked responses settle between ticks.
+  for (let i = 0; i < 20; i += 1) {
+    await page.clock.fastForward(30_000)
+  }
+  await expect(statusRow).toBeVisible()
+  await expect(statusRow.getByRole('button', { name: '停止' })).toBeVisible()
+
+  // One poll per 10 s window (3 s polling would give three per window).
+  const beforeSlow = jobsRequests
+  for (let i = 1; i <= 3; i += 1) {
+    await page.clock.fastForward(10_000)
+    await expect.poll(() => jobsRequests).toBe(beforeSlow + i)
+  }
+  await expect(statusRow).toBeVisible()
+
+  jobRunning = false
+  await page.clock.fastForward(10_100)
+  await expect(statusRow).toHaveCount(0)
+})
+
+test('a by-id wait keeps background sync running and does not end from history', async ({ page }) => {
+  let jobRunning = true
+  let otherReplySaved = false
+  let jobsRequests = 0
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => json(route, {
+      session_id: S1,
+      messages: otherReplySaved
+        ? [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '⏳ 任务已排队', kind: 'status', created_at: iso(1) },
+          { role: 'assistant', text: '另一条已保存的回复', origin_channel: 'web', created_at: iso(0) },
+        ]
+        : [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '⏳ 任务已排队', kind: 'status', created_at: iso(1) },
+        ],
+    }),
+    onJobs: route => {
+      if (!route.request().headers()['if-none-match']) jobsRequests += 1
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { etag: '"jobs-bg"' },
+        body: JSON.stringify({
+          jobs: jobRunning ? [{
+            id: 'j-bg',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'webchat-one',
+            state: 'running',
+            metadata: { session_id: S1, original_text: 'other' },
+          }] : [],
+        }),
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+  await expect(statusRow).toBeVisible()
+
+  // A resume tick polls /api/jobs, not history.
+  const jobsBeforeTick = jobsRequests
+  await page.clock.fastForward(3_100)
+  await expect.poll(() => jobsRequests).toBeGreaterThan(jobsBeforeTick)
+  expect(control.s1PollRequests).toBe(0)
+
+  // Background sync still runs every 15 s and displays the saved reply without ending the by-id wait.
+  otherReplySaved = true
+  await page.clock.fastForward(12_500)
+  await expect(page.getByText('另一条已保存的回复')).toBeVisible()
+  await expect(statusRow).toBeVisible()
+  await expect(statusRow.getByRole('button', { name: '停止' })).toBeVisible()
+
+  jobRunning = false
+  await page.clock.fastForward(3_100)
+  await expect(statusRow).toHaveCount(0)
+})
+
+test('a not-by-id wait skips interim status, card and notice rows', async ({ page }) => {
+  let finalReady = false
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: (route, count) => {
+      if (count === 1) {
+        return json(route, {
+          session_id: S1,
+          messages: [{ role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) }],
+        })
+      }
+      if (!finalReady) {
+        return json(route, {
+          session_id: S1,
+          messages: [
+            { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+            { role: 'assistant', text: '正在处理…', kind: 'status', created_at: iso(0) },
+            { role: 'assistant', text: '', kind: 'change_card', change_card: { job_id: 'j1', files: 1, summary: '改动' }, created_at: iso(0) },
+            { role: 'assistant', text: '', kind: 'delegation_card', delegation_card: { id: 'd1', title: '子任务', status: 'running' }, created_at: iso(0) },
+            { role: 'assistant', text: '系统提示', kind: 'notice', created_at: iso(0) },
+          ],
+        })
+      }
+      return json(route, {
+        session_id: S1,
+        messages: [
+          { role: 'user', text: RUNNING_USER_TEXT, origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '真正的最终回复', origin_channel: 'web', created_at: iso(0) },
+        ],
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.goto('/#chat')
+  const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+  await expect(statusRow).toBeVisible()
+
+  await page.clock.fastForward(3_100)
+  await expect.poll(() => control.s1PollRequests).toBeGreaterThanOrEqual(1)
+  await expect(statusRow).toBeVisible()
+
+  finalReady = true
+  await page.clock.fastForward(3_100)
+  await expect(page.getByText('真正的最终回复')).toBeVisible()
+  await expect(statusRow).toHaveCount(0)
+})
+
+test('checkResumeWaiting falls back to session match with byId when user text was redacted', async ({ page }) => {
+  const cancelCalls: string[] = []
+  let historyUpdated = false
+  let jobRunning = true
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => json(route, {
+      session_id: S1,
+      messages: historyUpdated
+        ? [
+          { role: 'user', text: '已脱敏的用户消息…', origin_channel: 'web', created_at: iso(1) },
+          { role: 'assistant', text: '中途保存的其他回答', origin_channel: 'web', created_at: iso(0) },
+        ]
+        : [{ role: 'user', text: '已脱敏的用户消息…', origin_channel: 'web', created_at: iso(1) }],
+    }),
+    onJobs: route => json(route, {
+      jobs: jobRunning ? [{
+        id: 'j-redacted',
+        channel: 'web',
+        operator_id: 'web-console',
+        chat_id: 'webchat-one',
+        state: 'running',
+        metadata: { session_id: S1, original_text: 'sk-real-unredacted-prompt-text' },
+      }] : [],
+    }),
+  }
+
+  await installMocks(page, control)
+  await page.route('**/api/jobs/*/cancel', route => {
+    cancelCalls.push(new URL(route.request().url()).pathname)
+    return json(route, { ok: true, message: 'Cancellation requested' })
+  })
+  await page.goto('/#chat')
+
+  const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+  await expect(statusRow).toBeVisible()
+
+  // Fallback matched byId: poll tick does not read history and stays active until the job stops.
+  historyUpdated = true
+  await page.clock.fastForward(3_100)
+  expect(control.s1PollRequests).toBe(0)
+  await expect(statusRow).toBeVisible()
+
+  await statusRow.getByRole('button', { name: '停止' }).click()
+  await expect.poll(() => cancelCalls).toEqual(['/api/jobs/j-redacted/cancel'])
+
+  jobRunning = false
+  await page.clock.fastForward(3_100)
+  await expect(statusRow).toHaveCount(0)
+})
+
+test('switching to an empty conversation does not fetch /api/jobs for checkResumeWaiting', async ({ page }) => {
+  // App.tsx caches ETag and sends If-None-Match on later polls; checkResumeWaiting does not.
+  let resumeJobsRequests = 0
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => json(route, {
+      session_id: S1,
+      messages: [{ role: 'assistant', text: '空闲会话', origin_channel: 'web', created_at: iso(5) }],
+    }),
+    onJobs: route => {
+      if (route.request().headers()['if-none-match'] === '"jobs-empty"') {
+        return route.fulfill({ status: 304, headers: { etag: '"jobs-empty"' } })
+      }
+      resumeJobsRequests += 1
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { etag: '"jobs-empty"' },
+        body: JSON.stringify({ jobs: [] }),
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.route('**/api/chat/history*', route => {
+    const sid = new URL(route.request().url()).searchParams.get('session_id')
+    if (sid === S2) return json(route, { session_id: S2, messages: [] })
+    return control.onS1History!(route, 1)
+  })
+  await page.goto('/#chat')
+  await expect(page.getByText('空闲会话')).toBeVisible()
+  await page.waitForTimeout(100)
+
+  resumeJobsRequests = 0
+  const s2Btn = page.locator('.session-item').filter({ hasText: '新会话' })
+  await s2Btn.click()
+  await page.waitForTimeout(100)
+  expect(resumeJobsRequests).toBe(0)
+})
+
+test('switching to a conversation with a running job shows 停止, and switching away ignores a late history load', async ({ page }) => {
+  const cancelCalls: string[] = []
+  let holdS2History = false
+  const s2HistoryHeld = deferred()
+  const releaseS2History = deferred()
+  // App.tsx caches ETag and sends If-None-Match on later polls; checkResumeWaiting does not.
+  let resumeJobsRequests = 0
+
+  const control: MockControl = {
+    s1HistoryRequests: 0,
+    s1PollRequests: 0,
+    onS1History: route => json(route, {
+      session_id: S1,
+      messages: [{ role: 'assistant', text: '空闲的旧会话', origin_channel: 'web', created_at: iso(5) }],
+    }),
+    onJobs: route => {
+      if (route.request().headers()['if-none-match'] === '"jobs-s2"') {
+        return route.fulfill({ status: 304, headers: { etag: '"jobs-s2"' } })
+      }
+      resumeJobsRequests += 1
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { etag: '"jobs-s2"' },
+        body: JSON.stringify({
+          jobs: [{
+            id: 'j-s2',
+            channel: 'web',
+            operator_id: 'web-console',
+            chat_id: 'webchat-two',
+            state: 'running',
+            metadata: { session_id: S2, original_text: '另一个会话的任务' },
+          }],
+        }),
+      })
+    },
+  }
+
+  await installMocks(page, control)
+  await page.route('**/api/chat/history*', async route => {
+    const sid = new URL(route.request().url()).searchParams.get('session_id')
+    if (sid === S2) {
+      if (holdS2History) {
+        s2HistoryHeld.resolve()
+        await releaseS2History.promise
+      }
+      return json(route, {
+        session_id: S2,
+        messages: [{ role: 'user', text: '另一个会话的任务', origin_channel: 'web', created_at: iso(1) }],
+      })
+    }
+    return control.onS1History!(route, 1)
+  })
+  await page.route('**/api/jobs/*/cancel', route => {
+    cancelCalls.push(new URL(route.request().url()).pathname)
+    return json(route, { ok: true, message: 'Cancellation requested' })
+  })
+
+  await page.goto('/#chat')
+  await expect(page.getByText('空闲的旧会话')).toBeVisible()
+  const statusRow = page.getByRole('status').filter({ hasText: '还在回复，好了会自动显示…' })
+  await expect(statusRow).toHaveCount(0)
+
+  // First verify a late S2 history load after switching away does not check /api/jobs or raise wait.
+  holdS2History = true
+  await page.locator('.session-item').filter({ hasText: '新会话' }).click()
+  await s2HistoryHeld.promise
+  await page.locator('.session-item').filter({ hasText: '旧会话' }).click()
+  await expect(page.getByText('空闲的旧会话')).toBeVisible()
+  await page.waitForTimeout(100)
+  const jobsBeforeRelease = resumeJobsRequests
+  releaseS2History.resolve()
+  await page.waitForTimeout(100)
+  expect(resumeJobsRequests).toBe(jobsBeforeRelease)
+  await expect(statusRow).toHaveCount(0)
+
+  // Now actually switch to S2 and verify status row + working 停止 button appear.
+  holdS2History = false
+  await page.locator('.session-item').filter({ hasText: '新会话' }).click()
+  await expect(page.getByText('另一个会话的任务')).toBeVisible()
+  await expect(statusRow).toBeVisible()
+  await statusRow.getByRole('button', { name: '停止' }).click()
+  await expect.poll(() => cancelCalls).toEqual(['/api/jobs/j-s2/cancel'])
 })
