@@ -211,6 +211,8 @@ class Job:
     attempt: int = 0
     max_attempts: int = 1
     rate_limited: bool = False
+    # Stopped because one shell or search call ran past its time limit; never a rate limit.
+    tool_limit_hit: bool = False
     usage: dict[str, int] = field(default_factory=dict)
     cancel_requested: bool = False
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)

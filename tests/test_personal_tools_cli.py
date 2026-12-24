@@ -21,7 +21,9 @@ class PersonalToolsCliTests(unittest.TestCase):
     def test_confirmation_tools_are_refused_before_running(self) -> None:
         with mock.patch.object(registry, "execute_personal_tool") as execute:
             code, text = cli.run("reminders.cancel", "1", settings=object())
+        self.assertEqual(cli.ALLOWED_TOOLS, ("reminders.create", "reminders.list", "reminders.due"))
         self.assertEqual(code, 3)
+        self.assertIn("取消提醒", text)
         execute.assert_not_called()
         # Registry calls these READ / WRITE_SAFE, but they act outside Conveyor: refused.
         for tool in ("github.create_issue", "nightly.start", "browser.prepare_submit", "notes.add"):

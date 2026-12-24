@@ -43,7 +43,8 @@ def run(tool: str, arg: str, settings=None) -> tuple[int, str]:
     if spec is None:
         return 2, f"unknown tool: {tool} (see --list)"
     if tool not in ALLOWED_TOOLS or spec.danger not in ALLOWED_DANGER:
-        return 3, f"{tool} cannot run from the command line (allowed: {', '.join(ALLOWED_TOOLS)})"
+        hint = "；请让用户发送「取消提醒 <编号>」，会弹出确认卡" if tool == "reminders.cancel" else ""
+        return 3, f"{tool} cannot run from the command line (allowed: {', '.join(ALLOWED_TOOLS)}){hint}"
     if settings is None:
         from conveyor.core.config import load_settings
 

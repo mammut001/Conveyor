@@ -429,6 +429,42 @@ def decide(
         return "unknown"
 
 
+def lane_busy_text(settings: Any, tool_name: str) -> str:
+    """Busy text when approving tool_name now would find the Pi lane taken, else ''."""
+    if tool_name != "pi.destructive_task":
+        return ""
+    from handlers.tools.executors import PI_LANE_BUSY_TEXT, pi_lane_busy
+    return PI_LANE_BUSY_TEXT if pi_lane_busy(settings) else ""
+
+
+def release_claim(settings: Any, token: str, claimed_at: float) -> bool:
+    """Undo a claim that did not run: the row goes back to pending so it can be decided again.
+
+    Only the claim this consumer made (same claimed_at) is undone.
+    """
+    if not is_relay_enabled(settings):
+        return False
+    try:
+        conn = _connect(settings)
+        try:
+            with conn:
+                cur = conn.execute(
+                    """
+                    UPDATE relay_approvals
+                    SET status = 'pending', decided_via = NULL, decided_by = NULL,
+                        decided_at = NULL, claimed_at = NULL
+                    WHERE token = ? AND status = 'approved' AND claimed_at = ?
+                    """,
+                    (token, claimed_at),
+                )
+                return cur.rowcount == 1
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("Failed to release claim for token %s", token)
+        return False
+
+
 def mark_local(
     settings: Any,
     token: str,

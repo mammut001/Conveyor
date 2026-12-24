@@ -459,6 +459,12 @@ async def execute_confirmed_result(
         if reason:
             await port.reply(msg, reason)
             return ConfirmationOutcome("kill_switch_on", executed=False, result=reason)
+    if action.tool_name == "pi.destructive_task":
+        # Checked before the relay claim and the pop: a busy lane leaves the approval pending.
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT, pi_lane_busy
+        if pi_lane_busy(settings):
+            await port.reply(msg, PI_LANE_BUSY_TEXT)
+            return ConfirmationOutcome("lane_busy", executed=False, result=PI_LANE_BUSY_TEXT)
     from conveyor.channels import outbound_draft_cards as cards
     if cards.is_draft_token(settings, token):
         outcome = await cards.approve_original(settings, token)
@@ -575,7 +581,12 @@ async def execute_confirmed_result(
             await port.reply(msg, ack_text)
     else:
         await port.reply(msg, result_text)
-    return ConfirmationOutcome("accepted", executed=executed, result=result_text)
+    if msg.channel == "telegram" and action.tool_name == "reminders.cancel":
+        from handlers.reminder_cancel import remember_confirmed
+        remember_confirmed(settings, msg, result_text)
+    # A deletion that did not finish is a failure, not an approval that ran.
+    status = "failed" if action.tool_name == "pi.destructive_task" and not executed else "accepted"
+    return ConfirmationOutcome(status, executed=executed, result=result_text)
 
 
 async def execute_confirmed(

@@ -379,6 +379,20 @@ async def exec_desktop_screenshot_status(settings: Settings, _arg: str) -> str:
     return _safe_truncate("\n".join(lines))
 
 
+PI_LANE_BUSY_TEXT = "现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」；如果卡片过期了，请重新发一次删除请求。"
+PI_LANE_BUSY_RACE_TEXT = "现在有别的任务在执行，没有删除任何东西。请重新发一次删除请求。"
+
+
+def pi_lane_busy(settings: Settings) -> bool:
+    """True when a job holds the lane a Pi run would start in (the rule PiBackend.start enforces)."""
+    from runner.pi_agent import PiBackend
+    try:
+        return PiBackend(settings).running_job_id() is not None
+    except Exception:
+        # A broken backend fails in the executor, where run_tool reports it as usual.
+        return False
+
+
 async def exec_pi_destructive_task(
     settings: Settings,
     arg: str,
@@ -389,6 +403,9 @@ async def exec_pi_destructive_task(
 ) -> str:
     """Execute an operator-confirmed destructive/deletion task via PiBackend."""
     import asyncio
+    from conveyor.core.action_result import ActionResult
+    from conveyor.core.redaction import truncate
+    from runner.operators.run import LaneBusyError
     from runner.pi_agent import PiBackend
     from runner.types import JobMode, JobState
 
@@ -426,20 +443,36 @@ async def exec_pi_destructive_task(
     async def _noop_progress(_text: str) -> None:
         pass
 
-    job = await backend.start(
-        JobMode.RUN, f"{ctx_prefix}{prompt}", _noop_progress,
-        destructive_confirmed=True, **start_options,
-    )
-    while job.state == JobState.RUNNING:
-        await asyncio.sleep(0.25)
-    result_text = job.summary or (f"执行失败：{job.error}" if job.error else (job.last_event or "已确认并执行完成。"))
+    try:
+        job = await backend.start(
+            JobMode.RUN, f"{ctx_prefix}{prompt}", _noop_progress,
+            destructive_confirmed=True, **start_options,
+        )
+    except LaneBusyError:
+        # Another job took the lane after the approval check; nothing ran.
+        result = ActionResult(PI_LANE_BUSY_RACE_TEXT, ok=False)
+    except Exception as exc:
+        # The job never started (for example the prompt is too long); nothing ran.
+        reason = truncate(str(exc) or type(exc).__name__, 200)
+        result = ActionResult(f"删除没有开始，没有删除任何东西。原因：{reason}", ok=False)
+    else:
+        while job.state == JobState.RUNNING:
+            await asyncio.sleep(0.25)
+        if job.state == JobState.COMPLETED:
+            result = ActionResult(job.summary or job.last_event or "已确认并执行完成。", ok=True)
+        else:
+            # Stopped by a limit, a failure or a cancel: earlier deletions may have happened.
+            reason = "已取消" if job.state == JobState.CANCELLED else (job.error or job.last_event or "未知原因")
+            result = ActionResult(
+                f"删除没有完成，可能已经删掉一部分。请先检查，再重新发送删除请求。原因：{reason}", ok=False,
+            )
     if msg_obj is not None:
         try:
             from handlers.session import append_turn
-            append_turn(settings, msg_obj, prompt, result_text, kind="codex")
+            append_turn(settings, msg_obj, prompt, str(result), kind="codex")
         except Exception:
             pass
-    return result_text
+    return result
 
 
 def register_builtin_tools() -> None:

@@ -1161,6 +1161,31 @@ class WebChatTests(unittest.TestCase):
         self.assertEqual(out[1]["approval"]["status"], "closed")
         self.assertEqual(build_history(None), [])
 
+    def test_history_busy_lane_answer_keeps_the_approval_open(self):
+        from conveyor.web.web_chat import build_history
+        from handlers.tools.confirm import clear_all_pending, create_pending, pop_pending
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+        clear_all_pending()
+        self.addCleanup(clear_all_pending)
+        action = create_pending("pi.destructive_task", "删除 /tmp/x", "web-console", "chat-busy", "web")
+        token = action.token
+        prompt = {"role": "assistant", "content": "⚠️ 危险操作需确认", "kind": "tool_approval", "created_at": "",
+                  "metadata": {"approval_id": token, "tool_name": "pi.destructive_task", "arg": "删除 /tmp/x"}}
+        busy = {"role": "assistant", "content": PI_LANE_BUSY_TEXT, "kind": "tool_result", "created_at": "",
+                "metadata": {"approval_id": token, "tool_name": "pi.destructive_task", "decision": "not_run"}}
+
+        def approval(messages):
+            return next(m["approval"] for m in build_history({"messages": messages}) if m.get("approval"))
+
+        live = approval([prompt, busy])
+        self.assertEqual(live["status"], "pending")
+        self.assertGreater(live["expires_in_seconds"], 0)
+        pop_pending(token)
+        self.assertEqual(approval([prompt, busy])["status"], "expired")
+        approved = {"role": "assistant", "content": "已删除", "kind": "tool_result", "created_at": "",
+                    "metadata": {"approval_id": token, "tool_name": "pi.destructive_task", "decision": "approved"}}
+        self.assertEqual(approval([prompt, busy, approved])["status"], "approved")
+
     def test_plain_console_takeover_status_unavailable(self):
         status, body = self.request("GET", "/api/takeover/status")
         self.assertEqual(status, 200)

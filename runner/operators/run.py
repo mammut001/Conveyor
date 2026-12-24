@@ -129,6 +129,20 @@ async def validate(self) -> None:
     (self.settings.codex_task_root / "worktrees").mkdir(parents=True, exist_ok=True)
 
 
+class LaneBusyError(RuntimeError):
+    """A job is already running in this runner's lane."""
+
+
+def running_job_id(self) -> str | None:
+    """Id of the job holding this runner's lane, or None. `start` refuses while it is set."""
+    if self.current_job and self.current_job.state == JobState.RUNNING:
+        return self.current_job.id
+    for record in self.job_records(100, lane=getattr(self, "lane", "default")):
+        if record.state == "running":
+            return record.id
+    return None
+
+
 async def start(
     self,
     mode: JobMode,
@@ -151,17 +165,13 @@ async def start(
         workspace_root = await _validated_workspace(self, workspace_root)
 
     async with self._lock:
-        if self.current_job and self.current_job.state == JobState.RUNNING:
-            raise RuntimeError(f"Job {self.current_job.id} is already running.")
-        
         lock_path = self.settings.codex_task_root / "locks" / "run.lock"
         with file_lock(lock_path):
-            # Check other running jobs across processes
             # Another process may be running a job in this lane; other lanes
             # work in other repositories and do not block this one.
-            for record in self.job_records(100, lane=getattr(self, "lane", "default")):
-                if record.state == "running":
-                    raise RuntimeError(f"Job {record.id} is already running.")
+            busy = self.running_job_id()
+            if busy:
+                raise LaneBusyError(f"Job {busy} is already running.")
 
             sandbox = mode.sandbox
             job = Job(id=self._new_job_id(), mode=mode, prompt=prompt, sandbox=sandbox)
@@ -401,6 +411,9 @@ async def _wait_until_cancelled(self, job: Job) -> None:
 
 
 def _is_rate_limited(self, job: Job) -> bool:
+    if job.tool_limit_hit:
+        # The text may quote a command that mentions 429; the stop was ours, not the provider's.
+        return False
     text = f"{job.error}\n{job.last_event}".lower()
     return "429" in text or "too many requests" in text or "rate limit" in text or "high demand" in text
 

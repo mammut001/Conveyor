@@ -143,6 +143,11 @@ async def _handle_card_action(msg: Any) -> None:
                 return
             approve = action in ("relay_approve", "relay_confirm")
             from conveyor.channels import approval_relay
+            row = approval_relay.get_relay_row(settings, token) or {}
+            busy = approval_relay.lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+            if busy:
+                await port.send_new(inbound, busy)
+                return
             outcome = await asyncio.to_thread(
                 approval_relay.decide,
                 settings,

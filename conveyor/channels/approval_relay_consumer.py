@@ -126,8 +126,10 @@ class RelayConsumer:
                     # done/failed/cancelled; only handle the raced-expiry case.
                     if res.get("status") == "expired":
                         relay.mark_local(self.settings, token, "expired")
+                    elif res.get("status") == "lane_busy":
+                        relay.release_claim(self.settings, token, row["claimed_at"])
                 else:
-                    from handlers.tools.runner import cancel_pending, execute_confirmed
+                    from handlers.tools.runner import cancel_pending, execute_confirmed_result
                     msg = InboundMessage(
                         channel=action.channel,
                         operator_id=action.operator_id,
@@ -143,7 +145,16 @@ class RelayConsumer:
                         raw_port = CollectingPort()
                     prefixed_port = PrefixedOutboundPort(raw_port, prefix)
                     if approve:
-                        await execute_confirmed(msg, prefixed_port, self.settings, token)
+                        # The "已在… 批准" prefix would contradict a busy-lane answer.
+                        busy = relay.lane_busy_text(self.settings, action.tool_name)
+                        if busy:
+                            relay.release_claim(self.settings, token, row["claimed_at"])
+                            await raw_port.reply(msg, busy)
+                            continue
+                        outcome = await execute_confirmed_result(msg, prefixed_port, self.settings, token)
+                        if outcome.status == "lane_busy":
+                            # The lane was taken after the check above; nothing ran.
+                            relay.release_claim(self.settings, token, row["claimed_at"])
                     else:
                         await cancel_pending(msg, prefixed_port, self.settings, token)
             except Exception:

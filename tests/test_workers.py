@@ -1425,6 +1425,16 @@ class PooledRunnerTests(unittest.TestCase):
 
                 asyncio.run(run())
 
+    def test_command_stopped_by_its_time_limit_is_not_a_quota_failure(self) -> None:
+        from runner.types import Job
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runner = PooledRunner(_make_settings(Path(tmpdir)))
+            error = "单条命令运行超过 180 秒，任务已停止：grep 'quota reached' /srv。"
+            stopped = Job(id="j", mode=JobMode.RUN, prompt="p", sandbox="x", error=error, tool_limit_hit=True)
+            quota = Job(id="j", mode=JobMode.RUN, prompt="p", sandbox="x", error="quota reached")
+            self.assertIsNone(asyncio.run(runner.handle_job_failure(stopped)))
+            self.assertIsNotNone(asyncio.run(runner.handle_job_failure(quota)))
+
     def test_pooled_runner_retry_once_on_quota(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir))

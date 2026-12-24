@@ -60,6 +60,9 @@ async def _request_confirmation(
         from personal_tools.registry import get_personal_tool
         pspec = get_personal_tool(tool_name)
         summary = pspec.summary if pspec else tool_name
+        if tool_name == "reminders.cancel":
+            from personal_tools.reminders import cancel_summary
+            summary = cancel_summary(settings, msg.operator_id, arg) or summary
     if tool_name == "browser.browse_site":
         from personal_tools.browser_approval_scope import summary as browser_summary
         try:
@@ -85,7 +88,7 @@ async def _request_confirmation(
         if not tg_pres.validate_route_target(settings, arg):
             await port.reply(msg, "无法转交任务：目标 Agent 不存在或已归档。")
             return
-    if tool_name == "pi.destructive_task":
+    if tool_name in ("pi.destructive_task", "reminders.cancel"):
         existing = get_pending_for_context(msg.operator_id, msg.chat_id, msg.channel)
         if existing is not None and existing.tool_name == tool_name and existing.arg == arg:
             # Replace instead of leaving a second open pending card for the same confirmation.

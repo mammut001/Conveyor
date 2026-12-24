@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import re
+import shlex
 import shutil
 import signal
 import tempfile
@@ -96,8 +99,124 @@ MAX_PI_STDERR_BYTES = 32_000
 MAX_PI_PROGRESS_CHARS = 3_000
 # Time pi gets after SIGTERM to kill the process groups of its running tools.
 PI_TERMINATE_GRACE_SECONDS = 5.0
+# Limits on one shell or search tool call, in seconds (see _tool_time_limit).
+TOOL_LIMIT_SEARCH_SECONDS = 180.0
+TOOL_LIMIT_DEFAULT_SECONDS = 900.0
+TOOL_DECLARED_CEILING_SECONDS = 1800.0
+TOOL_TIMEOUT_GRACE_SECONDS = 15.0
+LIMITED_TOOLS = frozenset({"bash", "grep", "find"})
+# Commands that make a bash call a search (short limit, RUN mode only).
+SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "find", "ag", "ack", "du"})
+# Commands a search may be piped with and still count as a search.
+_HARMLESS_COMMANDS = frozenset({
+    "cd", "ls", "cat", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "awk", "sed",
+    "echo", "printf", "date", "pwd", "true", "test",
+})
+_FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
+_SHELL_OPERATOR_CHARS = frozenset("();<>|&")
+# Shell syntax the word split cannot follow: the call gets the normal limit.
+_SHELL_UNSURE = ("<<", "`", "$(", "<(", ">(", "\n", "\r")
+_COMMAND_PREFIXES = frozenset({"sudo", "time", "nice", "nohup", "xargs", "env", "command", "exec"})
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_LS_RECURSIVE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _declared_timeout(args: Any) -> float | None:
+    """The bash ``timeout`` argument as seconds; numeric strings count (pi converts them)."""
+    raw = args.get("timeout") if isinstance(args, dict) else None
+    if isinstance(raw, str):
+        try:
+            raw = float(raw.strip())
+        except ValueError:
+            return None
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not math.isfinite(raw)
+        or raw <= 0
+    ):
+        return None
+    return float(raw)
+
+
+def _simple_commands(command: str) -> list[list[str]] | None:
+    """The words of each simple command in a shell line, redirections dropped.
+
+    None when the line has syntax this split does not follow (heredocs,
+    substitutions, newlines, unbalanced quotes).
+    """
+    if any(mark in command for mark in _SHELL_UNSURE):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    commands: list[list[str]] = [[]]
+    skip_target = False
+    for token in tokens:
+        if skip_target:
+            skip_target = False
+        elif set(token) <= _SHELL_OPERATOR_CHARS:
+            if "<" in token or ">" in token:
+                skip_target = True
+            else:
+                commands.append([])
+        else:
+            commands[-1].append(token)
+    return commands
+
+
+def _is_search_command(command: str) -> bool:
+    """True when a shell line is a search (grep, rg, find, du, ls -R) and nothing else.
+
+    Every other simple command must be a harmless reader; anything unknown,
+    a find that deletes or runs commands, or unclear syntax means not a search.
+    """
+    commands = _simple_commands(command)
+    if commands is None:
+        return False
+    found = False
+    for words in commands:
+        while words and (words[0] in _COMMAND_PREFIXES or _ENV_ASSIGNMENT.match(words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name == "find" and any(word in _FIND_ACTIONS for word in words[1:]):
+            return False
+        if name in SEARCH_COMMANDS or (name == "ls" and any(_LS_RECURSIVE.fullmatch(word) for word in words[1:])):
+            found = True
+        elif name not in _HARMLESS_COMMANDS:
+            return False
+    return found
+
+
+def _tool_time_limit(job: Job, tool_name: str, args: Any) -> float:
+    """Seconds one shell or search tool call may run before the job is stopped.
+
+    A declared ``timeout`` wins, with a grace so pi's own kill fires first.
+    Without one, searches get the short limit and every other call the default,
+    so downloads, installs, clones and builds are not cut at three minutes.
+    """
+    declared = _declared_timeout(args)
+    if declared is not None:
+        return min(declared, TOOL_DECLARED_CEILING_SECONDS) + TOOL_TIMEOUT_GRACE_SECONDS
+    if getattr(job, "destructive_confirmed", False):
+        return TOOL_LIMIT_DEFAULT_SECONDS
+    if tool_name in ("grep", "find"):
+        return TOOL_LIMIT_SEARCH_SECONDS
+    if (
+        tool_name == "bash"
+        and job.mode == JobMode.RUN
+        and isinstance(args, dict)
+        and _is_search_command(str(args.get("command") or ""))
+    ):
+        return TOOL_LIMIT_SEARCH_SECONDS
+    return TOOL_LIMIT_DEFAULT_SECONDS
 
 
 def vendored_pi_bin() -> Path:
@@ -200,13 +319,23 @@ class PiBackend(CodexRunner):
 
     def _pi_system_prompt(self, job: Job) -> str:
         confirmed = bool(getattr(job, "destructive_confirmed", False))
+        timeout_rule = (
+            "Always pass the bash tool's `timeout` (seconds): 60 for searches and reads, and up to "
+            "1800 for downloads, installs, clones, copies, large deletions, builds and tests. "
+        )
+        search_rule = (
+            "Never search whole trees such as /, /srv, /root or /home; search a named directory and "
+            "skip node_modules, .git, worktrees and caches unless the user asks about them. If a "
+            "search times out, narrow it. "
+        )
         if confirmed:
             return (
                 "You are Pi, Conveyor's autonomous execution agent on the operator's Linux server. "
                 "Reply concisely in the same language as the user (default Simplified Chinese). "
                 "The operator explicitly approved this destructive/deletion request through "
                 "Conveyor's approval step. Execute the requested deletion carefully using your "
-                "tools and report the exact files or resources removed."
+                "tools and report the exact files or resources removed. "
+                + timeout_rule
             )
         return (
             "You are Pi, Conveyor's autonomous execution agent on the operator's Linux server. "
@@ -224,7 +353,9 @@ class PiBackend(CodexRunner):
             "approval is NOT approval. If a task requires such an action, stop and ask the user "
             "to confirm it first. When a deletion is needed, name the full path and tell the user "
             "to send 「删除 <full path>」, which brings up the approval card; replying 「确认删除」 "
-            "does not work, and never promise to run a deletion after a plain reply."
+            "does not work, and never promise to run a deletion after a plain reply. "
+            + timeout_rule
+            + search_rule
         )
 
     def _explicit_provider_config(self) -> bool:
@@ -441,6 +572,10 @@ class PiBackend(CodexRunner):
             pending_tool_label = ""
             pending_tool_since: float | None = None
             last_pulse_at: float | None = None
+            # Hard limit per shell/search call: toolCallId -> (started, limit,
+            # label). Kept apart from the pulse state so parallel calls do not
+            # reset each other's timer.
+            running_tools: dict[str, tuple[float, float, str]] = {}
             # Round-10 progress verbosity gate. ``quiet`` drops every
             # user-facing intermediate progress update, the pulse included
             # (same rule the Codex stream applies).
@@ -473,6 +608,21 @@ class PiBackend(CodexRunner):
                 read_task = None
                 try:
                     while True:
+                        # Checked on every pass, not only on a silent tick, so a
+                        # command that keeps printing is stopped as well.
+                        if running_tools:
+                            now_mono = time.monotonic()
+                            for started, limit, label in running_tools.values():
+                                if now_mono - started < limit:
+                                    continue
+                                job.tool_limit_hit = True
+                                job.error = (
+                                    f"单条命令运行超过 {limit:g} 秒，任务已停止：{label}。"
+                                    "此前已做的修改会保留，请缩小范围后重试。"
+                                )
+                                job.last_event = job.error
+                                await self._stop_pi(process)
+                                return
                         if read_task is None:
                             read_task = asyncio.ensure_future(process.stdout.readline())
                         # Non-cancelling timed wait: on timeout the shielded
@@ -534,6 +684,13 @@ class PiBackend(CodexRunner):
                             pending_tool_label = ""
                             pending_tool_since = None
                             last_pulse_at = None
+                        tool_name = (parsed.payload or {}).get("name")
+                        if parsed.kind == "tool.started" and tool_name in LIMITED_TOOLS:
+                            running_tools[parsed.tool_call_id or ""] = (
+                                now_mono, _tool_time_limit(job, tool_name, event.get("args")), parsed.progress,
+                            )
+                        elif parsed.kind in ("tool.completed", "tool.failed"):
+                            running_tools.pop(parsed.tool_call_id or "", None)
                         # Chain management for the thinking indicator. A
                         # reasoning tick extends the chain (and may fire the
                         # one-shot "💭 thinking..."); a meaningful non-thinking

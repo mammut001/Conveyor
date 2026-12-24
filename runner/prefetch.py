@@ -63,7 +63,13 @@ def _tool_registry_text(self, job: Job) -> str:
         "  reminders: create or list owner reminders.\n"
         '    Create: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.create "明天早上8点 开会"\n'
         '    List:   cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.list\n'
-        "    This command cannot change or cancel a reminder.\n\n"
+        "    This command cannot change or cancel a reminder. To cancel one, run List\n"
+        "    above to get its number, then tell the user to send exactly 「取消提醒 <编号>」\n"
+        "    (for example 「取消提醒 7」), which brings up the confirmation card in the web\n"
+        "    console or the owner's Telegram private chat only. If several\n"
+        "    could match, list them with their numbers. Never tell the user to send\n"
+        "    reminders.cancel or a /tool command, never edit the reminder database, and\n"
+        "    never say it is cancelled.\n\n"
         "  shell: run any shell command on the bot host (e.g. cat ~/.bashrc,\n"
         "    systemctl, ssh). `cd \"$CODEX_WORKSPACE_ROOT\" && <cmd>` for project work.\n\n"
         "  git_status: not a separate tool; use `git status` via shell.\n\n"

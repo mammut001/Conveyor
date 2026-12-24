@@ -101,6 +101,10 @@ async def dispatch(
     parsed = parse_command(msg.text)
     if parsed is None and msg.reply_to is None and not msg.attachments:
         parsed = parse_conversation_control(msg.text)
+    if parsed is None and not msg.attachments:
+        from handlers.reminder_cancel import handle_chat as handle_reminder_cancel
+        if await handle_reminder_cancel(msg, port, settings, runner, msg.text):
+            return
     if parsed is None:
         # Owner-only phone (Telegram/Feishu) chat intents, run exactly like the web
         # 对话 (patterns → decider → cards). No-op for groups and non-owners, so it

@@ -195,6 +195,58 @@ class ApprovalExecutorTests(unittest.TestCase):
         self.assertTrue(calls[0][1].get("destructive_confirmed"))
         self.assertNotIn("OPERATOR_CONFIRMED", calls[0][0])
 
+    def test_deletion_that_does_not_complete_is_a_failure_with_the_reason(self) -> None:
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from conveyor.core.action_result import action_ok
+        from handlers.tools.executors import exec_pi_destructive_task
+        from runner.types import Job, JobState
+        from tests.test_pi_backend import _make_settings
+
+        prefix = "删除没有完成，可能已经删掉一部分。请先检查，再重新发送删除请求。"
+        cases = (
+            (JobState.FAILED, "单条命令运行超过 180 秒，任务已停止：rg x /srv。", "任务已停止"),
+            (JobState.CANCELLED, "cancelled", "已取消"),
+        )
+        for state, error, reason in cases:
+            async def fake_start(self, mode, prompt, on_progress, **kw):
+                job = Job(id="j", mode=mode, prompt=prompt, sandbox="x")
+                job.state = state
+                job.error = error
+                job.summary = "partial"
+                return job
+
+            with tempfile.TemporaryDirectory() as raw, \
+                    patch("runner.pi_agent.PiBackend.start", new=fake_start):
+                out = asyncio.run(exec_pi_destructive_task(_make_settings(Path(raw)), "删除 /tmp/x"))
+            self.assertFalse(action_ok(out), state)
+            self.assertTrue(out.startswith(prefix), out)
+            self.assertIn(reason, out)
+            self.assertNotIn("partial", out)
+
+    def test_completed_deletion_stays_a_success(self) -> None:
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from conveyor.core.action_result import action_ok
+        from handlers.tools.executors import exec_pi_destructive_task
+        from runner.types import Job, JobState
+        from tests.test_pi_backend import _make_settings
+
+        async def fake_start(self, mode, prompt, on_progress, **kw):
+            job = Job(id="j", mode=mode, prompt=prompt, sandbox="x")
+            job.state = JobState.COMPLETED
+            job.summary = "removed /tmp/x"
+            return job
+
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.PiBackend.start", new=fake_start):
+            out = asyncio.run(exec_pi_destructive_task(_make_settings(Path(raw)), "删除 /tmp/x"))
+        self.assertTrue(action_ok(out))
+        self.assertEqual(out, "removed /tmp/x")
+
 class TypedConfirmAmbiguityTest(unittest.TestCase):
     def test_typed_confirm_with_two_pending_actions_executes_nothing(self) -> None:
         import asyncio
@@ -675,6 +727,190 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job.await_count, 0)
                 self.assertEqual(port.replies[-1], AMBIGUOUS_DELETE_REPLY)
         clear_all_pending()
+
+
+class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
+    """Approving a deletion while another job holds the Pi lane must not burn the approval."""
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from handlers.tools.confirm import clear_all_pending
+        from tests.test_pi_backend import _make_settings
+
+        clear_all_pending()
+        self.addCleanup(clear_all_pending)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = _make_settings(Path(tmp.name))
+        self.starts: list[dict] = []
+
+    def _set_lane_job(self, state: str) -> None:
+        import json
+        job_dir = self.settings.codex_task_root / "logs" / "lane-holder"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "job.json").write_text(
+            json.dumps({"id": "lane-holder", "state": state, "lane": "default"}), encoding="utf-8")
+
+    def _pending(self):
+        from handlers.tools.confirm import create_pending
+        return create_pending("pi.destructive_task", "删除 /tmp/x", "web-console", "lane-chat", "web")
+
+    def _patch_start(self, error: Exception | None = None, state=None, job_error: str = ""):
+        from unittest.mock import patch
+        from runner.types import Job, JobState
+
+        async def fake_start(backend, mode, prompt, on_progress, **kw):
+            self.starts.append(kw)
+            if error is not None:
+                raise error
+            job = Job(id="new", mode=mode, prompt=prompt, sandbox="x")
+            job.state = state or JobState.COMPLETED
+            job.error = job_error
+            job.summary = "done"
+            return job
+
+        return patch("runner.pi_agent.PiBackend.start", new=fake_start)
+
+    async def test_typed_confirm_while_busy_keeps_token_and_runs_nothing(self) -> None:
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import CollectingPort
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+        from handlers.tools.runner import execute_confirmed_result
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id="m1", text="确认")
+        port = CollectingPort()
+        with self._patch_start():
+            outcome = await execute_confirmed_result(msg, port, self.settings, pending.token)
+        self.assertEqual(outcome.status, "lane_busy")
+        self.assertFalse(outcome.executed)
+        self.assertEqual(outcome.result, PI_LANE_BUSY_TEXT)
+        self.assertEqual(port.result_text, PI_LANE_BUSY_TEXT)
+        self.assertIs(get_pending(pending.token), pending)
+        self.assertEqual(self.starts, [])
+
+    async def test_web_approve_while_busy_returns_busy_and_keeps_card(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok") as claim:
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "lane_busy")
+        self.assertFalse(result["executed"])
+        self.assertEqual(result["result"], PI_LANE_BUSY_TEXT)
+        self.assertIs(get_pending(pending.token), pending)
+        self.assertEqual(self.starts, [])
+        claim.assert_not_called()
+
+    async def test_same_token_executes_once_after_the_lane_frees(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            busy = await decide_tool_approval(pending, True, self.settings)
+            self._set_lane_job("completed")
+            done = await decide_tool_approval(pending, True, self.settings)
+            again = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(busy["status"], "lane_busy")
+        self.assertEqual(done["status"], "accepted")
+        self.assertTrue(done["executed"])
+        self.assertEqual(again["status"], "expired")
+        self.assertEqual(len(self.starts), 1)
+        self.assertTrue(self.starts[0].get("destructive_confirmed"))
+
+    async def test_start_losing_the_race_reports_nothing_deleted(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_RACE_TEXT
+        from runner.operators.run import LaneBusyError
+
+        pending = self._pending()
+        race = LaneBusyError("Job other is already running.")
+        with self._patch_start(error=race), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertFalse(result["executed"])
+        self.assertEqual(result["result"], PI_LANE_BUSY_RACE_TEXT)
+        self.assertNotIn("LaneBusyError", result["result"])
+        self.assertIsNone(get_pending(pending.token))
+
+    async def test_unfinished_deletion_is_a_failure_and_is_recorded_once(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.session import get_recent_turns
+        from runner.types import JobState
+
+        pending = self._pending()
+        stopped = "单条命令运行超过 180 秒，任务已停止：rg x /srv。"
+        with self._patch_start(state=JobState.FAILED, job_error=stopped), \
+                patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["executed"])
+        self.assertTrue(result["result"].startswith("删除没有完成，可能已经删掉一部分。请先检查，再重新发送删除请求。"))
+        self.assertIn(stopped, result["result"])
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["kind"], "codex")
+
+    async def test_start_error_is_a_failure_that_says_nothing_was_deleted_and_is_recorded_once(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.session import get_recent_turns
+
+        pending = self._pending()
+        secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+        with self._patch_start(error=ValueError(f"prompt too long, key {secret}")), \
+                patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["executed"])
+        self.assertTrue(result["result"].startswith("删除没有开始，没有删除任何东西。原因：prompt too long"))
+        self.assertNotIn(secret, result["result"])
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+
+    async def test_lane_race_is_a_failure_and_is_recorded_once(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.session import get_recent_turns
+        from handlers.tools.executors import PI_LANE_BUSY_RACE_TEXT
+        from runner.operators.run import LaneBusyError
+
+        pending = self._pending()
+        with self._patch_start(error=LaneBusyError("Job other is already running.")), \
+                patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["result"], PI_LANE_BUSY_RACE_TEXT)
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+
+    async def test_reject_still_works_while_the_lane_is_busy(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, False, self.settings)
+        self.assertEqual(result["status"], "rejected")
+        self.assertIsNone(get_pending(pending.token))
+        self.assertEqual(self.starts, [])
 
 
 if __name__ == "__main__":

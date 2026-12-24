@@ -193,6 +193,10 @@ async def run_web_chat(
                 msg, settings, goal_command, goal_loop_web_driver(msg, settings, runner, port)))
             _finish("answered")
             return
+        from handlers.reminder_cancel import handle_chat as handle_reminder_cancel
+        if await handle_reminder_cancel(msg, port, settings, runner, prompt):
+            _finish("answered")
+            return
         if await chat_intents.maybe_handle_web_chat(msg, port, settings, prompt):
             _finish("answered")
             return
@@ -353,17 +357,18 @@ async def decide_tool_approval(
             metadata={
                 "approval_id": token,
                 "tool_name": pending.tool_name,
-                "decision": "approved" if approve else "denied",
+                "decision": "not_run" if status == "lane_busy" else ("approved" if approve else "denied"),
             },
         )
     except Exception:
         logger.exception("Failed to append tool approval result to transcript store")
 
-    # Bridge the decided approval to the session file (exec_pi_destructive_task already records itself).
+    # Bridge the decided approval to the session file. exec_pi_destructive_task records its own
+    # turn whenever it ran or lost the lane race, and reports those as status "failed" or executed.
     already_recorded = (
         approve
         and pending.tool_name == "pi.destructive_task"
-        and executed
+        and (executed or status == "failed")
         and bool(pending.arg.strip())
         and bool(pending.channel and pending.chat_id)
     )
