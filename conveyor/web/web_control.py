@@ -14,7 +14,7 @@ from typing import Any
 from conveyor.agents.agent_events import emit_event, get_event_store
 from handlers.job_queue import JobQueue
 from conveyor.core.runtime_control import COMMAND_CANCEL, get_runtime_control
-from conveyor.core.transcript_store import get_transcript_store
+from conveyor.core.transcript_store import get_transcript_store, session_identity
 from conveyor.core.refinement_store import stable_session_id
 from conveyor.core.provider_config import (
     activate_provider, chat_model_configured, get_provider_config, save_provider_config,
@@ -207,12 +207,50 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
             "files": files,
         }
 
+    async def _record_queued_cancel_notice(self, job: dict[str, Any], queued: Any) -> None:
+        channel = str(job.get("channel") or "")
+        operator_id = str(job.get("operator_id") or "")
+        chat_id = str(job.get("chat_id") or "")
+        if channel != "web" or not operator_id or not chat_id:
+            return
+        text = "已停止。"
+        try:
+            port = getattr(queued, "_port", None)
+            if port is not None and callable(getattr(type(port), "send_notice", None)):
+                from channel.types import InboundMessage
+                msg = getattr(queued, "_msg", None) or InboundMessage(
+                    channel=channel,
+                    operator_id=operator_id,
+                    chat_id=chat_id,
+                    message_id=None,
+                    text=str(getattr(queued, "original_text", "") or getattr(queued, "prompt", "") or ""),
+                )
+                await port.send_notice(msg, text)
+                return
+            get_transcript_store(self.settings).append(
+                session_identity(channel, chat_id, operator_id),
+                "assistant",
+                text,
+                kind="notice",
+                channel=channel,
+                operator_id=operator_id,
+                source_chat_id=chat_id,
+            )
+        except Exception:
+            logger.warning("Could not persist cancel notice for queued job %s", job.get("id"), exc_info=True)
+
     async def cancel_job(self, job_id: str) -> tuple[bool, str]:
         job = self.get_job(job_id)
         if job is None:
             return False, "Job not found."
         if job.get("state") == "queued":
-            return await self.queue.cancel(job_id)
+            is_web = str(job.get("channel") or "") == "web"
+            # Fetch before cancel: queue.cancel clears the in-memory port.
+            queued = await self.queue.get_job(job_id) if is_web and hasattr(self.queue, "get_job") else None
+            ok, message = await self.queue.cancel(job_id)
+            if ok and is_web:
+                await self._record_queued_cancel_notice(job, queued)
+            return ok, message
         # The job may be running on another lane's runner in this process.
         from conveyor.core.job_lanes import runner_of_job
         lane_runner = runner_of_job(self.runner, job_id)
