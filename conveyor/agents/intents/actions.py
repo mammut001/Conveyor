@@ -11,6 +11,7 @@ from conveyor.agents import intent_decider
 from conveyor.agents import supervisor_goals as goals_mod
 from conveyor.agents import supervisor_merge as merge_mod
 from conveyor.agents import supervisor_service as svc
+from conveyor.core.transcript_store import get_transcript_store
 
 from . import store
 from .cards import (
@@ -44,6 +45,116 @@ _NAVIGATION_ONLY_ACTIONS = frozenset({
     "open_workers",
     "open_code",
 })
+
+_PREFILL_ONLY_ACTIONS = frozenset({
+    "prefill_create_project",
+    "prefill_timed_goal",
+})
+
+_FAILED_OUTCOME_PREFIXES = (
+    "启动失败：",
+    "停止失败：",
+    "合并失败：",
+    "没有完成：",
+    "找不到所选项目",
+)
+
+_SESSION_CHANNELS = frozenset({"telegram", "feishu", "web"})
+
+
+def _resolve_session_identity(
+    server: Any,
+    settings: Any,
+    session_id: str,
+) -> tuple[str, str, str] | None:
+    if not session_id:
+        return None
+    control = getattr(server, "control", None)
+    resolver = getattr(control, "resolve_session_identity", None)
+    if callable(resolver):
+        try:
+            resolved = resolver(session_id)
+        except Exception:
+            resolved = None
+        if (
+            isinstance(resolved, tuple)
+            and len(resolved) == 3
+            and all(isinstance(part, str) and part for part in resolved)
+            and resolved[0] in _SESSION_CHANNELS
+        ):
+            return resolved
+    try:
+        transcript = get_transcript_store(settings).get_session(session_id)
+    except Exception:
+        transcript = None
+    if transcript is not None:
+        channel = str(transcript.get("channel") or "")
+        operator_id = str(transcript.get("operator_id") or "")
+        source_chat_id = str(transcript.get("source_chat_id") or "")
+        if channel in _SESSION_CHANNELS and operator_id and source_chat_id:
+            return channel, operator_id, source_chat_id
+    # Deferred goal finish reports can land in an agent session before the owner
+    # has sent a message there, leaving source_chat_id empty in TranscriptStore.
+    try:
+        from conveyor.agents import agents
+        if agents.enabled(settings):
+            for agent in agents.AgentStore(settings).list():
+                if agent["session_id"] == session_id:
+                    return agents.WEB_CHANNEL, agents.WEB_OPERATOR, agents.chat_id_for(agent["id"])
+        elif session_id == agents.session_id_for(agents.DEFAULT_AGENT_ID):
+            return agents.WEB_CHANNEL, agents.WEB_OPERATOR, agents.chat_id_for(agents.DEFAULT_AGENT_ID)
+    except Exception:
+        pass
+    return None
+
+
+def _record_action_turn(
+    server: Any,
+    settings: Any,
+    session_id: str,
+    *,
+    action: str,
+    label: str,
+    outcome: str,
+    follow_up_text: str,
+    client_action: dict[str, Any] | None,
+    failed: bool,
+) -> None:
+    if failed or action in _PREFILL_ONLY_ACTIONS:
+        return
+    if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
+        return
+    identity = _resolve_session_identity(server, settings, session_id)
+    if identity is None:
+        return
+    channel, operator_id, source_chat_id = identity
+    if source_chat_id.startswith("supwt-"):
+        return
+    assistant_text = follow_up_text if follow_up_text.strip() else outcome
+    if not assistant_text:
+        return
+    try:
+        from channel.types import InboundMessage
+        from handlers.session import append_turn
+
+        msg = InboundMessage(
+            channel=channel,
+            operator_id=operator_id,
+            chat_id=source_chat_id,
+            message_id=None,
+            text="",
+            chat_type="p2p",
+        )
+        append_turn(
+            settings,
+            msg,
+            f"点击「{label}」",
+            assistant_text,
+            kind="action_card",
+            mirror_transcript=False,
+        )
+    except Exception:
+        logger.debug("Failed to record chat action turn in session context", exc_info=True)
 
 
 def _resolve_merge_branches(
@@ -401,6 +512,26 @@ def execute_action(
         follow_up_msg = _persist_follow_up_message(settings, session_id, follow_up_text, follow_up_card)
     if deferred_report_goal is not None:
         goals_mod.post_finish_report(settings, deferred_report_goal)
+
+    failed = (
+        outcome.startswith(_FAILED_OUTCOME_PREFIXES)
+        or (
+            action == "create_hosted_project"
+            and bool(str(server_payload.get("project_name") or "").strip())
+            and follow_up_card is None
+        )
+    )
+    _record_action_turn(
+        server,
+        settings,
+        session_id,
+        action=action,
+        label=str(btn["label"]),
+        outcome=outcome,
+        follow_up_text=follow_up_text,
+        client_action=client_action,
+        failed=failed,
+    )
 
     resp: dict[str, Any] = {
         "ok": True,

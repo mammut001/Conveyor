@@ -1750,3 +1750,218 @@ class ScheduleListIntentTests(unittest.TestCase):
         self.assertIn("待发提醒（1）：", reply_fs)
         self.assertIn(f"#{fs_early.id}", reply_fs)
         self.assertNotIn(f"#{tg_late.id}", reply_fs)
+
+
+class ActionTurnSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.settings = _make_settings(Path(self._tmp.name) / "env")
+        self.chat_id = "webchat-action-turn"
+        self.session_id = f"web:web-console:{self.chat_id}"
+        self.msg = InboundMessage(
+            channel="web",
+            operator_id="web-console",
+            chat_id=self.chat_id,
+            message_id="m1",
+            text="",
+            chat_type="p2p",
+        )
+        _start_available_executor_patches(self)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _send(self, text: str) -> _MemoryPort:
+        msg = InboundMessage(
+            channel="web",
+            operator_id="web-console",
+            chat_id=self.chat_id,
+            message_id="m1",
+            text=text,
+            chat_type="p2p",
+        )
+        port = _MemoryPort(self.settings, self.session_id)
+        handled = asyncio.run(chat_intents.maybe_handle_web_chat(msg, port, self.settings, text))
+        self.assertTrue(handled)
+        return port
+
+    def _transcript_messages(self, session_id: str | None = None) -> list[dict]:
+        session = get_transcript_store(self.settings).get_session(session_id or self.session_id)
+        return list(session["messages"]) if session else []
+
+    def test_start_and_stop_goal_buttons_record_once_without_transcript_duplicate(self) -> None:
+        from conveyor.agents.intent_decider import Decision
+        from handlers.session import get_recent_turns
+
+        svc.create_managed_project(self.settings, name="turn-demo")
+        port = self._send("持续改进 2 小时，补齐测试")
+        start_card = port.events[0][1]["action_card"]
+        start_btn = next(b for b in start_card["buttons"] if b["label"] == "开始")
+
+        before_start = len(self._transcript_messages())
+        status, res = chat_intents.execute_action(None, self.settings, start_btn["id"])
+        self.assertEqual(status, HTTPStatus.OK)
+        start_reply = res["follow_up_message"]["text"]
+
+        turns = get_recent_turns(self.settings, self.msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], "点击「开始」")
+        self.assertEqual(turns[0]["assistant"], start_reply)
+        self.assertEqual(turns[0]["kind"], "action_card")
+        # TranscriptStore gains only the single follow-up message, not the session mirror.
+        self.assertEqual(len(self._transcript_messages()), before_start + 1)
+
+        # Navigation button on the follow-up card adds nothing.
+        nav_btn = next(b for b in res["follow_up_message"]["action_card"]["buttons"] if b["action"] == "open_goal_progress")
+        nav_status, _ = chat_intents.execute_action(None, self.settings, nav_btn["id"])
+        self.assertEqual(nav_status, HTTPStatus.OK)
+        self.assertEqual(len(get_recent_turns(self.settings, self.msg)), 1)
+
+        # Replay of the already-used 开始 button adds nothing.
+        replay_status, _ = chat_intents.execute_action(None, self.settings, start_btn["id"])
+        self.assertEqual(replay_status, HTTPStatus.CONFLICT)
+        self.assertEqual(len(get_recent_turns(self.settings, self.msg)), 1)
+
+        # Stop the running goal by button.
+        with patch.object(
+            chat_intents.intent_decider,
+            "decide_intent",
+            return_value=Decision("stop", 0.95, {"stop": 0.95}, "gemini", 50),
+        ):
+            stop_port = self._send("先停一下")
+        stop_card = stop_port.events[0][1]["action_card"]
+        stop_btn = next(b for b in stop_card["buttons"] if b["label"] == "停止")
+
+        before_stop = len(self._transcript_messages())
+        stop_status, stop_res = chat_intents.execute_action(None, self.settings, stop_btn["id"])
+        self.assertEqual(stop_status, HTTPStatus.OK)
+        stop_reply = stop_res["follow_up_message"]["text"]
+
+        turns = get_recent_turns(self.settings, self.msg)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["user"], "点击「停止」")
+        self.assertEqual(turns[1]["assistant"], stop_reply)
+        self.assertEqual(turns[1]["kind"], "action_card")
+        # TranscriptStore gains the stop follow-up plus the deferred finish report card, no duplicate.
+        after_stop_msgs = self._transcript_messages()[before_stop:]
+        self.assertEqual(
+            [m["content"] for m in after_stop_msgs].count(stop_reply),
+            1,
+        )
+        self.assertFalse(any(m["content"] == "点击「停止」" for m in after_stop_msgs))
+
+    def test_skips_prefill_failed_and_supwt_and_handles_outcome_only_and_write_error(self) -> None:
+        from handlers.session import get_recent_turns
+
+        # Prefill-only button adds nothing.
+        proj_port = self._send("帮我创建一个 repo 叫 skip-demo")
+        proj_card = proj_port.events[0][1]["action_card"]
+        open_btn = next(b for b in proj_card["buttons"] if b["action"] == "open_project")
+        prefill_btn = next(b for b in proj_card["buttons"] if b["action"] == "prefill_timed_goal")
+        self.assertEqual(chat_intents.execute_action(None, self.settings, open_btn["id"])[0], HTTPStatus.OK)
+        self.assertEqual(chat_intents.execute_action(None, self.settings, prefill_btn["id"])[0], HTTPStatus.OK)
+        self.assertEqual(get_recent_turns(self.settings, self.msg), [])
+
+        # Failed action adds nothing.
+        fail_card = chat_intents.create_action_card(
+            self.settings,
+            session_id=self.session_id,
+            title="t",
+            text="停止不存在的目标",
+            buttons=[{"label": "停止", "action": "confirm_stop_goal", "server_payload": {"goal_id": "missing"}}],
+        )
+        self.assertEqual(chat_intents.execute_action(None, self.settings, fail_card["buttons"][0]["id"])[0], HTTPStatus.OK)
+        self.assertEqual(get_recent_turns(self.settings, self.msg), [])
+
+        # Button without follow-up records its outcome.
+        cancel_card = chat_intents.create_action_card(
+            self.settings,
+            session_id=self.session_id,
+            title="t",
+            text="确认吗",
+            buttons=[{"label": "取消", "action": "cancel_action", "server_payload": {"outcome": "已取消操作"}}],
+        )
+        self.assertEqual(chat_intents.execute_action(None, self.settings, cancel_card["buttons"][0]["id"])[0], HTTPStatus.OK)
+        turns = get_recent_turns(self.settings, self.msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], "点击「取消」")
+        self.assertEqual(turns[0]["assistant"], "已取消操作")
+        self.assertEqual(turns[0]["kind"], "action_card")
+
+        # Write failure does not break the action.
+        ok_card = chat_intents.create_action_card(
+            self.settings,
+            session_id=self.session_id,
+            title="t",
+            text="再确认",
+            buttons=[{"label": "算了", "action": "cancel_action", "server_payload": {"outcome": "已忽略"}}],
+        )
+        with patch("handlers.session.append_turn", side_effect=RuntimeError("disk full")):
+            st, body = chat_intents.execute_action(None, self.settings, ok_card["buttons"][0]["id"])
+        self.assertEqual(st, HTTPStatus.OK)
+        self.assertEqual(body["outcome"], "已忽略")
+
+        # supwt- conversations add nothing.
+        sup_chat = "supwt-demo-1"
+        sup_sid = f"web:web-console:{sup_chat}"
+        get_transcript_store(self.settings).ensure_session(
+            sup_sid, channel="web", operator_id="web-console", source_chat_id=sup_chat,
+        )
+        sup_card = chat_intents.create_action_card(
+            self.settings,
+            session_id=sup_sid,
+            title="t",
+            text="sup",
+            buttons=[{"label": "取消", "action": "cancel_action", "server_payload": {"outcome": "已取消"}}],
+        )
+        self.assertEqual(chat_intents.execute_action(None, self.settings, sup_card["buttons"][0]["id"])[0], HTTPStatus.OK)
+        sup_msg = InboundMessage(channel="web", operator_id="web-console", chat_id=sup_chat, message_id="m1", text="")
+        self.assertEqual(get_recent_turns(self.settings, sup_msg), [])
+
+    def test_deferred_goal_report_agent_session_and_phone_id_do_not_misroute(self) -> None:
+        from conveyor.agents import agents
+        from handlers.session import get_recent_turns
+
+        default_sid = agents.session_id_for(agents.DEFAULT_AGENT_ID)
+        chat_intents.post_goal_finish_report(
+            self.settings,
+            session_id=default_sid,
+            report_text="目标已结束",
+            goal_id="g1",
+            repo_id="r1",
+            worktree_id="w1",
+            source_branch="feat",
+            target_branch="main",
+            outcome="完成",
+        )
+        cancel_card = chat_intents.create_action_card(
+            self.settings,
+            session_id=default_sid,
+            title="t",
+            text="确认",
+            buttons=[{"label": "不用了", "action": "cancel_action", "server_payload": {"outcome": "已取消"}}],
+        )
+        self.assertEqual(chat_intents.execute_action(None, self.settings, cancel_card["buttons"][0]["id"])[0], HTTPStatus.OK)
+        agent_msg = InboundMessage(
+            channel=agents.WEB_CHANNEL,
+            operator_id=agents.WEB_OPERATOR,
+            chat_id=agents.chat_id_for(agents.DEFAULT_AGENT_ID),
+            message_id="m1",
+            text="",
+        )
+        turns = get_recent_turns(self.settings, agent_msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["user"], "点击「不用了」")
+        self.assertEqual(turns[0]["assistant"], "已取消")
+
+        # 2-part phone session ids without TranscriptStore source_chat_id do not write to web sessions.
+        phone_card = chat_intents.create_action_card(
+            self.settings,
+            session_id="telegram:c99",
+            title="t",
+            text="确认",
+            buttons=[{"label": "取消", "action": "cancel_action", "server_payload": {"outcome": "已取消"}}],
+        )
+        self.assertEqual(chat_intents.execute_action(None, self.settings, phone_card["buttons"][0]["id"])[0], HTTPStatus.OK)
+        phone_msg = InboundMessage(channel="telegram", operator_id="1", chat_id="c99", message_id="m1", text="")
+        self.assertEqual(get_recent_turns(self.settings, phone_msg), [])
