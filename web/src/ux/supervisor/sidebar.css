@@ -109,6 +109,7 @@
 }
 
 .sup-repo-node {
+  flex: none;
   border: 1px solid #e5e7eb;
   border-radius: 10px;
   background: #fff;
@@ -180,6 +181,7 @@
 }
 
 .sup-archived-section {
+  flex: none;
   margin-top: 6px;
   border: 1px solid #e5e7eb;
   border-radius: 10px;

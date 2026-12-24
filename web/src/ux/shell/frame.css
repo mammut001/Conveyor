@@ -109,7 +109,12 @@
   display: flex;
   flex-direction: column;
 }
-.primary-interface .work-page > .work-list { flex: 0 0 auto; overflow: visible; }
+.primary-interface .work-page > .work-list {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: 40%;
+  overflow-y: auto;
+}
 .primary-interface .work-page > .event-stream,
 .primary-interface .work-page > .sup-workspace,
 .primary-interface .work-page > .workflow-panel,

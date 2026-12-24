@@ -1439,6 +1439,103 @@ class PiTimeoutStopTests(unittest.TestCase):
             self.assertIn("Timed out", job.error)
             self.assertEqual(job.return_code, -9)
 
+    def test_accepted_stop_with_exit_zero_ends_cancelled(self) -> None:
+        from runner.operators import run as run_ops
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            logs_dir = tmp / "logs" / "j-stop-zero"
+            logs_dir.mkdir(parents=True)
+            job = Job(
+                "j-stop-zero", JobMode.RUN, "p", "unused",
+                state=JobState.RUNNING, worktree_path=tmp,
+                metadata_path=logs_dir / "job.json", max_attempts=1,
+            )
+            progress: list[str] = []
+
+            async def fake_validate() -> None:
+                pass
+
+            async def fake_worktree(_job: Job) -> Path:
+                return tmp
+
+            async def fake_attempt(j: Job, _on_progress: Any) -> None:
+                # Simulate a cancel accepted right before the CLI exits 0.
+                j.cancel_requested = True
+                j.last_event = "cancelling"
+                j.return_code = 0
+                j.error = ""
+
+            async def on_progress(text: str) -> None:
+                progress.append(text)
+
+            backend.validate = fake_validate  # type: ignore[method-assign]
+            backend._create_worktree = fake_worktree  # type: ignore[method-assign]
+            backend._run_codex_attempt = fake_attempt  # type: ignore[method-assign]
+            asyncio.run(run_ops._run_job(backend, job, on_progress))
+
+            self.assertEqual(job.state, JobState.CANCELLED)
+            self.assertEqual(job.error, "cancelled")
+            self.assertEqual(job.summary, "")
+            self.assertIn("Cancelled job j-stop-zero.", progress)
+
+    def test_stop_requested_during_pi_spawn_stops_process_and_cancels_job(self) -> None:
+        from runner.pi_agent import PiProviderSelection
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            marker = tmp / "got-term"
+            script = tmp / "fake-pi"
+            script.write_text(
+                f"#!/bin/sh\ntrap 'touch {marker}; exit 143' TERM\n"
+                "echo started > '" + str(tmp / "started") + "'\n"
+                "while true; do sleep 0.05; done\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            job = Job(
+                "j-spawn-cancel", JobMode.RUN, "p", "unused",
+                state=JobState.RUNNING, worktree_path=tmp,
+                log_path=tmp / "attempt.jsonl",
+                final_message_path=tmp / "final.txt",
+            )
+            real_create = asyncio.create_subprocess_exec
+            stop_calls: list[int] = []
+            real_stop = backend._stop_pi
+
+            async def create_and_cancel(*args: Any, **kwargs: Any) -> Any:
+                proc = await real_create(*args, **kwargs)
+                job.cancel_requested = True
+                job.last_event = "cancelling"
+                return proc
+
+            async def spy_stop(proc: Any) -> int | None:
+                stop_calls.append(proc.pid)
+                return await real_stop(proc)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            selection = PiProviderSelection(
+                provider="deepseek", model="deepseek-chat", api_key_env="DEEPSEEK_API_KEY",
+                api_key="", models_json=None,
+            )
+            with patch("runner.pi_agent.asyncio.create_subprocess_exec", side_effect=create_and_cancel), \
+                    patch.object(backend, "_stop_pi", side_effect=spy_stop):
+                asyncio.run(backend._run_pi_attempt(job, [str(script)], dict(os.environ), selection, on_progress))
+
+            self.assertEqual(len(stop_calls), 1)
+            self.assertIsNone(job.process)
+            self.assertEqual(job.error, "cancelled")
+            self.assertIsNotNone(job.return_code)
+            self.assertFalse((tmp / "final.txt").exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(stop_calls[0], 0)
+
 class PiProviderErrorTextTests(unittest.TestCase):
     def test_common_provider_errors_get_a_chinese_hint_and_keep_the_raw_text(self) -> None:
         from runner.operators.run import _is_rate_limited

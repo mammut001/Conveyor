@@ -55,6 +55,21 @@ async def stop_group(process: Any, grace: float = 5.0) -> int | None:
     return await wait_leader(process)
 
 
+async def cancel_after_spawn(job: Any, process: Any, stop: Any = stop_group) -> bool:
+    """Stop a freshly spawned child when a cancel arrived before job.process was set."""
+    if not job.cancel_requested:
+        return False
+    if process.stdin is not None:
+        process.stdin.close()
+    try:
+        job.return_code = await stop(process)
+    finally:
+        signal_group(process, signal.SIGKILL)
+        job.process = None
+    job.error = "cancelled"
+    return True
+
+
 async def drain_readers(tasks: Iterable[asyncio.Task], timeout: float = 5.0) -> list[Any]:
     """Give the reader tasks timeout seconds to reach EOF, cancel the rest,
     and return their results in order."""

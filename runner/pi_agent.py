@@ -323,6 +323,17 @@ class PiBackend(CodexRunner):
             start_new_session=True,
         )
         job.process = process
+        if job.cancel_requested:
+            # A stop requested while spawning could not signal the child yet.
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                job.return_code = await self._stop_pi(process)
+            finally:
+                signal_group(process, signal.SIGKILL)
+                job.process = None
+            job.error = "cancelled"
+            return
         assert process.stdin is not None
         payload = (self._prefetch_memory(job) + job.prompt).replace(DESTRUCTIVE_CONFIRM_TAG, "").encode("utf-8")
         process.stdin.write(payload)

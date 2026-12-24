@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import './workList.css'
 import { createConditionalReader, HttpStatusError } from '../conditionalGet'
 import {
-  defaultWorkKey, groupWorkRows, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
-  type WorkRow,
+  defaultWorkKey, groupWorkRows, hasDistinctNext, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
+  splitWorkRows, type WorkGroup, type WorkRow,
 } from '../work/rows'
 
 type Problem = { text: string; detail?: string }
@@ -59,6 +59,7 @@ export function WorkList({
   const [flows, setFlows] = useState<unknown[]>([])
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<Problem | null>(null)
+  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
     const reader = createConditionalReader()
@@ -95,6 +96,7 @@ export function WorkList({
         if (nextSessions !== null) setSessions(nextSessions)
         if (nextFlows !== null) setFlows(nextFlows)
         setProblem(problemFrom(failed))
+        setNow(Date.now())
         if (!failed.length) setLoaded(true)
       } finally {
         inFlight = false
@@ -126,22 +128,44 @@ export function WorkList({
     return map
   }, [repos])
 
-  const groups = useMemo(() => groupWorkRows([
-    ...rowsFromGoals(goals, names),
-    ...rowsFromTasks(tasks, names),
-    ...rowsFromJobs(jobs, sessions, names),
-    ...rowsFromWorkflows(flows),
-  ]), [goals, tasks, jobs, sessions, flows, names])
+  const { currentGroups, oldGroups, currentRows, oldRows } = useMemo(() => {
+    const split = splitWorkRows([
+      ...rowsFromGoals(goals, names),
+      ...rowsFromTasks(tasks, names),
+      ...rowsFromJobs(jobs, sessions, names),
+      ...rowsFromWorkflows(flows),
+    ], now)
+    const currentGroups = groupWorkRows(split.current)
+    const oldGroups = groupWorkRows(split.old)
+    return {
+      currentGroups,
+      oldGroups,
+      currentRows: currentGroups.flatMap(group => group.rows),
+      oldRows: oldGroups.flatMap(group => group.rows),
+    }
+  }, [goals, tasks, jobs, sessions, flows, names, now])
 
-  const rows = groups.flatMap(group => group.rows)
+  const rows = [...currentRows, ...oldRows]
   const [picked, setPicked] = useState<string | null>(null)
+  const [oldExpanded, setOldExpanded] = useState(false)
   const pickedRow = picked ? rows.find(row => row.key === picked) : undefined
   const pickedFits = Boolean(pickedRow && (
     (view === 'code' && (pickedRow.kind === 'goal' || pickedRow.kind === 'task'))
     || (view === 'tasks' && pickedRow.kind === 'job')
     || (view === 'workflows' && pickedRow.kind === 'workflow')
   ))
-  const currentKey = pickedFits && pickedRow ? pickedRow.key : defaultWorkKey(view, rows, selectedSessionId)
+  const sessionJobKey = view === 'tasks' && selectedSessionId
+    ? rows.find(row => row.kind === 'job' && row.sessionId === selectedSessionId)?.key || ''
+    : ''
+  const currentKey = pickedFits && pickedRow
+    ? pickedRow.key
+    : sessionJobKey || defaultWorkKey(view, currentRows, selectedSessionId) || defaultWorkKey(view, oldRows, selectedSessionId)
+  // Expand the old section once when the active row (picked or the open session's job) moves into it.
+  const focusKey = pickedFits && pickedRow ? pickedRow.key : sessionJobKey
+  const focusOldKey = focusKey && oldRows.some(row => row.key === focusKey) ? focusKey : ''
+  useEffect(() => {
+    if (focusOldKey) setOldExpanded(true)
+  }, [focusOldKey])
 
   const open = (row: WorkRow) => {
     setPicked(row.key)
@@ -150,6 +174,35 @@ export function WorkList({
     else if (row.kind === 'job') onOpenJob(row)
     else onOpenWorkflow(row)
   }
+
+  const renderGroups = (list: WorkGroup[]) => list.map(group => (
+    <div key={group.name} className="work-group" role="group" aria-label={group.name}>
+      <p className="work-group-label">{group.name}</p>
+      <ul>
+        {group.rows.map(row => (
+          <li key={row.key} className="work-item">
+            <button
+              type="button"
+              className="work-row"
+              aria-label={`打开：${row.title}`}
+              aria-current={row.key === currentKey ? 'true' : undefined}
+              data-kind={row.kind}
+              onClick={() => open(row)}
+            >
+              <span className="work-row-title">{row.title}</span>
+              <span className="work-row-status">{row.status}</span>
+              {hasDistinctNext(row.status, row.next) && <span className="work-row-next">{row.next}</span>}
+            </button>
+            {row.chat && row.sessionId && (
+              <button type="button" className="work-back shell-button" onClick={() => onBackToChat(row.sessionId || '')}>
+                回到对话
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ))
 
   return (
     <section className="work-list" aria-label="工作">
@@ -164,35 +217,21 @@ export function WorkList({
           )}
         </p>
       )}
-      {!rows.length && loaded && <p className="work-empty">现在没有在跑的工作</p>}
-      {groups.map(group => (
-        <div key={group.name} className="work-group" role="group" aria-label={group.name}>
-          <p className="work-group-label">{group.name}</p>
-          <ul>
-            {group.rows.map(row => (
-              <li key={row.key} className="work-item">
-                <button
-                  type="button"
-                  className="work-row"
-                  aria-label={`打开：${row.title}`}
-                  aria-current={row.key === currentKey ? 'true' : undefined}
-                  data-kind={row.kind}
-                  onClick={() => open(row)}
-                >
-                  <span className="work-row-title">{row.title}</span>
-                  <span className="work-row-status">{row.status}</span>
-                  <span className="work-row-next">{row.next}</span>
-                </button>
-                {row.chat && row.sessionId && (
-                  <button type="button" className="work-back shell-button" onClick={() => onBackToChat(row.sessionId || '')}>
-                    回到对话
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      {!currentRows.length && (loaded || oldRows.length > 0) && <p className="work-empty">现在没有在跑的工作</p>}
+      {renderGroups(currentGroups)}
+      {oldRows.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="work-old-toggle shell-button"
+            aria-expanded={oldExpanded}
+            onClick={() => setOldExpanded(open => !open)}
+          >
+            以前没做完的 {oldRows.length} 个
+          </button>
+          {oldExpanded && renderGroups(oldGroups)}
+        </>
+      )}
     </section>
   )
 }

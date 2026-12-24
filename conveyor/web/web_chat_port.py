@@ -91,6 +91,8 @@ class WebChatPort(OutboundPort):
 
     def on_job_submitted(self, queued_job: Any) -> None:
         self.job_id = str(getattr(queued_job, "id", "") or "")
+        if self.job_id:
+            self.emit("job", {"job_id": self.job_id})
         # Record the request as soon as a job exists: if the phone loses the
         # stream, history shows the server has it, so the client does not
         # resend it and start a second job.
@@ -144,6 +146,12 @@ class WebChatPort(OutboundPort):
         """A run ended with an error: always a failure card, whatever the text looks like."""
         self.emit("message", {"text": text, "failure": {"detail": ""}})
         self._persist_turn(msg, text, kind="error")
+        return "web-chat-msg"
+
+    async def send_notice(self, msg: InboundMessage, text: str) -> str | None:
+        """A calm status line (e.g. a cancelled run), never a failure card."""
+        self.emit("message", {"text": text, "kind": "notice"})
+        self._persist_turn(msg, text, kind="notice")
         return "web-chat-msg"
 
     async def send_new(self, msg: InboundMessage, text: str) -> str | None:

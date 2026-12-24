@@ -1344,7 +1344,7 @@ test('one 工作 list groups a running goal and a failed check, and opens the ex
     state: 'failed',
     stage: 'validation',
     error: 'npm test exited 1',
-    updated_at: '2026-11-10T08:30:00+00:00',
+    updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
   }
   await installGoalsMockFixture(page, {
     initialGoalsByWt: { 'wt-fix-console': [goal] },
@@ -1389,7 +1389,7 @@ test('opening a failed check still shows 自动检查 and 合并到主分支 whe
     state: 'failed',
     stage: 'validation',
     error: 'validation failed',
-    updated_at: '2026-11-10T09:40:00+00:00',
+    updated_at: new Date(Date.now() - 5 * 60_000).toISOString(),
   }
   await installGoalsMockFixture(page, {
     initialTasksByWt: { 'wt-fix-console': [GOAL_TASK_2, failedCheck] },

@@ -127,6 +127,7 @@
 @media (max-width: 600px), (pointer: coarse) {
   .primary-interface .chat-panel-container .chat-copy-button { min-height: 40px; min-width: 40px; }
   .primary-interface .chat-panel-container .chat-jump-latest { min-height: 40px; }
+  .primary-interface .chat-panel-container .chat-stop-button { min-height: 40px; min-width: 40px; }
 }
 @media (max-width: 600px) and (pointer: coarse) {
   .primary-interface .chat-composer-hint:empty { display: none; }

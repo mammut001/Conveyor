@@ -520,7 +520,11 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
             current_state = getattr(getattr(current_job, "state", None), "value", "")
             if getattr(current_job, "error", ""):
                 error_msg = current_job.error
-                state = QueueJobState.FAILED
+                state = (
+                    QueueJobState.CANCELLED
+                    if current_state == "cancelled" or final_state == "cancelled"
+                    else QueueJobState.FAILED
+                )
             elif current_state == "failed":
                 state = QueueJobState.FAILED
 

@@ -23,6 +23,8 @@ export type { TaskSuggestion };
 
 export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecided, onSessionChange, initialInput, onInitialInputConsumed, agentSessionId, agentName, agentColor, onBusyChange, setupChecklist, openSessionRequest, onMessageSent, onOpenModelSettings, onOpenIntentSettings, discussionOnly = false, discussionHandoffHint = '', onMakeGoal, makeGoalDisabledReason = '', onOpenSupervisorProject, onOpenWorkers, recentProjectName = '', hasRunningGoal = false, onSupervisorActivity, mentionAgents, onAddressAgent }: ChatPanelProps) {
   const [sessionId, setSessionId] = useState<string>(() => agentSessionId || localStorage.getItem('conveyor-chat-session') || '');
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -50,6 +52,10 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const touchKeyboard = useMediaQuery('(pointer: coarse)');
   const [streamingDelta, setStreamingDelta] = useState('');
   const [statusText, setStatusText] = useState('');
+  const [activeJob, setActiveJob] = useState<{ id: string; sessionId: string } | null>(null);
+  const activeJobRef = useRef<{ id: string; sessionId: string } | null>(null);
+  const [stoppingJobId, setStoppingJobId] = useState('');
+  const stoppingJobIdRef = useRef('');
   const [subagents, setSubagents] = useState<SubagentProgress[]>([]);
   const subagentsRef = useRef<SubagentProgress[]>([]);
   subagentsRef.current = subagents;
@@ -204,7 +210,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
   }, [loadHistory, takeInflight, restoreInterrupted]);
 
-  const { resumeWaiting } = useResumeWait({
+  const { resumeWaiting, resumeJobId, resumeWaitById, startResumeWait } = useResumeWait({
     sessionId,
     busy,
     token,
@@ -227,12 +233,22 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     error,
   });
 
+  const clearActiveJob = useCallback((keepStoppingForId = '') => {
+    activeJobRef.current = null;
+    setActiveJob(null);
+    if (!keepStoppingForId || stoppingJobIdRef.current !== keepStoppingForId) {
+      stoppingJobIdRef.current = '';
+      setStoppingJobId('');
+    }
+  }, []);
+
   // Open a conversation another surface asked for (a 会话 sidebar row in 对话):
   // the panel becomes that session and reads its messages.
   const openConversation = useCallback((sid: string) => {
     historyVersionRef.current++;
     resetFollow();
     failedSendRef.current = null;
+    clearActiveJob();
     setNotice('');
     setError(null);
     setInput('');
@@ -243,9 +259,14 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     setSessionId(sid);
     if (!agentSessionId) localStorage.setItem('conveyor-chat-session', sid);
     onSessionChangeRef.current?.(sid);
-    void loadHistory(sid);
+    const startVersion = historyVersionRef.current + 1;
+    void loadHistory(sid).then(stored => {
+      if (stored && historyVersionRef.current === startVersion && sessionIdRef.current === sid) {
+        void checkResumeWaitingRef.current(mapHistoryMessages(stored));
+      }
+    });
     textareaRef.current?.focus();
-  }, [agentSessionId, loadHistory]);
+  }, [agentSessionId, clearActiveJob, loadHistory]);
   const openedNonceRef = useRef(0);
   useEffect(() => {
     // An agent's conversation is fixed, and a reply in flight is never interrupted.
@@ -259,7 +280,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     active,
     sessionId,
     busy,
-    resumeWaiting,
+    resumeWaiting: resumeWaiting && !resumeWaitById,
     token,
     sendingRef,
     historyVersionRef,
@@ -270,6 +291,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     historyVersionRef.current++;
     resetFollow();
     failedSendRef.current = null;
+    clearActiveJob();
     setNotice('');
     setSessionId('');
     setInput('');
@@ -372,7 +394,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     let receivedAnswer = false;
     let completed = false;
     let streamError = false;
+    let handoffJobId = '';
     let failure: unknown = null;
+    let runSessionId = sessionId;
 
     if (retry) {
       // The failed bubble is replaced by the retried one when nothing followed it.
@@ -382,6 +406,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     } else if (!voice && !skipUserBubble) {
       setInput('');
     }
+    clearActiveJob();
     setBusy(true);
     onBusyChange?.(true);
     setError(null);
@@ -467,9 +492,22 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
             const payload = JSON.parse(dataStr);
             if (eventName === 'session') {
               if (payload.session_id) {
+                const previousRunSessionId = runSessionId;
+                runSessionId = payload.session_id;
+                if (activeJobRef.current && activeJobRef.current.sessionId === previousRunSessionId) {
+                  const updated = { ...activeJobRef.current, sessionId: runSessionId };
+                  activeJobRef.current = updated;
+                  setActiveJob(updated);
+                }
                 setSessionId(payload.session_id);
                 if (!agentSessionId) localStorage.setItem('conveyor-chat-session', payload.session_id);
                 if (onSessionChange) onSessionChange(payload.session_id);
+              }
+            } else if (eventName === 'job') {
+              if (typeof payload.job_id === 'string' && payload.job_id && !controller.signal.aborted) {
+                const nextJob = { id: payload.job_id, sessionId: runSessionId };
+                activeJobRef.current = nextJob;
+                setActiveJob(nextJob);
               }
             } else if (eventName === 'heard') {
               const heard = payload.transcript
@@ -550,6 +588,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
               failure = new ChatRequestError(payload.error || '');
             } else if (eventName === 'done') {
               completed = true;
+              if ((payload.outcome === 'background' || payload.outcome === 'queued') && activeJobRef.current?.id) {
+                handoffJobId = activeJobRef.current.id;
+              }
               setStreamingDelta('');
               setStatusText('');
             }
@@ -588,13 +629,70 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           if (!voice) setInput(draft => draft || text);
         }
       }
+      const handoff = !controller.signal.aborted && handoffJobId && runSessionId === sessionIdRef.current
+        ? handoffJobId
+        : '';
       sendingRef.current = false;
       requestRef.current = null;
+      clearActiveJob(handoff);
       setBusy(false);
       setStreamingDelta('');
       setStatusText('');
       setSubagents([]);
       subagentsRef.current = [];
+      if (handoff) {
+        startResumeWait(handoff, runSessionId);
+      }
+    }
+  };
+
+  const stopJobId = (busy && activeJob && activeJob.sessionId === sessionId)
+    ? activeJob.id
+    : (resumeWaiting ? resumeJobId : '');
+  const stopJobIdRef = useRef(stopJobId);
+  stopJobIdRef.current = stopJobId;
+  const stopping = Boolean(stopJobId) && stoppingJobId === stopJobId;
+  useEffect(() => {
+    if (stoppingJobIdRef.current && stoppingJobIdRef.current !== stopJobId) {
+      stoppingJobIdRef.current = '';
+      setStoppingJobId('');
+    }
+  }, [stopJobId]);
+
+  const handleStop = async () => {
+    const jobId = stopJobIdRef.current;
+    const startedSession = sessionIdRef.current;
+    if (!jobId || stoppingJobIdRef.current === jobId) return;
+    stoppingJobIdRef.current = jobId;
+    setStoppingJobId(jobId);
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new ChatRequestError(body.error || body.message || '', res.status);
+      }
+    } catch (err) {
+      if (stopJobIdRef.current === jobId && sessionIdRef.current === startedSession) {
+        const human = describeChatError(err, {
+          fallback: '没能停止这个任务，可以稍后再试',
+          network: '网络中断，没能停止这个任务',
+        });
+        setError({
+          message: err instanceof ChatRequestError && err.status === 409
+            ? '暂时无法停止这个任务，请稍后再试'
+            : human.message,
+          detail: human.detail,
+        });
+        stoppingJobIdRef.current = '';
+        setStoppingJobId('');
+      }
     }
   };
 
@@ -860,6 +958,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
           setError={setError}
           retryError={retryError}
           agentColor={agentColor}
+          canStop={Boolean(stopJobId)}
+          stopping={stopping}
+          onStop={() => void handleStop()}
         />
         </div>
       </div>

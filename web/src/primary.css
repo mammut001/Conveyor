@@ -132,6 +132,7 @@
 .primary-interface .action-row .primary {
   border-color: #b45539;
   background: #b45539;
+  color: #fff;
 }
 
 .primary-interface .send-button:hover:not(:disabled),

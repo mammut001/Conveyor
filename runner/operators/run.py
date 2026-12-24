@@ -27,7 +27,7 @@ from uuid import uuid4
 from runner._paths import RUNNER_HOME
 from runner.attachments import prompt_images
 from runner.file_lock import file_lock, async_gate
-from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, JobState, ProgressCallback, sandbox_network_enabled
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
@@ -230,16 +230,18 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
             job.rate_limited = self._is_rate_limited(job)
             self._write_job_metadata(job)
 
+            if job.error == "cancelled" or job.cancel_requested:
+                job.state = JobState.CANCELLED
+                if not job.error:
+                    job.error = "cancelled"
+                self._write_job_metadata(job)
+                await on_progress(f"Cancelled job {job.id}.")
+                return
             if job.return_code == 0 and not job.error:
                 job.state = JobState.COMPLETED
                 job.summary = self._read_final_message(job)
                 self._write_job_metadata(job)
                 await on_progress(self._completed_message(job))
-                return
-            if job.error == "cancelled" or job.cancel_requested:
-                job.state = JobState.CANCELLED
-                self._write_job_metadata(job)
-                await on_progress(f"Cancelled job {job.id}.")
                 return
             if not self._is_rate_limited(job) or attempt_index >= len(delays):
                 job.state = JobState.FAILED
@@ -367,6 +369,8 @@ async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> N
         start_new_session=True,
     )
     job.process = process
+    if await cancel_after_spawn(job, process):
+        return
     assert process.stdin is not None
     payload = (job.mode.stdin_prefix + self._prefetch_memory(job) + job.prompt).encode("utf-8")
     process.stdin.write(payload)

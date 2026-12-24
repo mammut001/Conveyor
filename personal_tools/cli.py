@@ -51,7 +51,16 @@ def run(tool: str, arg: str, settings=None) -> tuple[int, str]:
     owner = getattr(settings, "telegram_allowed_user_id", None)
     if not owner:
         return 4, "TELEGRAM_ALLOWED_USER_ID is not set; personal tools have no owner"
-    text = asyncio.run(registry.execute_personal_tool(settings, tool, arg, operator_id=str(owner)))
+    text = asyncio.run(
+        registry.execute_personal_tool(
+            settings,
+            tool,
+            arg,
+            operator_id=str(owner),
+            channel="telegram",
+            chat_id=str(owner),
+        )
+    )
     return 0, text
 
 

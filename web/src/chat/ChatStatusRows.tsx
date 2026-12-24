@@ -17,6 +17,9 @@ export type ChatStatusRowsProps = {
   setError: (error: ChatError | null) => void;
   retryError: () => void;
   agentColor?: string;
+  canStop?: boolean;
+  stopping?: boolean;
+  onStop?: () => void;
 };
 
 export function ChatStatusRows({
@@ -33,7 +36,20 @@ export function ChatStatusRows({
   setError,
   retryError,
   agentColor,
+  canStop = false,
+  stopping = false,
+  onStop,
 }: ChatStatusRowsProps) {
+  const stopButton = canStop ? (
+    <button
+      type="button"
+      className="shell-button chat-stop-button"
+      disabled={stopping}
+      onClick={onStop}
+    >
+      {stopping ? '正在停止…' : '停止'}
+    </button>
+  ) : null;
   return (
     <>
     {subagents.length > 0 && (
@@ -55,6 +71,7 @@ export function ChatStatusRows({
           </div>
           <footer className="transcript-footer chat-meta">
             <span className="chat-live-label">{statusText || '正在回复…'}</span>
+            {stopButton}
           </footer>
         </div>
       </article>
@@ -65,6 +82,7 @@ export function ChatStatusRows({
         <Avatar agentColor={agentColor} />
         <span className="chat-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
         <span>{statusText || '正在思考…'}</span>
+        {stopButton}
       </div>
     )}
 
@@ -72,6 +90,7 @@ export function ChatStatusRows({
       <div className="chat-thinking" role="status">
         <Avatar agentColor={agentColor} />
         <span>还在回复，好了会自动显示…</span>
+        {stopButton}
       </div>
     )}
 

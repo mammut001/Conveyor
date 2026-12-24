@@ -156,6 +156,26 @@ class JobProgressAndDeliveryTests(unittest.TestCase):
             _run_job(tmp, "quiet", port, job, ["Cancelled job job-cancel."])
             self.assertEqual(port.sent_new, ["Cancelled job job-cancel."])
 
+    def test_cancelled_job_with_error_on_port_without_send_notice_delivers_as_before(self) -> None:
+        for summary, expected_final, expected_sent in (
+            (None, "[error] cancelled", ["cancelled"]),
+            ("partial summary", "partial summary", ["partial summary"]),
+        ):
+            with self.subTest(summary=summary):
+                port = FakePort(edit_works=False)
+                job = SimpleNamespace(
+                    id="job-cancel-err",
+                    state=JobState.CANCELLED,
+                    summary=summary,
+                    error="cancelled",
+                    last_event="cancelled",
+                )
+                final = asyncio.run(
+                    deliver_result(job, _make_msg(), port, "ph-1", PLACEHOLDER_TEXT, PLACEHOLDER_TEXT)
+                )
+                self.assertEqual(final, expected_final)
+                self.assertEqual(port.sent_new, expected_sent)
+
     def test_compact_skips_edit_when_tool_line_matches_shown(self) -> None:
         port = FakePort(edit_works=True)
         progress = JobProgress(_make_msg(), port, None, "compact", None, "ph-1")

@@ -17,6 +17,8 @@ export type WorkRow = {
   sessionId?: string
   /** This code change started in a chat session. */
   chat?: boolean
+  /** Can move to the old-leftovers section once idle for more than 3 days. */
+  leftover?: boolean
   repoId?: string
   worktreeId?: string
 }
@@ -49,6 +51,8 @@ const WORKFLOW_STATUS: Record<string, string> = {
   ready: '可以开始', pending: '还没开始', running: '进行中',
 }
 const WORKFLOW_DONE = new Set(['completed', 'cancelled'])
+const LEFTOVER_STATES = new Set(['failed', 'interrupted', 'blocked'])
+const OLD_WORK_MS = 3 * 24 * 60 * 60 * 1000
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -148,6 +152,7 @@ export function rowsFromGoals(goals: unknown[], names: Map<string, string>): Wor
       status: goalStatus(state),
       next: goalNext(row, state),
       at: workTime(row.updated_at) || workTime(row.created_at),
+      leftover: LEFTOVER_STATES.has(state),
       repoId,
       worktreeId: str(row.worktree_id) || undefined,
     })
@@ -176,6 +181,7 @@ export function rowsFromTasks(tasks: unknown[], names: Map<string, string>): Wor
       status: taskStatus(state),
       next: taskNext(row, state),
       at: workTime(row.updated_at) || workTime(row.created_at),
+      leftover: LEFTOVER_STATES.has(state),
       repoId: repoId || undefined,
       worktreeId: str(meta.worktree_id) || undefined,
       sessionId: str(meta.session_id) || undefined,
@@ -232,6 +238,7 @@ export function rowsFromJobs(jobs: unknown[], sessions: unknown[], names: Map<st
       status: stateLabel(state),
       next,
       at: workTime(job.updated_at) || workTime(job.created_at) || workTime(session?.last_activity),
+      leftover: awaiting || LEFTOVER_STATES.has(state),
       sessionId: sessionId || undefined,
       chat,
       repoId: repoId || undefined,
@@ -272,6 +279,7 @@ export function rowsFromWorkflows(items: unknown[]): WorkRow[] {
       status: WORKFLOW_STATUS[state] || '进行中',
       next: workflowNext(state, row.steps),
       at: workTime(row.updated_at),
+      leftover: LEFTOVER_STATES.has(state),
     })
   }
   return out
@@ -293,6 +301,24 @@ export function groupWorkRows(rows: WorkRow[]): WorkGroup[] {
   })
   groups.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name, 'zh'))
   return groups.map(({ name, rows: list }) => ({ name, rows: list }))
+}
+
+/** Split rows into active ones and leftovers that have sat idle for more than 3 days. */
+export function splitWorkRows(rows: WorkRow[], now: number): { current: WorkRow[]; old: WorkRow[] } {
+  const current: WorkRow[] = []
+  const old: WorkRow[] = []
+  for (const row of rows) {
+    if (row.leftover && row.at > 0 && now - row.at > OLD_WORK_MS) old.push(row)
+    else current.push(row)
+  }
+  return { current, old }
+}
+
+/** True when `next` adds information beyond `status`. */
+export function hasDistinctNext(status: string, next: string): boolean {
+  const s = status.trim()
+  const n = next.trim()
+  return Boolean(n && n !== s && n !== `${s}了`)
 }
 
 /** Which row the current hash should point at, before the owner picks one. */
