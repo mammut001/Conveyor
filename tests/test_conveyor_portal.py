@@ -1,6 +1,7 @@
 """Tailnet portal keeps the browser Host so app CSRF checks still match."""
 from __future__ import annotations
 
+import gzip
 import http.client
 import importlib.util
 import json
@@ -28,6 +29,10 @@ def _load_portal():
 
 class _RecordingUpstream(BaseHTTPRequestHandler):
     recorded: list[dict] = []
+    stream_release: threading.Event | None = None
+    slow_release: threading.Event | None = None
+    html_payload: bytes = b'<html><body><script type="module" src="/app.js"></script></body></html>'
+    gzip_json_payload: bytes = gzip.compress(b'{"ok": true}')
 
     def log_message(self, *_args):
         return
@@ -41,6 +46,55 @@ class _RecordingUpstream(BaseHTTPRequestHandler):
             "headers": {k.lower(): v for k, v in self.headers.items()},
             "body": body,
         })
+        if self.path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"event: status\ndata: start\n\n")
+            self.wfile.flush()
+            if self.stream_release is not None:
+                self.stream_release.wait(2)
+            try:
+                self.wfile.write(b"event: done\ndata: ok\n\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            return
+        if self.path == "/slow":
+            if self.slow_release is not None:
+                self.slow_release.wait(2)
+            payload = json.dumps({"ok": True}).encode("utf-8")
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(payload)
+            except OSError:
+                pass
+            return
+        if self.path == "/page.html":
+            payload = gzip.compress(self.html_payload)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+            return
+        if self.path == "/data.json":
+            payload = self.gzip_json_payload
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+            return
         payload = json.dumps({"ok": True}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -63,6 +117,8 @@ class PortalForwardTests(unittest.TestCase):
     def setUp(self) -> None:
         self.portal_mod = _load_portal()
         _RecordingUpstream.recorded = []
+        _RecordingUpstream.stream_release = None
+        _RecordingUpstream.slow_release = None
         self.upstream = ThreadingHTTPServer(("127.0.0.1", 0), _RecordingUpstream)
         self.upstream_port = int(self.upstream.server_address[1])
         self.upstream_thread = threading.Thread(target=self.upstream.serve_forever, daemon=True)
@@ -120,7 +176,7 @@ class PortalForwardTests(unittest.TestCase):
         self.assertEqual(headers["x-forwarded-host"], "evil.example")
         self.assertEqual(seen["body"], b"{}")
 
-    def test_existing_authorization_is_not_replaced(self) -> None:
+    def test_client_authorization_is_replaced_by_proxy_token(self) -> None:
         self._post({
             "Host": "parlemiao-dev.tailb856ea.ts.net:18787",
             "Origin": "http://parlemiao-dev.tailb856ea.ts.net:18787",
@@ -129,8 +185,88 @@ class PortalForwardTests(unittest.TestCase):
             "Authorization": "Bearer client-supplied",
         })
         headers = _RecordingUpstream.recorded[0]["headers"]
-        self.assertEqual(headers["authorization"], "Bearer client-supplied")
-        self.assertNotIn("portal-test-token", headers["authorization"])
+        self.assertEqual(headers["authorization"], "Bearer portal-test-token")
+        self.assertNotIn("client-supplied", headers["authorization"])
+
+    def test_event_stream_forwards_short_event_immediately(self) -> None:
+        release = threading.Event()
+        _RecordingUpstream.stream_release = release
+        conn = http.client.HTTPConnection("127.0.0.1", self.portal_port, timeout=2)
+        try:
+            conn.request("GET", "/stream")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            first = resp.read1(1024)
+            self.assertEqual(first, b"event: status\ndata: start\n\n")
+            release.set()
+            rest = resp.read()
+            self.assertEqual(rest, b"event: done\ndata: ok\n\n")
+        finally:
+            release.set()
+            conn.close()
+
+    def test_event_stream_survives_silence_longer_than_timeout(self) -> None:
+        self.portal_mod.UPSTREAM_TIMEOUT = 0.1
+        release = threading.Event()
+        _RecordingUpstream.stream_release = release
+        conn = http.client.HTTPConnection("127.0.0.1", self.portal_port, timeout=2)
+        try:
+            conn.request("GET", "/stream")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            first = resp.read1(1024)
+            self.assertEqual(first, b"event: status\ndata: start\n\n")
+            timer = threading.Timer(0.18, release.set)
+            timer.start()
+            try:
+                rest = resp.read()
+            finally:
+                timer.cancel()
+            self.assertEqual(rest, b"event: done\ndata: ok\n\n")
+        finally:
+            release.set()
+            conn.close()
+
+    def test_ordinary_slow_response_times_out(self) -> None:
+        self.portal_mod.UPSTREAM_TIMEOUT = 0.1
+        release = threading.Event()
+        _RecordingUpstream.slow_release = release
+        conn = http.client.HTTPConnection("127.0.0.1", self.portal_port, timeout=2)
+        try:
+            conn.request("GET", "/slow")
+            with self.assertRaises((http.client.HTTPException, OSError)):
+                conn.getresponse()
+        finally:
+            release.set()
+            conn.close()
+
+    def test_gzip_html_injects_boot_script_and_drops_content_encoding(self) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", self.portal_port, timeout=5)
+        try:
+            conn.request("GET", "/page.html", headers={"Accept-Encoding": "gzip"})
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(resp.getheader("Content-Encoding"))
+        finally:
+            conn.close()
+        self.assertEqual(_RecordingUpstream.recorded[0]["headers"]["accept-encoding"], "gzip")
+        self.assertIn(b'<script src="/conveyor-tailnet-boot.js"></script>', body)
+        self.assertIn(b'<script type="module" src="/app.js"></script>', body)
+
+    def test_gzip_json_passes_through_unchanged(self) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", self.portal_port, timeout=5)
+        try:
+            conn.request("GET", "/data.json", headers={"Accept-Encoding": "gzip"})
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("Content-Encoding"), "gzip")
+        finally:
+            conn.close()
+        self.assertEqual(_RecordingUpstream.recorded[0]["headers"]["accept-encoding"], "gzip")
+        self.assertEqual(body, _RecordingUpstream.gzip_json_payload)
+        self.assertEqual(gzip.decompress(body), b'{"ok": true}')
 
     def test_absent_host_falls_back_to_upstream_and_ignores_forwarded_host(self) -> None:
         raw = (

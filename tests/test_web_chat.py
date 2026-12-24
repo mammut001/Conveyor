@@ -1736,6 +1736,137 @@ class WebChatTests(unittest.TestCase):
             self.assertEqual(len(job_events), 1, events)
             self.assertEqual(events[-1], ("done", {"outcome": "queued"}))
 
+    def test_cancel_queued_web_job_with_port_records_notice_once(self):
+        chat_id = "queued-cancel-with-port"
+        port, msg = self._web_port(chat_id, "排队的任务")
+        runner = SimpleNamespace(settings=self.settings, name="pi", current_job=None)
+
+        async def enqueue():
+            ok, queue_msg, queued = await self.queue.enqueue("run", "排队的任务", msg, port, runner)
+            self.assertTrue(ok)
+            await port.note_queued(msg, queue_msg)
+            return queued.id
+
+        job_id = asyncio.run(enqueue())
+        self._drain(port)
+
+        status, body = self.request("POST", f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertIn(("message", {"text": "已停止。", "kind": "notice"}), self._drain(port))
+
+        status2, _ = self.request("POST", f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(status2, 409)
+
+        _, history = self.request("GET", f"/api/chat/history?session_id=web:web-console:{chat_id}")
+        notices = [m for m in history["messages"] if m.get("kind") == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(history["messages"][-1]["role"], "assistant")
+        self.assertEqual(history["messages"][-1]["text"], "已停止。")
+        self.assertEqual(history["messages"][-1]["kind"], "notice")
+
+    def test_cancel_queued_web_job_without_port_records_notice_under_chat_session(self):
+        chat_id = "topic-queued-cancel-no-port"
+        port, msg = self._web_port(chat_id, "重启前排队的任务")
+        runner = SimpleNamespace(settings=self.settings, name="pi", current_job=None)
+        refinement_session = f"web:web-console:{chat_id}:conversation:conv123"
+
+        async def enqueue():
+            with patch(
+                "conveyor.agents.agent_conversations.refinement_id",
+                return_value=refinement_session,
+            ):
+                ok, queue_msg, queued = await self.queue.enqueue("run", "重启前排队的任务", msg, port, runner)
+            self.assertTrue(ok)
+            await port.note_queued(msg, queue_msg)
+            return queued.id
+
+        job_id = asyncio.run(enqueue())
+        # Simulate a restart: the SQLite row remains, the in-memory port is gone.
+        self.queue._memory_references.pop(job_id, None)
+
+        status, body = self.request("POST", f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+
+        _, history = self.request("GET", f"/api/chat/history?session_id=web:web-console:{chat_id}")
+        notices = [m for m in history["messages"] if m.get("kind") == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(history["messages"][-1]["role"], "assistant")
+        self.assertEqual(history["messages"][-1]["text"], "已停止。")
+        self.assertEqual(history["messages"][-1]["kind"], "notice")
+
+        _, ref_history = self.request("GET", f"/api/chat/history?session_id={refinement_session}")
+        self.assertEqual(ref_history["messages"], [])
+
+    def test_cancel_queued_telegram_job_leaves_no_notice(self):
+        calls = []
+
+        class StubTelegramPort:
+            async def send_notice(self, msg, text):
+                calls.append((msg.channel, text))
+
+        msg = InboundMessage(channel="telegram", operator_id="tg-user", chat_id="tg-queued-cancel",
+                             message_id=None, text="tg job")
+        runner = SimpleNamespace(settings=self.settings, name="pi", current_job=None)
+
+        async def enqueue():
+            ok, _, queued = await self.queue.enqueue("run", "tg job", msg, StubTelegramPort(), runner)
+            self.assertTrue(ok)
+            return queued.id
+
+        job_id = asyncio.run(enqueue())
+        status, body = self.request("POST", f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(calls, [])
+
+        _, history = self.request("GET", "/api/chat/history?session_id=telegram:tg-user:tg-queued-cancel")
+        self.assertEqual(history["messages"], [])
+
+    def test_cancel_queued_web_job_failed_cancel_leaves_no_notice(self):
+        chat_id = "queued-cancel-failed"
+        port, msg = self._web_port(chat_id, "马上开始的任务")
+        runner = SimpleNamespace(settings=self.settings, name="pi", current_job=None)
+
+        async def enqueue():
+            ok, queue_msg, queued = await self.queue.enqueue("run", "马上开始的任务", msg, port, runner)
+            self.assertTrue(ok)
+            await port.note_queued(msg, queue_msg)
+            return queued.id
+
+        job_id = asyncio.run(enqueue())
+        try:
+            with patch.object(
+                self.queue, "cancel",
+                new=AsyncMock(return_value=(False, f"队列任务 {job_id} 已开始执行")),
+            ):
+                status, body = self.request("POST", f"/api/jobs/{job_id}/cancel")
+            self.assertEqual(status, 409)
+            self.assertFalse(body["ok"])
+            _, history = self.request("GET", f"/api/chat/history?session_id=web:web-console:{chat_id}")
+            self.assertEqual([m for m in history["messages"] if m.get("kind") == "notice"], [])
+        finally:
+            asyncio.run(self.queue.cancel(job_id))
+
+    def test_cancel_queued_web_job_storage_error_keeps_cancel_successful(self):
+        chat_id = "queued-cancel-storage-error"
+        port, msg = self._web_port(chat_id, "存储失败的任务")
+        runner = SimpleNamespace(settings=self.settings, name="pi", current_job=None)
+
+        async def enqueue():
+            ok, _, queued = await self.queue.enqueue("run", "存储失败的任务", msg, port, runner)
+            self.assertTrue(ok)
+            return queued.id
+
+        job_id = asyncio.run(enqueue())
+        self.queue._memory_references.pop(job_id, None)
+
+        with patch("conveyor.web.web_control.get_transcript_store", side_effect=RuntimeError("disk full")):
+            status, body = self.request("POST", f"/api/jobs/{job_id}/cancel")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
