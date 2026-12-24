@@ -168,7 +168,7 @@ async def run_web_chat(
     from handlers.chat import ask_chat, destructive_approval_or_reply, readonly_host_tool, routes_to_agent
     from handlers.intent import RouteResult, computer_chat_route
     from handlers.jobs import handle_codex_job
-    from handlers.tools.runner import _invoke_tool, _request_confirmation, handle_route, try_resolve_confirmation
+    from handlers.tools.runner import _request_confirmation, handle_route, try_resolve_confirmation
     from runner.types import JobMode
     # The question is stored before the model call: a failed call, a dropped
     # stream or a reload must not lose what the owner sent.
@@ -193,14 +193,8 @@ async def run_web_chat(
                 msg, settings, goal_command, goal_loop_web_driver(msg, settings, runner, port)))
             _finish("answered")
             return
-        from handlers.reminder_cancel import resolve as resolve_reminder_cancel
-        reminder_id, reminder_reply = resolve_reminder_cancel(settings, msg.operator_id, prompt)
-        if reminder_reply is not None:
-            await port.reply(msg, reminder_reply)
-            _finish("answered")
-            return
-        if reminder_id is not None:
-            await _invoke_tool(msg, port, settings, "reminders.cancel", str(reminder_id), runner=runner)
+        from handlers.reminder_cancel import handle_chat as handle_reminder_cancel
+        if await handle_reminder_cancel(msg, port, settings, runner, prompt):
             _finish("answered")
             return
         if await chat_intents.maybe_handle_web_chat(msg, port, settings, prompt):
