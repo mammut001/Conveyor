@@ -181,6 +181,7 @@ export function stripDeepHint(text: string): string {
 
 const TOOL_LABELS: Record<string, string> = {
   'pi.destructive_task': '删除类任务',
+  'reminders.cancel': '取消提醒',
   'email.send': '发送邮件',
   'github.comment': '发表 GitHub 评论',
   'github.create_issue': '创建 GitHub 议题',

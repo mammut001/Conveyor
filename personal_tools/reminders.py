@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
+from conveyor.core.redaction import redact_text
 from personal_tools.base import ToolResult
 from personal_tools.reminder_parse import REMIND_USAGE, parse_reminder_text
 from personal_tools.store import PersonalToolsStore
@@ -82,6 +83,32 @@ async def reminders_list(settings: Settings, arg: str, *, operator_id: str, **_k
     return ToolResult(True, "\n".join(lines))
 
 
+WEB_OPERATOR_ID = "web-console"
+
+
+def reminder_owner(settings: Settings, operator_id: str) -> str:
+    """The Telegram owner whose reminders this operator id acts on ("" if unset)."""
+    if operator_id == WEB_OPERATOR_ID:
+        owner = getattr(settings, "telegram_allowed_user_id", None)
+        return str(owner) if owner else ""
+    return operator_id
+
+
+def cancel_summary(settings: Settings, operator_id: str, arg: str) -> str | None:
+    """Card line 「取消提醒 #7 · 时间 · 内容」 for a pending reminder id, or None."""
+    try:
+        row = PersonalToolsStore(settings).get_reminder(int(arg))
+    except ValueError:
+        return None
+    owner = reminder_owner(settings, operator_id)
+    if row is None or not owner or row.operator_id != owner:
+        return None
+    preview = redact_text(row.text.replace("\n", " "))
+    if len(preview) > 40:
+        preview = preview[:39] + "…"
+    return f"取消提醒 #{row.id} · {_format_due(row.due_at, settings.user_timezone)} · {preview}"
+
+
 async def reminders_cancel(settings: Settings, arg: str, *, operator_id: str, **_kw) -> ToolResult:
     raw = (arg or "").strip()
     if not raw:
@@ -90,8 +117,11 @@ async def reminders_cancel(settings: Settings, arg: str, *, operator_id: str, **
         reminder_id = int(raw)
     except ValueError:
         return ToolResult(False, f"无效提醒 id: {raw!r}")
+    owner = reminder_owner(settings, operator_id)
+    if not owner:
+        return ToolResult(False, "没有配置 TELEGRAM_ALLOWED_USER_ID，无法取消提醒。")
     store = PersonalToolsStore(settings)
-    if store.cancel_reminder(operator_id, reminder_id):
+    if store.cancel_reminder(owner, reminder_id):
         return ToolResult(True, f"已取消提醒 #{reminder_id}")
     return ToolResult(False, f"提醒 #{reminder_id} 不存在或已取消。")
 
