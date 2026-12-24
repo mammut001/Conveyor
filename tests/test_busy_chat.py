@@ -120,6 +120,8 @@ class LightMessageTests(unittest.TestCase):
             "在吗？",
             "谢谢",
             "你是谁？",
+        ]
+        not_light = [
             "什么是 HTTP 304？",
             "什么是分布式锁",
             "什么是递归？",
@@ -133,8 +135,11 @@ class LightMessageTests(unittest.TestCase):
             "what does idempotent mean",
             "difference between TCP and UDP",
             "what is the difference between TCP and UDP",
-        ]
-        not_light = [
+            "what is running",
+            "what is in main.py",
+            "main和dev的区别",
+            "什么是下一步",
+            "什么是明天的安排",
             "好",
             "好的",
             "可以",
@@ -515,7 +520,7 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
         finally:
             conn.close()
 
-    async def test_last_turn_question_or_card_queues_greeting_but_allows_concept(self) -> None:
+    async def test_last_turn_question_or_card_queues_all_messages(self) -> None:
         running_id = await self._start_job_for_a()
         prev_turns = [
             "要继续吗？",
@@ -536,15 +541,14 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
                     mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
                     mock.patch(
                         "runner.chat_client.complete_chat",
-                        new=mock.AsyncMock(return_value={"content": "表示缓存未修改。\n[[CONFIDENCE: high]]"}),
+                        new=mock.AsyncMock(return_value={"content": "不客气。\n[[CONFIDENCE: high]]"}),
                     ) as mock_chat,
                 ):
                     out = await answer_if_busy(msg, self.settings, self.runner, "谢谢")
                     concept = await answer_if_busy(msg, self.settings, self.runner, "什么是 HTTP 304")
                 self.assertIsNone(out)
-                # Only the concept question calls the model.
-                self.assertEqual(mock_chat.await_count, 1)
-                self.assertEqual(concept, "表示缓存未修改。")
+                self.assertIsNone(concept)
+                mock_chat.assert_not_awaited()
 
     async def test_guard_3_and_4_flow_on_web_and_dispatch(self) -> None:
         running_id = await self._start_job_for_a()
@@ -619,10 +623,10 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
                     self._reset_queued_except(running_id)
                     if surface == "web":
                         chat_id = "agent-g4-web"
-                        msg = _msg("什么是 HTTP 304", chat_id=chat_id)
+                        msg = _msg("你好", chat_id=chat_id)
                         durable = session_identity("web", chat_id, "web-console")
                         event_q = std_queue.Queue()
-                        port = WebChatPort(event_q, self.settings, durable, prompt="什么是 HTTP 304")
+                        port = WebChatPort(event_q, self.settings, durable, prompt="你好")
                         with (
                             mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
                             mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
@@ -631,14 +635,14 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
                                 new=mock.AsyncMock(return_value={"content": reply_text}),
                             ),
                         ):
-                            await run_web_chat(msg, port, self.settings, self.runner, "什么是 HTTP 304")
+                            await run_web_chat(msg, port, self.settings, self.runner, "你好")
                         events = _drain_events(event_q)
                         msg_texts = [d["text"] for n, d in events if n == "message"]
                         self.assertEqual(len(msg_texts), 1)
                         self.assertIn("已排队", msg_texts[0])
                         self.assertEqual(events[-1], ("done", {"outcome": "queued"}))
                     else:
-                        msg = _msg("什么是 HTTP 304", channel="telegram", operator_id="1", chat_id="tg-g4")
+                        msg = _msg("你好", channel="telegram", operator_id="1", chat_id="tg-g4")
                         port = _FakePort()
                         with (
                             mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),

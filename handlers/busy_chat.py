@@ -9,14 +9,7 @@ from typing import Any
 
 from handlers.chat_answer import check_answer, extract_urls
 from handlers.chat_prompt import system_prompt
-from handlers.chat_rules import (
-    _ACTION_RE,
-    _OWN_RE,
-    _normalize_request,
-    host_edit_imperative,
-    is_destructive_request,
-    is_time_sensitive,
-)
+from handlers.chat_rules import _normalize_request
 
 logger = logging.getLogger(__name__)
 
@@ -29,46 +22,6 @@ _GREETING_RE = re.compile(
     r"(?:你好|您好|哈喽|哈啰|嗨|嘿|hi|hello|hey)[啊呀吗呢]?"
     r"|在吗|在不在|早|早上好|上午好|中午好|下午好|晚上好|晚安"
     r"|谢谢[你您]?|多谢|辛苦了|你是谁",
-    re.IGNORECASE,
-)
-
-# Narrow allow-list of single-clause concept definitions and comparisons (X/Y 1-30 chars).
-_TERM = r"(?:\S.{0,28}\S|\S)"
-_CONCEPT_RE = re.compile(
-    r"什么是\s*\S.{0,29}"
-    r"|什么叫\s*\S.{0,29}"
-    rf"|{_TERM}\s*是什么意思"
-    rf"|{_TERM}\s*[和跟]\s*{_TERM}\s*(?:的|有什么)\s*区别(?:是什么)?"
-    r"|what\s+(?:is|are)\s+\S.{0,29}"
-    rf"|what\s+does\s+{_TERM}\s+mean"
-    rf"|(?:what\s+is\s+(?:the\s+)?)?difference\s+between\s+{_TERM}\s+and\s+\S.{{0,29}}",
-    re.IGNORECASE,
-)
-
-# Reject anything that may ask for work, approve work, or depend on files,
-# jobs, reminders, prior turns or shell paths.
-_NON_LIGHT_RE = re.compile(
-    r"帮我|帮忙|请|给我|替我|麻烦|把|继续|开始|接着|重试|再来"
-    r"|文件|目录|任务|进度|结果|失败|报错|错误|刚才|上次|之前"
-    r"|提醒|记住|记下|这个|那个|它|[/\\`]"
-)
-
-# Extra allow-list rejects: question types excluded, references back/to owner,
-# host/personal nouns, consent/choice/stop words, and work verbs.
-# ASCII lookarounds keep CI/PR/it matching next to CJK without matching inside words.
-_CONCEPT_REJECT_RE = re.compile(
-    r"为什么|为啥|怎么|如何"
-    r"|这|那|它|第[0-9一二三四五六七八九十两]+|上面|前面|刚才|你|我|咱"
-    r"|磁盘|内存|网站|首页|登录|按钮|测试|分支|服务|数据库里|日程|会议|待办|收件箱|邮箱|订单|提醒|任务|状态|配置"
-    r"|批准|同意|可以|选|取消|停|你定|你决定|按你说的|随便|都行"
-    r"|发|写|做|加|记|告诉|通知|优化|分析|查|搜|打开|关掉|订|翻译|整理|改|删|部署"
-    r"|(?<![A-Za-z0-9_])(?:"
-    r"how|why"
-    r"|my|our|your|this|that|it|the\s+(?:last|first|second)|on\s+(?:my|the)"
-    r"|ci|pr|disk\s+usage|site|build|calendar|inbox|reminders?|tasks?|status|configs?|my\s+ip"
-    r"|approve|go\s+ahead|do\s+it|stop|cancel"
-    r"|send|write|add|update|check|tell|book|make|search|find|fix|delete|run|deploy"
-    r")(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 
@@ -94,37 +47,19 @@ _BUSY_CHAT_NOTICE = (
 )
 
 
-def _classify_light_message(msg: Any, text: str) -> str | None:
+def is_light_message(msg: Any, text: str) -> bool:
+    """True only for short greetings and thanks."""
     if getattr(msg, "attachments", None) or getattr(msg, "reply_to", None):
-        return None
+        return False
     normalized = _normalize_request(text)
     if not normalized or len(normalized) > _MAX_LIGHT_CHARS or "\n" in normalized or "\r" in normalized:
-        return None
+        return False
     if normalized.startswith("/"):
-        return None
+        return False
     stripped = normalized.rstrip(_TRAILING_PUNCT)
     if not stripped or _INNER_CLAUSE_PUNCT_RE.search(stripped):
-        return None
-    if _GREETING_RE.fullmatch(stripped):
-        return "greeting"
-    if not _CONCEPT_RE.fullmatch(stripped):
-        return None
-    if (
-        _OWN_RE.search(normalized)
-        or _ACTION_RE.search(normalized)
-        or host_edit_imperative(normalized)
-        or is_time_sensitive(normalized)
-        or is_destructive_request(normalized)
-        or _NON_LIGHT_RE.search(normalized)
-        or _CONCEPT_REJECT_RE.search(normalized)
-    ):
-        return None
-    return "concept"
-
-
-def is_light_message(msg: Any, text: str) -> bool:
-    """True only for short greetings, thanks or narrow concept questions."""
-    return _classify_light_message(msg, text) is not None
+        return False
+    return _GREETING_RE.fullmatch(stripped) is not None
 
 
 def _last_turn_awaits_reply(settings: Any, msg: Any) -> bool:
@@ -145,8 +80,7 @@ async def answer_if_busy(msg: Any, settings: Any, runner: Any, text: str) -> str
     Returns None whenever the caller should keep the normal queue path.
     """
     try:
-        kind = _classify_light_message(msg, text)
-        if kind is None:
+        if not is_light_message(msg, text):
             return None
         from runner.chat_client import complete_chat, config_from_settings
 
@@ -157,7 +91,7 @@ async def answer_if_busy(msg: Any, settings: Any, runner: Any, text: str) -> str
 
         if not get_job_queue().would_wait(msg, runner):
             return None
-        if kind != "concept" and _last_turn_awaits_reply(settings, msg):
+        if _last_turn_awaits_reply(settings, msg):
             return None
 
         from conveyor.agents.agents import agent_for_chat, instructions_for_chat

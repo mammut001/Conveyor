@@ -139,6 +139,7 @@ def append_turn(
     *,
     kind: str = "codex",
     mirror_transcript: bool = True,
+    transcript_text: str | None = None,
 ) -> None:
     if not getattr(settings, "conveyor_session_enabled", True):
         return
@@ -172,7 +173,8 @@ def append_turn(
     except Exception:
         logger.debug("session append_turn failed", exc_info=True)
     if mirror_transcript:
-        _mirror_transcript(settings, msg, user_text, assistant_text, kind=kind)
+        shown_text = assistant_text if transcript_text is None else transcript_text
+        _mirror_transcript(settings, msg, user_text, shown_text, kind=kind)
 
 
 def record_side_turn(
@@ -183,6 +185,7 @@ def record_side_turn(
     *,
     kind: str,
     mirror_transcript: bool,
+    transcript_text: str | None = None,
 ) -> None:
     if str(msg.chat_id or "").startswith("supwt-"):
         return
@@ -197,6 +200,7 @@ def record_side_turn(
             assistant_text,
             kind=kind,
             mirror_transcript=mirror_transcript,
+            transcript_text=transcript_text,
         )
     except Exception:
         logger.debug("Failed to record side turn", exc_info=True)

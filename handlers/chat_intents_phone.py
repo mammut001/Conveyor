@@ -159,6 +159,7 @@ async def maybe_handle(msg: Any, port: Any, settings: Any, text: str) -> bool:
         chat_intents.card_context_text(reply_text, card, msg.channel),
         kind="action_card" if card is not None else "chat",
         mirror_transcript=_mirror(port),
+        transcript_text=reply_text,
     )
     return True
 

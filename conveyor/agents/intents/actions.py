@@ -147,7 +147,9 @@ def _record_action_turn(
     failed: bool,
     msg: Any = None,
     mirror_transcript: bool = False,
+    transcript_text: str | None = None,
 ) -> None:
+    plain_text: str | None = None
     if msg is None:
         if failed or action in _PREFILL_ONLY_ACTIONS:
             return
@@ -171,6 +173,7 @@ def _record_action_turn(
         assistant_text = follow_up_text if follow_up_text.strip() else outcome
     elif follow_up_text.strip():
         assistant_text = follow_up_text
+        plain_text = transcript_text
     elif isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
         assistant_text = format_phone_prefill(str(client_action.get("text") or ""))
     else:
@@ -186,6 +189,7 @@ def _record_action_turn(
         assistant_text,
         kind="action_card",
         mirror_transcript=mirror_transcript,
+        transcript_text=plain_text,
     )
 
 
@@ -575,6 +579,7 @@ def execute_action(
         label=str(btn["label"]),
         outcome=outcome,
         follow_up_text=recorded_follow_up,
+        transcript_text=follow_up_text if msg is not None else None,
         client_action=client_action,
         failed=failed,
         msg=msg,
