@@ -205,6 +205,7 @@ work in the configured workspace.
 - Cancelling from the Web Console finds the job on whichever lane runs it.
 - The limit is capped at 4. Two is a sensible ceiling on a 2-core host.
 - Desktop tasks were already independent: one per desktop.
+- 执行环境忙时，简短的问候和常识问题由对话模型直接回答，不进队列；需要动手的请求仍然排队。
 
 ## Safety notes
 

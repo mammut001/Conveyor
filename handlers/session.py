@@ -175,6 +175,33 @@ def append_turn(
         _mirror_transcript(settings, msg, user_text, assistant_text, kind=kind)
 
 
+def record_side_turn(
+    settings: Settings,
+    msg: InboundMessage,
+    user_text: str,
+    assistant_text: str,
+    *,
+    kind: str,
+    mirror_transcript: bool,
+) -> None:
+    if str(msg.chat_id or "").startswith("supwt-"):
+        return
+    if not (assistant_text or "").strip():
+        return
+    try:
+        # Call the module global so patches on handlers.session.append_turn apply.
+        append_turn(
+            settings,
+            msg,
+            user_text,
+            assistant_text,
+            kind=kind,
+            mirror_transcript=mirror_transcript,
+        )
+    except Exception:
+        logger.debug("Failed to record side turn", exc_info=True)
+
+
 def get_recent_turns(
     settings: Settings,
     msg: InboundMessage,

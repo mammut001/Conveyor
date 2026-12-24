@@ -227,6 +227,12 @@ async def run_web_chat(
                 await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 _finish("answered")
                 return
+            from handlers.busy_chat import answer_if_busy
+            quick = await answer_if_busy(msg, settings, runner, prompt)
+            if quick is not None:
+                await port.reply(msg, quick)
+                _finish("answered")
+                return
             port.emit("status", {"text": "⚡ Pi 正在执行任务…"})
             await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=prompt, wait=True)
             _finish(await _job_done_outcome(port), record=False)
