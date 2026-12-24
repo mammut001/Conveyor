@@ -60,6 +60,8 @@ def _handle_progress_intent(
     settings: Any,
     session_id: str,
     raw_text: str,
+    *,
+    running_only: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     if not svc.is_enabled(settings):
         return "目前还没有开启项目目标功能，请先检查配置。", None
@@ -70,16 +72,18 @@ def _handle_progress_intent(
     except svc.SupervisorServiceError:
         return "现在没有在跑的目标。", None
 
-    matched_repo = _match_repo_mentioned_in_text(repos, raw_text)
+    matched_repo = None if running_only else _match_repo_mentioned_in_text(repos, raw_text)
     selected_goal: dict[str, Any] | None = None
     no_goal_prefix = ""
+    fell_back_from_recent = False
 
     if matched_repo is not None:
         repo_goals = [g for g in goals if g.get("repo_id") == matched_repo.get("id")]
         active_repo_goals = [g for g in repo_goals if g.get("state") in _ACTIVE_GOAL_STATES]
         selected_goal = active_repo_goals[0] if active_repo_goals else (repo_goals[0] if repo_goals else None)
     else:
-        active_goals = [g for g in goals if g.get("state") in _ACTIVE_GOAL_STATES]
+        active_states = ("running",) if running_only else _ACTIVE_GOAL_STATES
+        active_goals = [g for g in goals if g.get("state") in active_states]
         recent_id = _get_session_state(settings, session_id).get("recent_repo_id", "")
         recent_repo = _find_repo_by_id(repos, recent_id) if recent_id else None
         if recent_id:
@@ -88,7 +92,8 @@ def _handle_progress_intent(
                 selected_goal = recent_active[0]
             elif active_goals:
                 selected_goal = active_goals[0]
-                if recent_repo is not None and recent_repo.get("name"):
+                fell_back_from_recent = True
+                if not running_only and recent_repo is not None and recent_repo.get("name"):
                     no_goal_prefix = f"{recent_repo['name']} 还没有在跑的目标。"
         elif active_goals:
             selected_goal = active_goals[0]
@@ -105,7 +110,7 @@ def _handle_progress_intent(
     repo_name = str((repo or {}).get("name") or detail.get("title") or "项目")
     repo_id = str(detail.get("repo_id") or "")
     wt_id = str(detail.get("worktree_id") or "")
-    if repo_id and not no_goal_prefix:
+    if repo_id and not no_goal_prefix and not (running_only and fell_back_from_recent):
         _set_recent_repo(settings, session_id, repo_id)
 
     state = str(detail.get("state") or "")

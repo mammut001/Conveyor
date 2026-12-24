@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,10 @@ def _make_job(
     if final_text is not None:
         (job_dir / "attempt-1-final.txt").write_text(final_text, encoding="utf-8")
     return job_dir
+
+
+def _iso_minutes_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
 
 
 def _by_name(results):
@@ -78,13 +83,66 @@ class CheckLatestJobTests(unittest.TestCase):
             root = Path(tmp)
             _make_job(
                 root,
-                "20261224-020000-running",
-                metadata={"state": "running", "started_at": "2026-12-24T02:00:00+00:00"},
+                "running-recent",
+                metadata={"state": "running", "started_at": _iso_minutes_ago(5)},
                 attempt_events=[{"type": "turn.started"}],
             )
             results = self._run(root)
         self.assertTrue(all(result.ok for result in results), results)
         self.assertIn("no finished job", results[0].detail)
+
+    def test_only_stale_running_job_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_job(
+                root,
+                "running-stuck",
+                metadata={"state": "running", "started_at": _iso_minutes_ago(95)},
+                attempt_events=[{"type": "turn.started"}],
+            )
+            results = self._run(root)
+        by_name = _by_name(results)
+        self.assertIn("no finished job", by_name["latest job"].detail)
+        self.assertFalse(by_name["stale running job"].ok)
+        self.assertIn("running-stuck", by_name["stale running job"].detail)
+
+    def test_stale_running_job_older_than_newer_completed_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_job(
+                root,
+                "running-stuck",
+                metadata={"state": "running", "started_at": _iso_minutes_ago(95)},
+                attempt_events=[{"type": "turn.started"}],
+            )
+            good = _make_job(
+                root,
+                "completed-good",
+                metadata={"state": "completed", "finished_at": _iso_minutes_ago(10)},
+                attempt_events=[{"type": "turn.completed"}],
+                final_text="all done",
+            )
+            results = self._run(root)
+        by_name = _by_name(results)
+        self.assertEqual(by_name["latest job"].detail, str(good))
+        self.assertTrue(by_name["latest completed"].ok)
+        self.assertFalse(by_name["stale running job"].ok)
+        self.assertIn("running-stuck", by_name["stale running job"].detail)
+
+    def test_stale_running_job_with_unreadable_start_uses_folder_time(self) -> None:
+        old_id = (datetime.now(timezone.utc) - timedelta(minutes=120)).strftime("%Y%m%d-%H%M%S-stuck")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_job(
+                root,
+                old_id,
+                metadata={"state": "running", "started_at": "not-a-timestamp"},
+                attempt_events=[{"type": "turn.started"}],
+            )
+            results = self._run(root)
+        by_name = _by_name(results)
+        self.assertFalse(by_name["stale running job"].ok)
+        self.assertIn(old_id, by_name["stale running job"].detail)
 
     def test_queued_and_interrupted_jobs_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

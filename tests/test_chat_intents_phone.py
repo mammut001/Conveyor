@@ -235,6 +235,26 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(goals_mod.list_goals(settings))
         self.assertIn("已经开始了", "\n".join(reply.replies))
 
+    async def test_prefill_reply_on_phone_omits_web_input_claim(self) -> None:
+        feishu_settings = replace(self.settings, lark_allowed_open_id="ou_owner")
+        cases = (
+            ("telegram", self.settings, self._tg("帮我创建一个 repo 叫 tg-shop，持续改进 5 小时：做商城"), "tg-shop"),
+            ("feishu", feishu_settings, self._fs("帮我创建一个 repo 叫 fs-shop，持续改进 5 小时：做商城"), "fs-shop"),
+        )
+        for channel, settings, msg, repo_name in cases:
+            with self.subTest(channel=channel):
+                port = FakePort(supports_inline_buttons=(channel == "telegram"))
+                await chat_intents_phone.maybe_handle(msg, port, settings, msg.text)
+                if channel == "telegram":
+                    action_id = self._callback_ids(port)[0]
+                else:
+                    action_id = chat_intents.pop_pending_choice(settings, f"feishu:{msg.chat_id}")[0]
+                reply = FakePort()
+                await chat_intents_phone.run_action(settings, msg, reply, action_id)
+                expected = f"把这句话补全再发给我：在 {repo_name} 上持续改进 5 小时：做商城"
+                self.assertEqual(reply.replies, [expected])
+                self.assertNotIn("已填到输入框", "\n".join(reply.replies))
+
 
 if __name__ == "__main__":
     unittest.main()

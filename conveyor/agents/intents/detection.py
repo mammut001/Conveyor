@@ -125,7 +125,7 @@ _STOP_NAME_TOKENS = frozenset({
 # Project creation regexes (ordered from most explicit to bare noun).
 _CREATE_PREFIX = r"(?:(?:帮我|给我|替我|麻烦|请你|请|我要|我想|来)\s*)*"
 _CREATE_VERB = r"(?:创建|新建|建立|建|开|初始化|搞|弄)"
-_CREATE_ART = r"(?:一个|个|一个新的|个新的|新的)?"
+_CREATE_ART = r"(?:(?:一个|个)?\s*(?:新的|新)|一个|个)?"
 _REPO_NOUN = r"(?:(?:GitHub|github)\s*)?(?:repo|repository|Git\s*仓库|git\s*仓库|仓库|项目|代码库)"
 _NAME_INTRO = r"(?:叫(?:做)?|名为|名称(?:为|是)|名字(?:叫|为|是)|named|called|name\s*[:=]?)"
 _NAME_TOKEN = r"[`\"'「『]?([^\s,，.。!！?？;；:：\"'`」』]+)[`\"'」』]?"
@@ -144,8 +144,10 @@ _ZH_CREATE_NAMED_AFTER_NOUN_RE = re.compile(
     rf"(?:\s*[，,:：]?\s*{_NAME_INTRO}\s*{_NAME_TOKEN}|\s+([A-Za-z0-9][A-Za-z0-9._-]{{0,79}}))?",
     re.IGNORECASE,
 )
+_EN_CREATE_PREFIX = r"(?:(?:please|pls|can\s+you|could\s+you)\s+)*"
+_EN_CREATE_ART = r"(?:(?:a|an)\s+(?:new\s+)?|new\s+)?"
 _EN_CREATE_RE = re.compile(
-    rf"(?:^|\b)(?:create|make|init(?:ialize)?|new)\s+(?:a\s+|an\s+|new\s+)?(?:github\s+)?(?:repo|repository|project)"
+    rf"(?:^|\b){_EN_CREATE_PREFIX}(?:create|make|init(?:ialize)?|new)\s+{_EN_CREATE_ART}(?:github\s+)?(?:repo|repository|project)"
     rf"(?:\s+(?:named|called)\s+{_NAME_TOKEN}|\s+([A-Za-z0-9][A-Za-z0-9._-]{{0,79}}))?",
     re.IGNORECASE,
 )
@@ -155,15 +157,17 @@ _ZH_CREATE_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _EN_CREATE_PHRASE_RE = re.compile(
-    rf"(?:^|\b)(?:create|make|init(?:ialize)?|new)\s+(?:a\s+|an\s+|new\s+)?(?:github\s+)?(?:repo|repository|project)\b",
+    rf"(?:^|\b){_EN_CREATE_PREFIX}(?:create|make|init(?:ialize)?|new)\s+{_EN_CREATE_ART}(?:github\s+)?(?:repo|repository|project)\b",
     re.IGNORECASE,
 )
+_ASCII_NAME_TOKEN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
+_ASCII_NAME_RE = re.compile(rf"^{_ASCII_NAME_TOKEN}$")
 _EXPLICIT_NAME_PHRASE_RE = re.compile(
     rf"(?:^|[，,;；:：\s])(?:名字(?:叫|为|是)|名称(?:为|是)|名为|named|called|name\s*[:=]?)\s*{_NAME_TOKEN}",
     re.IGNORECASE,
 )
 _CLAUSE_CALL_NAME_RE = re.compile(
-    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?[A-Za-z0-9][A-Za-z0-9._-]{{0,79}}[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
+    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?({_ASCII_NAME_TOKEN})[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
     re.IGNORECASE,
 )
 
@@ -194,6 +198,10 @@ _TIMED_VERB_DURATION_RE = re.compile(
 )
 _DURATION_VERB_RE = re.compile(
     rf"{_DURATION_PATTERN}\s*(?:地|的|内|里)?\s*(?:{_TIMED_ACTION_ZH}|{_TIMED_ACTION_EN})",
+    re.IGNORECASE,
+)
+_PREFILLED_TIMED_GOAL_RE = re.compile(
+    rf"^(?:在\s*[A-Za-z0-9][A-Za-z0-9._-]{{0,79}}\s*上\s*)?持续改进\s*{_DURATION_PATTERN}\s*[:：]",
     re.IGNORECASE,
 )
 _PROJECT_IN_TIMED_RE = re.compile(
@@ -335,6 +343,39 @@ def _extract_goal_text(text: str, *, verb_span: tuple[int, int]) -> str:
     return _strip_goal_edges(before)
 
 
+_DESC_FILLER_CLAUSE_RE = re.compile(
+    r"(?:^|(?<=[，,;；:：\s]))"
+    r"(?:(?:(?:帮我|给我|替我|请你|请|我要|我想)\s*)?在\s*github\s*上|"
+    r"可以吗|行吗|好吗|麻烦了|谢谢|呗|"
+    r"帮我|给我|替我|请你|请|我要|我想|"
+    r"\bcan\s+you\b|\bthank\s+you\b|\bplease\b)"
+    r"(?=$|[，,;；:：。!！?？\s])",
+    re.IGNORECASE,
+)
+_DESC_LEADING_FILLER_RE = re.compile(
+    r"^(?:麻烦了|谢谢|can\s+you\b|thank\s+you\b|please\b)\s*",
+    re.IGNORECASE,
+)
+_DESC_TRAILING_FILLER_RE = re.compile(
+    r"\s*(?:可以吗|行吗|好吗|麻烦了|谢谢|呗|\bthank\s+you|\bplease)$",
+    re.IGNORECASE,
+)
+
+
+def _strip_description_fillers(text: str) -> str:
+    cleaned = text
+    while True:
+        prev = cleaned
+        cleaned = _DESC_FILLER_CLAUSE_RE.sub("，", cleaned)
+        cleaned = re.sub(r"[，,;；]\s*(?:[，,;；]\s*)+", "，", cleaned)
+        cleaned = _strip_goal_edges(cleaned)
+        cleaned = _DESC_LEADING_FILLER_RE.sub("", cleaned)
+        cleaned = _DESC_TRAILING_FILLER_RE.sub("", cleaned)
+        cleaned = _strip_goal_edges(cleaned)
+        if cleaned == prev:
+            return cleaned
+
+
 def _extract_project_description(
     text: str,
     *,
@@ -370,13 +411,53 @@ def _extract_project_description(
         )
     cleaned = _EXPLICIT_NAME_PHRASE_RE.sub("，", cleaned)
     cleaned = _CLAUSE_CALL_NAME_RE.sub("，", cleaned)
-    cleaned = re.sub(r"[，,;；]\s*(?:[，,;；]\s*)+", "，", cleaned)
-    cleaned = _strip_goal_edges(cleaned)
+    cleaned = _strip_description_fillers(cleaned)
     if len(cleaned) < 2 or not any(ch.isalnum() for ch in cleaned):
         return ""
     if len(cleaned) > MAX_PROJECT_DESCRIPTION_CHARS:
         cleaned = cleaned[:MAX_PROJECT_DESCRIPTION_CHARS].rstrip()
     return cleaned
+
+
+def _extract_later_project_name(tail: str) -> str | None:
+    """Find an explicit ASCII project name in a later clause of a create message."""
+    if not tail:
+        return None
+    for pattern in (_EXPLICIT_NAME_PHRASE_RE, _CLAUSE_CALL_NAME_RE):
+        for match in pattern.finditer(tail):
+            candidate = _clean_project_candidate(match.group(1))
+            if candidate and _ASCII_NAME_RE.fullmatch(candidate):
+                return candidate
+    return None
+
+
+def _build_timed_goal_intent(
+    raw: str,
+    timed_match: re.Match[str],
+    *,
+    mentions_github: bool,
+) -> Intent | None:
+    clamped_dur, orig_dur = _parse_duration_match(timed_match)
+    if clamped_dur <= 0:
+        return None
+    proj_name: str | None = None
+    for proj_match in _PROJECT_IN_TIMED_RE.finditer(raw):
+        for grp in proj_match.groups():
+            cand = _clean_project_candidate(grp)
+            if cand and not re.fullmatch(r"\d+(?:\.\d+)?(?:h|hrs?|hours?|m|mins?|minutes?)", cand, re.I):
+                proj_name = cand
+                break
+        if proj_name:
+            break
+    goal_text = _extract_goal_text(raw, verb_span=timed_match.span())
+    return Intent(
+        kind="start_timed_goal",
+        project_name=proj_name,
+        duration_minutes=clamped_dur,
+        original_duration_minutes=orig_dur,
+        goal_text=goal_text,
+        mentions_github=mentions_github,
+    )
 
 
 def detect_intent(text: str) -> Intent | None:
@@ -388,6 +469,13 @@ def detect_intent(text: str) -> Intent | None:
         return None
 
     mentions_github = bool(_GITHUB_RE.search(raw))
+
+    # 0. Prefilled timed-goal sentences must round-trip even when the goal text mentions creating projects.
+    prefill_match = _PREFILLED_TIMED_GOAL_RE.match(raw)
+    if prefill_match:
+        intent = _build_timed_goal_intent(raw, prefill_match, mentions_github=mentions_github)
+        if intent is not None:
+            return intent
 
     # 1. create_project checks (prioritized before generic verbs).
     for pattern in (
@@ -403,6 +491,8 @@ def detect_intent(text: str) -> Intent | None:
                 candidate = _clean_project_candidate(grp)
                 if candidate:
                     break
+            if candidate is None:
+                candidate = _extract_later_project_name(raw[m.end():])
             return Intent(
                 kind="create_project",
                 project_name=candidate,
@@ -418,26 +508,7 @@ def detect_intent(text: str) -> Intent | None:
     # 2. start_timed_goal checks (requires BOTH action verb and duration).
     timed_match = _TIMED_VERB_DURATION_RE.search(raw) or _DURATION_VERB_RE.search(raw)
     if timed_match:
-        clamped_dur, orig_dur = _parse_duration_match(timed_match)
-        if clamped_dur > 0:
-            proj_name: str | None = None
-            for proj_match in _PROJECT_IN_TIMED_RE.finditer(raw):
-                for grp in proj_match.groups():
-                    cand = _clean_project_candidate(grp)
-                    if cand and not re.fullmatch(r"\d+(?:\.\d+)?(?:h|hrs?|hours?|m|mins?|minutes?)", cand, re.I):
-                        proj_name = cand
-                        break
-                if proj_name:
-                    break
-            goal_text = _extract_goal_text(raw, verb_span=timed_match.span())
-            return Intent(
-                kind="start_timed_goal",
-                project_name=proj_name,
-                duration_minutes=clamped_dur,
-                original_duration_minutes=orig_dur,
-                goal_text=goal_text,
-                mentions_github=mentions_github,
-            )
+        return _build_timed_goal_intent(raw, timed_match, mentions_github=mentions_github)
 
     return None
 
