@@ -142,6 +142,12 @@ class RelayConsumer:
                         from conveyor.web.web_chat import CollectingPort
                         raw_port = CollectingPort()
                     prefixed_port = PrefixedOutboundPort(raw_port, prefix)
+                    if approve and action.tool_name == "pi.destructive_task":
+                        # The "已在… 批准" prefix would contradict a busy-lane answer.
+                        from handlers.tools.executors import PI_LANE_BUSY_TEXT, pi_lane_busy
+                        if pi_lane_busy(self.settings):
+                            await raw_port.reply(msg, PI_LANE_BUSY_TEXT)
+                            continue
                     if approve:
                         await execute_confirmed(msg, prefixed_port, self.settings, token)
                     else:

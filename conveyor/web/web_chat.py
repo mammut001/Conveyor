@@ -353,7 +353,7 @@ async def decide_tool_approval(
             metadata={
                 "approval_id": token,
                 "tool_name": pending.tool_name,
-                "decision": "approved" if approve else "denied",
+                "decision": "not_run" if status == "lane_busy" else ("approved" if approve else "denied"),
             },
         )
     except Exception:

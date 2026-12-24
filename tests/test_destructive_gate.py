@@ -677,5 +677,132 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
         clear_all_pending()
 
 
+class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
+    """Approving a deletion while another job holds the Pi lane must not burn the approval."""
+
+    def setUp(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from handlers.tools.confirm import clear_all_pending
+        from tests.test_pi_backend import _make_settings
+
+        clear_all_pending()
+        self.addCleanup(clear_all_pending)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = _make_settings(Path(tmp.name))
+        self.starts: list[dict] = []
+
+    def _set_lane_job(self, state: str) -> None:
+        import json
+        job_dir = self.settings.codex_task_root / "logs" / "lane-holder"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "job.json").write_text(
+            json.dumps({"id": "lane-holder", "state": state, "lane": "default"}), encoding="utf-8")
+
+    def _pending(self):
+        from handlers.tools.confirm import create_pending
+        return create_pending("pi.destructive_task", "删除 /tmp/x", "web-console", "lane-chat", "web")
+
+    def _patch_start(self, error: Exception | None = None):
+        from unittest.mock import patch
+        from runner.types import Job, JobState
+
+        async def fake_start(backend, mode, prompt, on_progress, **kw):
+            self.starts.append(kw)
+            if error is not None:
+                raise error
+            job = Job(id="new", mode=mode, prompt=prompt, sandbox="x")
+            job.state = JobState.COMPLETED
+            job.summary = "done"
+            return job
+
+        return patch("runner.pi_agent.PiBackend.start", new=fake_start)
+
+    async def test_typed_confirm_while_busy_keeps_token_and_runs_nothing(self) -> None:
+        from channel.types import InboundMessage
+        from conveyor.web.web_chat import CollectingPort
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+        from handlers.tools.runner import execute_confirmed_result
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id="m1", text="确认")
+        port = CollectingPort()
+        with self._patch_start():
+            outcome = await execute_confirmed_result(msg, port, self.settings, pending.token)
+        self.assertEqual(outcome.status, "lane_busy")
+        self.assertFalse(outcome.executed)
+        self.assertEqual(outcome.result, PI_LANE_BUSY_TEXT)
+        self.assertEqual(port.result_text, PI_LANE_BUSY_TEXT)
+        self.assertIs(get_pending(pending.token), pending)
+        self.assertEqual(self.starts, [])
+
+    async def test_web_approve_while_busy_returns_busy_and_keeps_card(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_TEXT
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok") as claim:
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "lane_busy")
+        self.assertFalse(result["executed"])
+        self.assertEqual(result["result"], PI_LANE_BUSY_TEXT)
+        self.assertIs(get_pending(pending.token), pending)
+        self.assertEqual(self.starts, [])
+        claim.assert_not_called()
+
+    async def test_same_token_executes_once_after_the_lane_frees(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            busy = await decide_tool_approval(pending, True, self.settings)
+            self._set_lane_job("completed")
+            done = await decide_tool_approval(pending, True, self.settings)
+            again = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(busy["status"], "lane_busy")
+        self.assertEqual(done["status"], "accepted")
+        self.assertTrue(done["executed"])
+        self.assertEqual(again["status"], "expired")
+        self.assertEqual(len(self.starts), 1)
+        self.assertTrue(self.starts[0].get("destructive_confirmed"))
+
+    async def test_start_losing_the_race_reports_nothing_deleted(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+        from handlers.tools.executors import PI_LANE_BUSY_RACE_TEXT
+        from runner.operators.run import LaneBusyError
+
+        pending = self._pending()
+        race = LaneBusyError("Job other is already running.")
+        with self._patch_start(error=race), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertFalse(result["executed"])
+        self.assertEqual(result["result"], PI_LANE_BUSY_RACE_TEXT)
+        self.assertNotIn("LaneBusyError", result["result"])
+        self.assertIsNone(get_pending(pending.token))
+
+    async def test_reject_still_works_while_the_lane_is_busy(self) -> None:
+        from unittest.mock import patch
+        from conveyor.web.web_chat import decide_tool_approval
+        from handlers.tools.confirm import get_pending
+
+        self._set_lane_job("running")
+        pending = self._pending()
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, False, self.settings)
+        self.assertEqual(result["status"], "rejected")
+        self.assertIsNone(get_pending(pending.token))
+        self.assertEqual(self.starts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

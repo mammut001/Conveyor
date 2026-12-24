@@ -325,6 +325,11 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         throw new ChatRequestError(body.error || '', res.status);
       }
       const data = res.ok ? await res.json() : { status: 'expired', result: '' };
+      if (data.status === 'lane_busy') {
+        // Nothing ran and the approval is still pending: keep the card and both buttons.
+        setMessages(prev => [...prev, { id: `busy-${approvalId}-${Date.now()}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() }]);
+        return;
+      }
       const status = data.status === 'accepted' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired';
       setMessages(prev => {
         const next: ChatMessage[] = [];

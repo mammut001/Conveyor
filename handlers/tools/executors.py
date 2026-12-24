@@ -379,6 +379,20 @@ async def exec_desktop_screenshot_status(settings: Settings, _arg: str) -> str:
     return _safe_truncate("\n".join(lines))
 
 
+PI_LANE_BUSY_TEXT = "现在有别的任务在执行，还没有删除任何东西。等它结束后再点一次「批准」。"
+PI_LANE_BUSY_RACE_TEXT = "现在有别的任务在执行，没有删除任何东西。请重新发一次删除请求。"
+
+
+def pi_lane_busy(settings: Settings) -> bool:
+    """True when a job holds the lane a Pi run would start in (the rule PiBackend.start enforces)."""
+    from runner.pi_agent import PiBackend
+    try:
+        return PiBackend(settings).running_job_id() is not None
+    except Exception:
+        # A broken backend fails in the executor, where run_tool reports it as usual.
+        return False
+
+
 async def exec_pi_destructive_task(
     settings: Settings,
     arg: str,
@@ -389,6 +403,8 @@ async def exec_pi_destructive_task(
 ) -> str:
     """Execute an operator-confirmed destructive/deletion task via PiBackend."""
     import asyncio
+    from conveyor.core.action_result import ActionResult
+    from runner.operators.run import LaneBusyError
     from runner.pi_agent import PiBackend
     from runner.types import JobMode, JobState
 
@@ -426,10 +442,14 @@ async def exec_pi_destructive_task(
     async def _noop_progress(_text: str) -> None:
         pass
 
-    job = await backend.start(
-        JobMode.RUN, f"{ctx_prefix}{prompt}", _noop_progress,
-        destructive_confirmed=True, **start_options,
-    )
+    try:
+        job = await backend.start(
+            JobMode.RUN, f"{ctx_prefix}{prompt}", _noop_progress,
+            destructive_confirmed=True, **start_options,
+        )
+    except LaneBusyError:
+        # Another job took the lane after the approval check; nothing ran.
+        return ActionResult(PI_LANE_BUSY_RACE_TEXT, ok=False)
     while job.state == JobState.RUNNING:
         await asyncio.sleep(0.25)
     result_text = job.summary or (f"执行失败：{job.error}" if job.error else (job.last_event or "已确认并执行完成。"))
