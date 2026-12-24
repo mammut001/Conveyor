@@ -10,6 +10,15 @@ from handlers.job_progress import PLACEHOLDER_TEXT
 logger = logging.getLogger(__name__)
 
 
+def _is_cancelled(job) -> bool:
+    state = getattr(job, "state", None)
+    value = getattr(state, "value", state)
+    return (
+        str(value or "").lower() == "cancelled"
+        or str(getattr(job, "error", "") or "").strip().lower() == "cancelled"
+    )
+
+
 async def deliver_result(
     job,
     msg: InboundMessage,
@@ -22,6 +31,13 @@ async def deliver_result(
     final_answer = ""
     job_id = str(getattr(job, "id", ""))
     is_feishu = msg.channel == "feishu" and hasattr(port, "send_card")
+    if _is_cancelled(job):
+        final_answer = "已停止。"
+        if port_defines(port, "send_notice"):
+            await port.send_notice(msg, final_answer)
+        else:
+            await port.send_new(msg, final_answer)
+        return final_answer
     if job.summary:
         summary = job.summary
         final_answer = summary
@@ -102,11 +118,12 @@ def record_result(
         except Exception:
             logger.exception("Could not persist task turn to transcript store")
 
+    cancelled = _is_cancelled(job)
     # Bridge job summary to Flash chat memory so follow-up conversations have full context.
     try:
         from handlers.chat import chat_key, remember
         key = chat_key(msg, settings)
-        status_label = "完成" if not job.error else "失败"
+        status_label = "已停止" if cancelled else ("完成" if not job.error else "失败")
         user_turn_text = f"[任务指令] {truncate(user_text, 200)}"
         assistant_turn_text = f"[Codex 任务 {job.id} {status_label}]\n{truncate(final_answer, 800)}"
         remember(
@@ -124,7 +141,7 @@ def record_result(
             from conveyor.agents.agent_events import emit_event
             emit_event(
                 settings,
-                "assistant.completed" if not job.error else "assistant.failed",
+                "assistant.completed" if (cancelled or not job.error) else "assistant.failed",
                 queue_job_id,
                 {"text": final_answer, "runtime_job_id": job.id},
                 session_id=msg.chat_id,

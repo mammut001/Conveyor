@@ -1577,6 +1577,119 @@ class WebChatTests(unittest.TestCase):
         missing = asyncio.run(apply_job(SimpleNamespace(settings=self.settings), "j-missing", None))
         self.assertIs(missing.ok, False)
 
+    def test_pi_chat_stream_emits_queue_job_id(self):
+        from runner import JobMode, JobState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner_settings = SimpleNamespace(
+                codex_memory_root=Path(tmp),
+                conveyor_progress_mode="compact",
+                conveyor_session_enabled=False,
+                conveyor_max_jobs_per_hour=100,
+                conveyor_max_pending_jobs=10,
+                chat_history_turns=5,
+                agent_parallel_jobs=1,
+            )
+            queue = JobQueue(max_length=10)
+            queue.configure(runner_settings, runner=None, recover=False)
+
+            class StubPiRunner:
+                name = "pi"
+
+                def __init__(self):
+                    self.settings = runner_settings
+                    self.current_job = None
+
+                async def start(self, _mode, _prompt, on_progress, **_options):
+                    await on_progress("处理完成")
+                    return SimpleNamespace(
+                        id="runtime-pi-1",
+                        state=JobState.COMPLETED,
+                        summary="处理完成",
+                        error=None,
+                        last_event=None,
+                        mode=JobMode.RUN,
+                    )
+
+            old_runner = self.control.runner
+            self.control.runner = StubPiRunner()
+            try:
+                with patch("handlers.job_queue.get_job_queue", return_value=queue):
+                    status, events = self.request_sse("/api/chat", {"message": "帮我跑一下检查"})
+            finally:
+                self.control.runner = old_runner
+
+            self.assertEqual(status, 200)
+            job_events = [data for name, data in events if name == "job"]
+            self.assertEqual(len(job_events), 1, events)
+            stored_jobs = queue.list_jobs(10)
+            self.assertEqual(len(stored_jobs), 1)
+            self.assertEqual(job_events[0]["job_id"], stored_jobs[0]["id"])
+            self.assertEqual(events[-1], ("done", {"outcome": "answered"}))
+
+    def test_cancelled_job_leaves_calm_notice_and_cancelled_queue_state(self):
+        from handlers.job_queue import QueueJobState
+        from runner import JobMode, JobState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner_settings = SimpleNamespace(
+                codex_memory_root=Path(tmp),
+                conveyor_progress_mode="compact",
+                conveyor_session_enabled=False,
+                conveyor_max_jobs_per_hour=100,
+                conveyor_max_pending_jobs=10,
+                chat_history_turns=5,
+                agent_parallel_jobs=1,
+            )
+            queue = JobQueue(max_length=10)
+            queue.configure(runner_settings, runner=None, recover=False)
+            chat_id = "job-cancelled-notice"
+            port, msg = self._web_port(chat_id, "跑一个很久的命令")
+            cancelled_job = SimpleNamespace(
+                id="runtime-cancel-1",
+                state=JobState.CANCELLED,
+                summary="",
+                error="cancelled",
+                last_event=None,
+                mode=JobMode.RUN,
+            )
+
+            class StubCancelRunner:
+                name = "pi"
+
+                def __init__(self):
+                    self.settings = runner_settings
+                    self.current_job = cancelled_job
+
+                async def start(self, _mode, _prompt, _on_progress, **_options):
+                    return cancelled_job
+
+            from handlers.jobs import _execute_codex_job
+
+            runner = StubCancelRunner()
+
+            async def run_scenario():
+                ok, _, queued = await queue.enqueue("run", "跑一个很久的命令", msg, port, runner)
+                self.assertTrue(ok)
+                await queue.dequeue(require_idle=True)
+                await _execute_codex_job(msg, port, runner, JobMode.RUN, "跑一个很久的命令", queue_job_id=queued.id)
+                return queued.id
+
+            with patch("handlers.job_queue.get_job_queue", return_value=queue):
+                queued_id = asyncio.run(run_scenario())
+
+            events = self._drain(port)
+            self.assertIn(("message", {"text": "已停止。", "kind": "notice"}), events)
+            self.assertFalse(any("failure" in data for name, data in events if name == "message"))
+
+            _, body = self.request("GET", f"/api/chat/history?session_id=web:web-console:{chat_id}")
+            self.assertEqual(body["messages"][-1]["role"], "assistant")
+            self.assertEqual(body["messages"][-1]["text"], "已停止。")
+            self.assertEqual(body["messages"][-1]["kind"], "notice")
+
+            stored = asyncio.run(queue.get_job(queued_id))
+            self.assertEqual(stored.state, QueueJobState.CANCELLED)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,11 +141,20 @@
 /* Thinking / streaming / approval */
 .primary-interface .chat-thinking {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   color: #646b78;
   font-size: 14px;
 }
+.primary-interface .chat-stop-button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  flex: none;
+}
+.primary-interface .chat-stop-button:disabled { color: #98a2b3; cursor: not-allowed; }
 .primary-interface .chat-thinking-dots { display: inline-flex; gap: 4px; }
 .primary-interface .chat-thinking-dots i {
   width: 6px; height: 6px;
