@@ -112,10 +112,23 @@ class DetectIntentTests(unittest.TestCase):
             ("帮我建一个 Git 仓库 叫 demo_1", "create_project", "demo_1", None, None),
             ("帮我建个新项目，做一个番茄钟小网页，名字叫 sim-pomodoro", "create_project", "sim-pomodoro", None, "做一个番茄钟小网页"),
             ("帮我建个新项目，做一个番茄钟小网页，叫 sim-pomodoro", "create_project", "sim-pomodoro", None, "做一个番茄钟小网页"),
+            ("我想做个记账小程序，帮我建个项目", "create_project", None, None, "我想做个记账小程序"),
+            ("帮我建一个新的项目可以吗", "create_project", None, None, ""),
+            ("帮我建个新项目吧", "create_project", None, None, ""),
+            ("帮我新建个项目呗", "create_project", None, None, ""),
+            ("帮我新建个项目好吗", "create_project", None, None, ""),
+            ("帮我新建个项目行吗", "create_project", None, None, ""),
+            ("老板让我开个新项目，帮我建个新项目", "create_project", None, None, None),
             ("帮我建个新项目，名字叫 abc", "create_project", "abc", None, ""),
             ("帮我建一个新项目叫 abc", "create_project", "abc", None, ""),
             ("帮我建新项目叫 abc", "create_project", "abc", None, ""),
             ("帮我建个新项目，做一个叫番茄钟的小网页", "create_project", None, None, "做一个叫番茄钟的小网页"),
+            ("创建一个项目，用来管理客户名单，字段包括 name: string, phone", "create_project", None, None, "用来管理客户名单，字段包括 name: string, phone"),
+            ("创建一个项目，用来管理客户名单，字段包括 name: my-crm，名字叫 my-crm", "create_project", "my-crm", None, "用来管理客户名单，字段包括 name: my-crm"),
+            ("帮我建个项目，做一个点名网站，打开后显示：叫 Tom 起床", "create_project", None, None, "做一个点名网站，打开后显示：叫 Tom 起床"),
+            ("帮我建个项目，做一个点名网站，打开后显示：名字叫 Tom 起床", "create_project", None, None, "做一个点名网站，打开后显示：名字叫 Tom 起床"),
+            ("帮我建个项目，做一个点名网站，打开后显示：叫 Tom 起床，名字叫 roll-call", "create_project", "roll-call", None, "做一个点名网站，打开后显示：叫 Tom 起床"),
+            ("帮我建个项目，打开后显示：叫 demo 起床，名字叫 demo", "create_project", "demo", None, "打开后显示：叫 demo 起床"),
             ("帮我建个新项目", "create_project", None, None, ""),
             ("新建项目 alpha", "create_project", "alpha", None, None),
             ("开一个新的代码库", "create_project", None, None, None),
@@ -156,6 +169,13 @@ class DetectIntentTests(unittest.TestCase):
             ("怎么创建 repo？", None, None, None, None),
             ("怎么新建一个项目？", None, None, None, None),
             ("不要建个新项目，名字叫 abc", None, None, None, None),
+            ("我要开一个新项目的会，帮我列议程", None, None, None, None),
+            ("老板让我开个新项目，你帮我想想从哪下手", None, None, None, None),
+            ("帮我写一封邮件，说我们要搞个新项目，邀请大家周五开会", None, None, None, None),
+            ("下周公司要开新项目启动会，帮我写个开场白", None, None, None, None),
+            ("我要开一个项目的会", None, None, None, None),
+            ("老板让我开个新项目，做一个番茄钟，名字叫 foo", None, None, None, None),
+            ("我要开一个新项目的会，名字叫 foo", None, None, None, None),
             ("repo 是什么", None, None, None, None),
             ("迭代十个小时要花多少钱", None, None, None, None),
             ("我昨天迭代了十个小时", None, None, None, None),
@@ -1381,6 +1401,17 @@ class ChatIntentsDeciderTests(unittest.TestCase):
                 self.assertEqual(rt.project_name, name)
                 self.assertEqual(rt.duration_minutes, expected_mins)
                 self.assertEqual(rt.goal_text, expected_goal)
+
+        # 3. A duration buried inside the description is kept as part of the 2-hour goal.
+        _, bg_port = self._run("新建一个项目叫 pomo-bg，做一个番茄钟，每 25 分钟改一次背景颜色")
+        bg_card = bg_port.events[0][1]["action_card"]
+        bg_btn = next(b for b in bg_card["buttons"] if b["action"] == "prefill_timed_goal")
+        bg_status, bg_res = chat_intents.execute_action(None, self.settings, bg_btn["id"])
+        self.assertEqual(bg_status, HTTPStatus.OK)
+        self.assertEqual(
+            bg_res["client_action"]["text"],
+            "在 pomo-bg 上持续改进 2 小时：做一个番茄钟，每 25 分钟改一次背景颜色",
+        )
 
     def test_progress_prefers_recent_repo_and_prefixes_when_recent_has_no_active_goal(self) -> None:
         c_other = svc.create_managed_project(self.settings, name="conveyor-testbed")

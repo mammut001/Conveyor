@@ -21,8 +21,7 @@ from .cards import (
 )
 from .delivery import _persist_follow_up_message
 from .detection import (
-    _DURATION_VERB_RE,
-    _TIMED_VERB_DURATION_RE,
+    _PREFILLED_TIMED_GOAL_RE,
     _extract_goal_text,
     _parse_duration_match,
 )
@@ -209,7 +208,7 @@ def _execute_claimed_action(
         duration_minutes = 120
         goal_text = description
         if description:
-            timed_match = _TIMED_VERB_DURATION_RE.search(description) or _DURATION_VERB_RE.search(description)
+            timed_match = _PREFILLED_TIMED_GOAL_RE.match(description)
             if timed_match:
                 clamped_dur, _ = _parse_duration_match(timed_match)
                 if clamped_dur > 0:

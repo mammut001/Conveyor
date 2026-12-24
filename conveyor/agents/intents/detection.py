@@ -162,13 +162,19 @@ _EN_CREATE_PHRASE_RE = re.compile(
 )
 _ASCII_NAME_TOKEN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"
 _ASCII_NAME_RE = re.compile(rf"^{_ASCII_NAME_TOKEN}$")
+_CLAUSE_END_RE = r"(?=\s*(?:$|[，,。!！?？;；:：、\r\n]|\.(?=$|\s)))"
+_LATER_NAME_INTRO = r"(?:名字(?:叫|为|是)|名称(?:为|是)|名为|named|called)"
 _EXPLICIT_NAME_PHRASE_RE = re.compile(
-    rf"(?:^|[，,;；:：\s])(?:名字(?:叫|为|是)|名称(?:为|是)|名为|named|called|name\s*[:=]?)\s*{_NAME_TOKEN}",
+    rf"(?:^|[，,;；:：\s]){_LATER_NAME_INTRO}\s*{_NAME_TOKEN}{_CLAUSE_END_RE}",
     re.IGNORECASE,
 )
 _CLAUSE_CALL_NAME_RE = re.compile(
-    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?({_ASCII_NAME_TOKEN})[`\"'」』]?(?=$|[，,。!！?？;；:：\s])",
+    rf"(?:^|[，,;；:：\s])叫(?:做)?\s*[`\"'「『]?({_ASCII_NAME_TOKEN})[`\"'」』]?{_CLAUSE_END_RE}",
     re.IGNORECASE,
+)
+_ZH_BARE_CREATE_BEFORE_RE = re.compile(r"(?:^|[，,;；。！!？?：:、\r\n]|\.(?=\s))\s*$")
+_ZH_BARE_CREATE_AFTER_RE = re.compile(
+    r"^\s*(?:$|[,，.。!！?？;；:：、\r\n]|(?:吧|呗|可以吗|好吗|行吗)(?=$|[\s,，.。!！?？;；:：、\r\n]))"
 )
 
 # Timed goal regexes.
@@ -404,7 +410,7 @@ def _extract_project_description(
                 break
     if project_name:
         cleaned = re.sub(
-            rf"(?:^|[，,;；:：\s]){_NAME_INTRO}\s*[`\"'「『]?{re.escape(project_name)}[`\"'」』]?",
+            rf"(?:^|[，,;；:：\s])(?:叫(?:做)?|{_LATER_NAME_INTRO})\s*[`\"'「『]?{re.escape(project_name)}[`\"'」』]?{_CLAUSE_END_RE}",
             "，",
             cleaned,
             flags=re.IGNORECASE,
@@ -417,6 +423,13 @@ def _extract_project_description(
     if len(cleaned) > MAX_PROJECT_DESCRIPTION_CHARS:
         cleaned = cleaned[:MAX_PROJECT_DESCRIPTION_CHARS].rstrip()
     return cleaned
+
+
+def _is_standalone_zh_create(text: str, match: re.Match[str]) -> bool:
+    return bool(
+        _ZH_BARE_CREATE_BEFORE_RE.search(text[:match.start()])
+        and _ZH_BARE_CREATE_AFTER_RE.match(text[match.end():])
+    )
 
 
 def _extract_later_project_name(tail: str) -> str | None:
@@ -484,13 +497,15 @@ def detect_intent(text: str) -> Intent | None:
         _ZH_CREATE_NAMED_AFTER_NOUN_RE,
         _EN_CREATE_RE,
     ):
-        m = pattern.search(raw)
-        if m:
+        is_zh = pattern is not _EN_CREATE_RE
+        for m in pattern.finditer(raw):
             candidate: str | None = None
             for grp in m.groups():
                 candidate = _clean_project_candidate(grp)
                 if candidate:
                     break
+            if is_zh and candidate is None and not _is_standalone_zh_create(raw, m):
+                continue
             if candidate is None:
                 candidate = _extract_later_project_name(raw[m.end():])
             return Intent(
