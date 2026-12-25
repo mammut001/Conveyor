@@ -8,7 +8,7 @@ import type {
   SubagentProgress, ChatMessage, ActionCardButton, ActionCard,
   HistoryMessage, ChatError, FailedSend, ChatPanelProps,
 } from '../chat/types';
-import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE } from '../chat/labels';
+import { VOICE_PLACEHOLDER, INTERRUPTED_NOTICE, MAX_LENGTH } from '../chat/labels';
 import { mapHistoryMessages } from '../chat/history';
 import { DiscoverControls } from '../chat/DiscoverControls';
 import { ChatMessageList } from '../chat/ChatMessageRow';
@@ -17,6 +17,29 @@ import { ChatComposer } from '../chat/ChatComposer';
 import { useChatScroll } from '../chat/useChatScroll';
 import { useBackgroundSync } from '../chat/useBackgroundSync';
 import { useResumeWait } from '../chat/useResumeWait';
+import {
+  draftStorageKey,
+  nextNewConversationPanelId,
+  queueNewConversationSend,
+  registerNewConversationPanel,
+  setNewConversationComposing,
+  setNewConversationText,
+  takeNewConversation,
+  useNewConversation,
+} from '../chat/newConversation';
+
+function findMentionedAgent(
+  text: string,
+  mentionAgents?: { id: string; name: string }[],
+): { target: { id: string; name: string }; remainder: string } | null {
+  if (!mentionAgents?.length) return null;
+  const named = text.match(/^@(\S+)(?:\s+([\s\S]*))?$/);
+  if (!named) return null;
+  const query = named[1].toLowerCase();
+  const target = mentionAgents.find(item => item.name.toLowerCase() === query)
+    || (query ? mentionAgents.find(item => item.name.toLowerCase().startsWith(query)) : undefined);
+  return target ? { target, remainder: (named[2] || '').trim() } : null;
+}
 
 export type { SubagentProgress, ChatMessage, ActionCardButton, ActionCard, ChatPanelProps } from '../chat/types';
 export type { TaskSuggestion };
@@ -30,7 +53,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   messagesRef.current = messages;
   // Reading a restored conversation must not flash the welcome state first.
   const [historyLoading, setHistoryLoading] = useState(false);
-  const draftKey = `conveyor-chat-draft:v1:${agentSessionId || 'free-chat'}`;
+  const draftKey = draftStorageKey(agentSessionId);
   const [input, setInput] = useState(() => {
     try { return sessionStorage.getItem(draftKey) || ''; }
     catch { return ''; }
@@ -72,9 +95,35 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const examplesWrapRef = useRef<HTMLDivElement>(null);
   const examplesLinkRef = useRef<HTMLButtonElement>(null);
   const displayName = agentName || 'Conveyor';
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const mentionAgentsRef = useRef(mentionAgents);
+  mentionAgentsRef.current = mentionAgents;
+  const panelIdRef = useRef<number | null>(null);
+  if (panelIdRef.current === null) panelIdRef.current = nextNewConversationPanelId();
+  const panelId = panelIdRef.current;
+  const appendInput = useCallback((text: string) => {
+    setInput(cur => cur ? `${cur}\n${text}` : text);
+  }, []);
+  useEffect(() => {
+    if (discussionOnly) return;
+    return registerNewConversationPanel(panelId, agentSessionId, () => activeRef.current, appendInput);
+  }, [discussionOnly, panelId, agentSessionId, appendInput]);
+  const handoff = useNewConversation();
+  const activeHandoff = !discussionOnly && handoff && !handoff.failed ? handoff : null;
+  const arrivalId = activeHandoff && activeHandoff.ownerId !== undefined
+    && activeHandoff.sessionId !== undefined
+    && activeHandoff.sessionId === agentSessionId
+    ? activeHandoff.id
+    : undefined;
+  const pending = activeHandoff && (activeHandoff.ownerId === panelId || arrivalId !== undefined)
+    ? activeHandoff
+    : null;
+  const composerText = pending ? pending.text : input;
+  const setComposerText = pending ? setNewConversationText : setInput;
 
   const fillComposer = useCallback((text: string) => {
-    setInput(text);
+    setComposerText(text);
     window.setTimeout(() => {
       const node = textareaRef.current;
       if (!node) return;
@@ -82,7 +131,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       const end = text.length;
       node.setSelectionRange(end, end);
     }, 0);
-  }, []);
+  }, [setComposerText]);
 
   useEffect(() => {
     if (discussionOnly || messages.length >= 3) {
@@ -225,7 +274,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     contentRef,
     textareaRef,
     active,
-    input,
+    input: composerText,
     messages,
     streamingDelta,
     statusText,
@@ -339,7 +388,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
             next.push({
               ...m,
               pendingApproval: undefined,
-              resolvedApproval: { tool_name: m.pendingApproval.tool_name, arg: m.pendingApproval.arg, status },
+              resolvedApproval: {
+                tool_name: m.pendingApproval.tool_name,
+                arg: m.pendingApproval.arg,
+                summary: m.pendingApproval.summary,
+                status,
+              },
             });
             if (data.result) {
               next.push({ id: `result-${approvalId}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() });
@@ -372,18 +426,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     const voice = retry ? retry.audio : audio;
     let text = retry ? retry.text : options?.overrideText ? options.overrideText : voice ? VOICE_PLACEHOLDER : input.trim();
     if (!voice && !retry && !options?.overrideText && mentionAgents?.length) {
-      const named = text.match(/^@(\S+)(?:\s+([\s\S]*))?$/);
-      if (named) {
-        const query = named[1].toLowerCase();
-        const target = mentionAgents.find(item => item.name.toLowerCase() === query)
-          || (query ? mentionAgents.find(item => item.name.toLowerCase().startsWith(query)) : undefined);
-        if (target && target.name !== agentName && onAddressAgent) {
-          onAddressAgent(target.id, (named[2] || '').trim());
+      const mention = findMentionedAgent(text, mentionAgents);
+      if (mention) {
+        if (mention.target.name !== agentName && onAddressAgent) {
+          onAddressAgent(mention.target.id, mention.remainder);
           setInput('');
           return;
         }
-        if (target && target.name === agentName) {
-          text = (named[2] || '').trim();
+        if (mention.target.name === agentName) {
+          text = mention.remainder;
           if (!text) return;
         }
       }
@@ -392,6 +443,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!text || sendingRef.current) return;
     sendingRef.current = true;
     historyVersionRef.current++;
+    setHistoryLoading(false);
     resetFollow();
     failedSendRef.current = null;
     const controller = new AbortController();
@@ -409,7 +461,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       setMessages(prev => prev.length && prev[prev.length - 1].id === retry.messageId ? prev.slice(0, -1) : prev);
       // The failed text was put back in the box for editing; retrying sends it, so clear that copy.
       if (!voice) setInput(current => current.trim() === retry.text.trim() ? '' : current);
-    } else if (!voice && !skipUserBubble) {
+    } else if (!voice && !skipUserBubble && !options?.overrideText) {
       setInput('');
     }
     clearActiveJob();
@@ -651,6 +703,64 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       }
     }
   };
+
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+
+  const submitComposer = async (e?: FormEvent, audio?: Blob) => {
+    if (pending && !audio) {
+      e?.preventDefault();
+      if (pending.text.trim() && pending.text.length <= MAX_LENGTH) {
+        queueNewConversationSend();
+      }
+      return;
+    }
+    await handleSend(e, audio);
+  };
+
+  const pendingWaitId = pending && pending.sessionId !== agentSessionId ? pending.id : undefined;
+  useEffect(() => {
+    if (pendingWaitId === undefined || !active || touchKeyboard) return;
+    textareaRef.current?.focus();
+  }, [pendingWaitId, active, touchKeyboard]);
+
+  useEffect(() => {
+    if (arrivalId === undefined) return;
+    if (!touchKeyboard) {
+      const activeEl = document.activeElement;
+      const inEditable = activeEl instanceof HTMLElement
+        && (activeEl.matches('input, textarea') || activeEl.isContentEditable);
+      const node = textareaRef.current;
+      if (node && !inEditable) {
+        node.focus();
+        const end = node.value.length;
+        node.setSelectionRange(end, end);
+      }
+    }
+    // Delay take by one tick so StrictMode cleanup can cancel the first pass.
+    const timer = window.setTimeout(() => {
+      const taken = takeNewConversation(arrivalId);
+      if (!taken) return;
+      const text = taken.text.trim();
+      const mentionsKnown = Boolean(findMentionedAgent(text, mentionAgentsRef.current));
+      if (taken.send && text && !mentionsKnown) {
+        void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
+      } else if (taken.text) {
+        appendInput(taken.text);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [arrivalId, touchKeyboard, appendInput]);
+
+  const failedId = !discussionOnly && handoff?.failed && handoff.ownerId === panelId ? handoff.id : undefined;
+  useEffect(() => {
+    if (failedId === undefined) return;
+    const taken = takeNewConversation(failedId);
+    if (taken?.text) {
+      appendInput(taken.text);
+      setNotice('新对话没建成，刚才打的字已放回这里，还没有发送。');
+    }
+  }, [failedId, appendInput]);
 
   const stopJobId = (busy && activeJob && activeJob.sessionId === sessionId)
     ? activeJob.id
@@ -993,18 +1103,21 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       )}
 
       <ChatComposer
-        mentionAgents={mentionAgents}
+        mentionAgents={pending ? undefined : mentionAgents}
         onAddressAgent={onAddressAgent}
         textareaRef={textareaRef}
-        input={input}
-        setInput={setInput}
-        placeholder={placeholder}
-        displayName={displayName}
+        input={composerText}
+        setInput={setComposerText}
+        placeholder={pending ? `正在新建和 ${pending.agentName} 的对话，可以先打字…` : placeholder}
+        note={pending ? (pending.send ? '对话建好后会自动发送' : '正在新建对话，这里打的字会带过去') : undefined}
+        displayName={pending ? pending.agentName : displayName}
         touchKeyboard={touchKeyboard}
         agentSessionId={agentSessionId}
         handleNewChat={handleNewChat}
-        handleSend={handleSend}
-        busy={busy}
+        handleSend={submitComposer}
+        busy={pending ? pending.send : busy}
+        voiceDisabled={Boolean(pending)}
+        onComposingChange={pending ? setNewConversationComposing : undefined}
         setError={setError}
       />
     </div>

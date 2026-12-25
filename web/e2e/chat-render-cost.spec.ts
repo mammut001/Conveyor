@@ -514,6 +514,85 @@ test('approved deletion that failed shows as approved with its result, not expir
   await expect(page.getByText('已过期')).toHaveCount(0)
 })
 
+test('reminders.cancel card and resolved record show summary instead of bare number', async ({ page }) => {
+  const ts = todayAt1405()
+  const summary = '取消提醒 #8 · 12月25日 周五 10:00 · 交房租'
+  await setupRoutes(page, [
+    {
+      role: 'user',
+      text: '取消提醒 8',
+      created_at: ts,
+    },
+    {
+      role: 'assistant',
+      text: '好的，请先确认。',
+      created_at: ts,
+    },
+    {
+      role: 'assistant',
+      text: '需要确认取消提醒',
+      created_at: ts,
+      approval: {
+        id: 'rem-with-summary',
+        tool_name: 'reminders.cancel',
+        arg: '8',
+        summary,
+        status: 'pending',
+      },
+    },
+    {
+      role: 'assistant',
+      text: '旧卡片没有摘要',
+      created_at: ts,
+      approval: {
+        id: 'rem-legacy',
+        tool_name: 'reminders.cancel',
+        arg: '9',
+        status: 'pending',
+      },
+    },
+    {
+      role: 'assistant',
+      text: '其他工具保持原样',
+      created_at: ts,
+      approval: {
+        id: 'other-tool',
+        tool_name: 'pi.destructive_task',
+        arg: 'tmp/old-build',
+        summary: '不应该覆盖对象',
+        status: 'pending',
+      },
+    },
+  ])
+  await page.route('**/api/approvals/rem-with-summary/approve', async (route: Route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ status: 'accepted', result: '已取消提醒 #8', executed: true }),
+  }))
+  await page.route('**/api/approvals/rem-legacy/reject', async (route: Route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ status: 'rejected', result: '已取消', executed: true }),
+  }))
+
+  const pageErrors: string[] = []
+  page.on('pageerror', err => pageErrors.push(err.message))
+  await page.goto(`${viteOrigin}/__chat_render_cost`)
+  await expect(page.locator('.chat-approval-card')).toHaveCount(3)
+
+  const cards = page.locator('.chat-approval-card')
+  await expect(cards.nth(0).locator('.chat-approval-target')).toHaveText('对象：#8 · 12月25日 周五 10:00 · 交房租')
+  await expect(cards.nth(1).locator('.chat-approval-target')).toHaveText('对象：9')
+  await expect(cards.nth(2).locator('.chat-approval-target')).toHaveText('对象：tmp/old-build')
+
+  await cards.nth(0).getByRole('button', { name: '批准' }).click()
+  await expect(page.locator('.chat-approval-record').nth(0)).toHaveText('已批准 · 取消提醒 · #8 · 12月25日 周五 10:00 · 交房租')
+
+  await cards.nth(0).getByRole('button', { name: '拒绝' }).click()
+  await expect(page.locator('.chat-approval-record').nth(1)).toHaveText('已拒绝 · 取消提醒 · 9')
+  expect(pageErrors).toEqual([])
+})
+
 test('latest-ref callbacks, change card continue, and midnight dayKey rollover work', async ({ page }) => {
   await setupRoutes(page)
   await openAndWait(page)

@@ -469,7 +469,12 @@ async def exec_pi_destructive_task(
     if msg_obj is not None:
         try:
             from handlers.session import append_turn
-            append_turn(settings, msg_obj, prompt, str(result), kind="codex")
+            # Web writes its own transcript rows (decide_tool_approval / WebChatPort);
+            # other channels rely on the mirror.
+            append_turn(
+                settings, msg_obj, prompt, str(result),
+                kind="codex", mirror_transcript=channel != "web",
+            )
         except Exception:
             pass
     return result

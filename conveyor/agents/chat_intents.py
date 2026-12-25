@@ -24,6 +24,7 @@ from conveyor.agents import supervisor_validation
 from conveyor.agents.intents.actions import (
     _NAVIGATION_ONLY_ACTIONS,
     _resolve_merge_branches,
+    card_context_text,
     execute_action,
 )
 from conveyor.agents.intents.cards import (

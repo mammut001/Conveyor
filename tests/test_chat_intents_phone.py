@@ -10,14 +10,16 @@ import unittest
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from channel.types import InboundMessage
 from conveyor.agents import chat_intents
 from conveyor.agents import supervisor_service as svc
 from conveyor.agents import supervisor_goals as goals_mod
+from conveyor.core.transcript_store import get_transcript_store, session_identity
 from handlers import chat_intents_phone
 from handlers.dispatch import dispatch
+from handlers.session import build_context_prompt, get_recent_turns
 from tests.test_chat_intents import _start_available_executor_patches
 from tests.test_supervisor_api import _make_settings
 
@@ -29,6 +31,7 @@ class FakePort:
     button_msgs: list[tuple[str, list[list[dict]]]] = field(default_factory=list)
     supports_inline_buttons: bool = False
     supports_attachments: bool = False
+    handles_transcript_directly: bool = False
 
     async def reply(self, msg: InboundMessage, text: str) -> str:
         self.replies.append(text)
@@ -97,6 +100,10 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
 
     def _button_labels(self, port: FakePort) -> list[str]:
         return [b["text"] for _t, rows in port.button_msgs for row in rows for b in row]
+
+    def _transcript_rows(self, settings: Any, msg: InboundMessage) -> list[dict[str, Any]]:
+        sid = session_identity(msg.channel, msg.chat_id, msg.operator_id)
+        return get_transcript_store(settings).messages(sid)
 
     # -- routing gate --------------------------------------------------------
 
@@ -249,11 +256,305 @@ class PhoneChatIntentsTest(unittest.IsolatedAsyncioTestCase):
                     action_id = self._callback_ids(port)[0]
                 else:
                     action_id = chat_intents.pop_pending_choice(settings, f"feishu:{msg.chat_id}")[0]
+                turns_before = get_recent_turns(settings, msg)
+                rows_before = self._transcript_rows(settings, msg)
                 reply = FakePort()
                 await chat_intents_phone.run_action(settings, msg, reply, action_id)
                 expected = f"把这句话补全再发给我：在 {repo_name} 上持续改进 5 小时：做商城"
                 self.assertEqual(reply.replies, [expected])
                 self.assertNotIn("已填到输入框", "\n".join(reply.replies))
+                # Phone prefill press is recorded once with the phone text, not the web outcome.
+                turns_after = get_recent_turns(settings, msg)
+                self.assertEqual(len(turns_after), len(turns_before) + 1)
+                self.assertEqual(turns_after[-1]["user"], "点击「让它开始干活」")
+                self.assertEqual(turns_after[-1]["assistant"], expected)
+                self.assertEqual(turns_after[-1]["kind"], "action_card")
+                rows_after = self._transcript_rows(settings, msg)
+                self.assertEqual(len(rows_after), len(rows_before) + 2)
+                self.assertEqual(rows_after[-2]["content"], "点击「让它开始干活」")
+                self.assertEqual(rows_after[-1]["content"], expected)
+
+    # -- session and transcript recording -----------------------------------
+
+    async def test_telegram_card_and_context_and_start_press_recorded_once(self) -> None:
+        svc.create_managed_project(self.settings, name="todo-app")
+        req_text = "在 todo-app 上迭代 2 小时，把首页做好"
+        msg = self._tg(req_text)
+        port = FakePort(supports_inline_buttons=True)
+
+        self.assertTrue(await chat_intents_phone.maybe_handle(msg, port, self.settings, req_text))
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["kind"], "action_card")
+        self.assertEqual(turns[0]["user"], req_text)
+        self.assertTrue(turns[0]["assistant"].startswith("[已发按钮卡，还没点：开始"))
+        self.assertIn("准备在 todo-app", turns[0]["assistant"])
+
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["content"], req_text)
+        self.assertNotIn("已发按钮卡", rows[1]["content"])
+        self.assertNotIn("还没点", rows[1]["content"])
+        self.assertIn("准备在 todo-app", rows[1]["content"])
+        self.assertEqual(rows[1]["kind"], "action_card")
+
+        ctx = build_context_prompt(self.settings, msg)
+        self.assertIn(req_text, ctx)
+        self.assertIn("还没点", ctx)
+
+        start_id = next(
+            b["callback_data"][3:]
+            for _text, rows_btn in port.button_msgs
+            for row in rows_btn
+            for b in row
+            if b["text"] == "开始"
+        )
+        result = FakePort()
+        await chat_intents_phone.run_action(self.settings, self._tg(""), result, start_id)
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["user"], "点击「开始」")
+        self.assertIn("已经开始了", turns[1]["assistant"])
+        self.assertEqual(turns[1]["kind"], "action_card")
+
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant", "user", "assistant"])
+        self.assertEqual(rows[2]["content"], "点击「开始」")
+        self.assertIn("已经开始了", rows[3]["content"])
+        self.assertIsNone(get_transcript_store(self.settings).get_session("telegram:c1"))
+
+    async def test_press_with_follow_up_card_annotates_record_only(self) -> None:
+        svc.create_managed_project(self.settings, name="todo-app")
+        svc.create_managed_project(self.settings, name="notes-app")
+        msg = self._tg("迭代 2 小时，把首页做好")
+        port = FakePort(supports_inline_buttons=True)
+
+        self.assertTrue(await chat_intents_phone.maybe_handle(msg, port, self.settings, msg.text))
+        pick_id = next(
+            b["callback_data"][3:]
+            for _text, rows_btn in port.button_msgs
+            for row in rows_btn
+            for b in row
+            if b["text"] == "todo-app"
+        )
+        follow = FakePort(supports_inline_buttons=True)
+        await chat_intents_phone.run_action(self.settings, self._tg(""), follow, pick_id)
+
+        self.assertTrue(follow.button_msgs)
+        sent_text = follow.button_msgs[0][0]
+        self.assertNotIn("还没点", sent_text)
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 2)
+        self.assertIn("还没点", turns[1]["assistant"])
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertNotIn("已发按钮卡", rows[3]["content"])
+        self.assertNotIn("还没点", rows[3]["content"])
+        self.assertEqual(rows[3]["content"], sent_text)
+
+    async def test_refusals_and_failed_stop_record_nothing(self) -> None:
+        msg = self._tg("")
+        card = _cancel_card(self.settings, "telegram:c1")
+        action_id = card["buttons"][0]["id"]
+
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), action_id)
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+        self.assertEqual(get_recent_turns(self.settings, msg)[0]["user"], "点击「取消」")
+        self.assertEqual(get_recent_turns(self.settings, msg)[0]["assistant"], "已取消测试")
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 2)
+
+        # Replay, wrong chat, non-owner, and expired id add nothing.
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), action_id)
+        other_chat = self._tg("", chat_id="c2")
+        await chat_intents_phone.run_action(self.settings, other_chat, FakePort(), action_id)
+        non_owner = self._tg("", operator_id="999")
+        await chat_intents_phone.run_action(self.settings, non_owner, FakePort(), action_id)
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), "act_expired_missing")
+
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 2)
+        self.assertEqual(get_recent_turns(self.settings, other_chat), [])
+        self.assertEqual(self._transcript_rows(self.settings, other_chat), [])
+        self.assertEqual(get_recent_turns(self.settings, non_owner), [])
+        self.assertEqual(self._transcript_rows(self.settings, non_owner), [])
+
+        # Failed stop sends the error reply and records it once so the old card is closed.
+        fail_card = chat_intents.create_action_card(
+            self.settings,
+            session_id="telegram:c1",
+            title="t",
+            text="停吗",
+            buttons=[{"label": "停止", "action": "confirm_stop_goal", "server_payload": {"goal_id": "missing"}}],
+        )
+        fail_port = FakePort()
+        await chat_intents_phone.run_action(self.settings, msg, fail_port, fail_card["buttons"][0]["id"])
+        self.assertEqual(len(fail_port.replies), 1)
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["user"], "点击「停止」")
+        self.assertEqual(turns[1]["assistant"], fail_port.replies[0])
+        self.assertEqual(turns[1]["kind"], "action_card")
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[2]["content"], "点击「停止」")
+        self.assertEqual(rows[3]["content"], fail_port.replies[0])
+
+        # Replay of the failed stop card stays unrecorded.
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), fail_card["buttons"][0]["id"])
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 2)
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 4)
+
+        # Failed 开始 press records the failure text once (no dead 「还没点」 card left last).
+        start_fail_card = chat_intents.create_action_card(
+            self.settings,
+            session_id="telegram:c1",
+            title="t",
+            text="开始吗",
+            buttons=[{
+                "label": "开始",
+                "action": "confirm_start_timed_goal",
+                "server_payload": {"repo_id": "missing", "duration_minutes": 60, "goal_text": "demo"},
+            }],
+        )
+        start_fail_port = FakePort()
+        await chat_intents_phone.run_action(self.settings, msg, start_fail_port, start_fail_card["buttons"][0]["id"])
+        self.assertEqual(len(start_fail_port.replies), 1)
+        self.assertIn("找不到对应的项目", start_fail_port.replies[0])
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(turns[2]["user"], "点击「开始」")
+        self.assertIn("找不到对应的项目", turns[2]["assistant"])
+        self.assertEqual(turns[2]["kind"], "action_card")
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[4]["content"], "点击「开始」")
+        self.assertIn("找不到对应的项目", rows[5]["content"])
+
+        # Replay of the failed 开始 card stays unrecorded.
+        await chat_intents_phone.run_action(self.settings, msg, FakePort(), start_fail_card["buttons"][0]["id"])
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 3)
+        self.assertEqual(len(self._transcript_rows(self.settings, msg)), 6)
+
+    async def test_feishu_card_and_choice_record_with_feishu_note_and_click(self) -> None:
+        settings = replace(self.settings, lark_allowed_open_id="ou_owner")
+        svc.create_managed_project(settings, name="todo-app")
+        msg = self._fs("在 todo-app 上迭代 2 小时，把首页做好")
+
+        await chat_intents_phone.maybe_handle(msg, FakePort(), settings, msg.text)
+        turns = get_recent_turns(settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertIn("1. 开始", turns[0]["assistant"])
+        self.assertIn("失效", turns[0]["assistant"])
+        rows = self._transcript_rows(settings, msg)
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertNotIn("已发数字选项", rows[1]["content"])
+        self.assertNotIn("还没选", rows[1]["content"])
+        self.assertNotIn("失效", rows[1]["content"])
+        self.assertIn("准备在 todo-app", rows[1]["content"])
+
+        await chat_intents_phone.maybe_handle(self._fs("1"), FakePort(), settings, "1")
+        turns = get_recent_turns(settings, msg)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["user"], "点击「开始」")
+        self.assertFalse(any(t["user"] == "1" for t in turns))
+        rows = self._transcript_rows(settings, msg)
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant", "user", "assistant"])
+        self.assertEqual(rows[2]["content"], "点击「开始」")
+
+    async def test_text_only_reply_and_nav_only_card_have_no_note(self) -> None:
+        msg = self._tg("现在有哪些定时任务和提醒？")
+        port = FakePort(supports_inline_buttons=True)
+        self.assertTrue(await chat_intents_phone.maybe_handle(msg, port, self.settings, msg.text))
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["kind"], "chat")
+        self.assertEqual(turns[0]["assistant"], port.replies[0])
+        self.assertNotIn("还没点", turns[0]["assistant"])
+
+        nav_card = chat_intents.create_action_card(
+            self.settings,
+            session_id="telegram:c1",
+            title="项目已存在",
+            text="已经有这个项目了。",
+            buttons=[{"label": "打开项目", "action": "open_project", "client_payload": {}}],
+        )
+        self.assertEqual(
+            chat_intents.card_context_text("已经有这个项目了。", nav_card, "telegram"),
+            "已经有这个项目了。",
+        )
+
+    async def test_unhandled_with_notice_and_groups_record_nothing(self) -> None:
+        group = _msg("telegram", "g1", "帮我创建一个 repo 叫 todo-app", operator_id="1", chat_type="group")
+        non_owner = self._tg("帮我创建一个 repo 叫 todo-app", operator_id="999")
+        self.assertFalse(await chat_intents_phone.maybe_handle(group, FakePort(), self.settings, group.text))
+        self.assertFalse(await chat_intents_phone.maybe_handle(non_owner, FakePort(), self.settings, non_owner.text))
+        self.assertEqual(get_recent_turns(self.settings, group), [])
+        self.assertEqual(self._transcript_rows(self.settings, group), [])
+        self.assertEqual(get_recent_turns(self.settings, non_owner), [])
+        self.assertEqual(self._transcript_rows(self.settings, non_owner), [])
+
+        msg = self._tg("今天天气怎么样")
+        port = FakePort()
+        with patch.object(
+            chat_intents,
+            "resolve_intent_turn",
+            AsyncMock(return_value=(False, "", None, "理解指令暂时用不了")),
+        ):
+            handled = await chat_intents_phone.maybe_handle(msg, port, self.settings, msg.text)
+        self.assertFalse(handled)
+        self.assertEqual(port.replies, ["理解指令暂时用不了"])
+        self.assertEqual(get_recent_turns(self.settings, msg), [])
+        self.assertEqual(self._transcript_rows(self.settings, msg), [])
+
+    async def test_direct_transcript_port_skips_mirror(self) -> None:
+        svc.create_managed_project(self.settings, name="todo-app")
+        msg = self._tg("在 todo-app 上迭代 2 小时，把首页做好")
+        port = FakePort(supports_inline_buttons=True, handles_transcript_directly=True)
+        self.assertTrue(await chat_intents_phone.maybe_handle(msg, port, self.settings, msg.text))
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+        self.assertEqual(self._transcript_rows(self.settings, msg), [])
+
+    async def test_redaction_and_append_turn_failure(self) -> None:
+        fake_key = "sk-fake0123456789abcdef0123456789"
+        msg = self._tg(f"帮我创建一个 repo 叫 red-app，描述是 {fake_key}")
+        port = FakePort(supports_inline_buttons=True)
+        self.assertTrue(await chat_intents_phone.maybe_handle(msg, port, self.settings, msg.text))
+
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertNotIn(fake_key, turns[0]["user"])
+        self.assertIn("[REDACTED]", turns[0]["user"])
+        rows = self._transcript_rows(self.settings, msg)
+        self.assertNotIn(fake_key, rows[0]["content"])
+        self.assertIn("[REDACTED]", rows[0]["content"])
+
+        fail_msg = self._tg("现在有哪些定时任务和提醒？")
+        fail_port = FakePort()
+        cancel_id = _cancel_card(self.settings, "telegram:c1")["buttons"][0]["id"]
+        action_port = FakePort()
+        with patch("handlers.session.append_turn", side_effect=RuntimeError("disk full")):
+            handled = await chat_intents_phone.maybe_handle(fail_msg, fail_port, self.settings, fail_msg.text)
+            await chat_intents_phone.run_action(self.settings, self._tg(""), action_port, cancel_id)
+        self.assertTrue(handled)
+        self.assertTrue(fail_port.replies)
+        self.assertIn("已取消测试", "\n".join(action_port.replies))
+
+    def test_card_context_text_caps_long_labels(self) -> None:
+        card = {
+            "buttons": [
+                {"label": "甲" * 50, "action": "cancel_action"},
+                {"label": "乙" * 50, "action": "confirm_start_timed_goal"},
+            ],
+        }
+        note = chat_intents.card_context_text("正文", card, "telegram")
+        header, body = note.split("\n", 1)
+        self.assertEqual(body, "正文")
+        inner = header.removeprefix("[已发按钮卡，还没点：").removesuffix("]")
+        self.assertEqual(len(inner), 80)
+        self.assertTrue(inner.endswith("…"))
 
 
 if __name__ == "__main__":

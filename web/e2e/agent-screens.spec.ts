@@ -276,3 +276,440 @@ test('conversation list failure keeps the composer and says so in Chinese', asyn
   await expect(page.locator('.conv-item').filter({ hasText: 'Beta' })).toBeVisible()
   await expect(page.locator('.conv-item').filter({ hasText: 'Main' })).toBeVisible()
 })
+
+async function setupDelayedNewChat(page: Page, status = 201) {
+  const fresh = {
+    id: 'c'.repeat(32), title: '发布计划', origin_channel: 'web',
+    session_id: `web:web-console:topic-${'c'.repeat(32)}`,
+    created_at: '2026-12-15T00:01:00Z', last_activity: '2026-12-15T00:01:00Z',
+  }
+  const row = (agent: typeof main, extra: Record<string, unknown> = {}) => ({
+    id: agent.id, title: '主会话', origin_channel: 'web', session_id: agent.session_id,
+    agent_id: agent.id, agent_name: agent.name, agent_color: agent.color, preview: '', status: 'idle', ...extra,
+  })
+  let created = false
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+  const chatRequests: Array<{ message: string; session_id?: string }> = []
+  await fixture(page)
+  await page.route('**/api/conversations', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({
+      conversations: created ? [row(beta, fresh), row(beta), row(main)] : [row(beta), row(main)],
+    }),
+  }))
+  await page.route('**/api/agent-conversations/new', async route => {
+    await createGate
+    if (status >= 400) {
+      return route.fulfill({
+        status, contentType: 'application/json', body: JSON.stringify({ error: 'create failed' }),
+      })
+    }
+    created = true
+    return route.fulfill({
+      status, contentType: 'application/json', body: JSON.stringify({ conversation: fresh }),
+    })
+  })
+  await page.route('**/api/chat', async route => {
+    const body = route.request().postDataJSON() as { message: string; session_id?: string }
+    chatRequests.push(body)
+    return route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      body: `event: session\ndata: ${JSON.stringify({ session_id: body.session_id || '' })}\n\n` +
+        'event: message\ndata: {"text":"Reply ok"}\n\nevent: done\ndata: {"outcome":"answered"}\n\n',
+    })
+  })
+  await page.reload()
+  await page.locator('.conv-item').filter({ hasText: 'Beta' }).click()
+  const openMenuAndPickBeta = async () => {
+    await page.getByRole('button', { name: '新建对话' }).click()
+    await page.getByRole('menu', { name: '选一个助手' }).getByRole('menuitem', { name: 'Beta' }).click()
+  }
+  return { fresh, chatRequests, releaseCreate, openMenuAndPickBeta }
+}
+
+test('new conversation carries typed text and keeps the old draft', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await input.fill('Old draft')
+  await openMenuAndPickBeta()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
+  await page.keyboard.type('Carried text')
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('Carried text')
+  await expect(input).toBeFocused()
+  expect(chatRequests).toHaveLength(0)
+  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: fresh.title }).click()
+  await expect(input).toHaveValue('Old draft')
+})
+
+test('enter before new conversation finishes queues exactly one send', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await input.fill('Old draft')
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Send on ready')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  expect(chatRequests).toHaveLength(0)
+  releaseCreate()
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Send on ready', session_id: fresh.session_id })
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('')
+})
+
+test('enter after new conversation switches sends without clicking', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Send after switch')
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Send after switch', session_id: fresh.session_id })
+})
+
+test('enter as the new conversation textarea gets focus sends carried text', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Send on focus')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as { __gap?: { hits: number; value: string } }
+    state.__gap = { hits: 0, value: '' }
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLTextAreaElement)) return
+      if (target === owner || target.getAttribute('aria-label') !== '给 Beta 发消息') return
+      document.removeEventListener('focus', onFocus, true)
+      state.__gap = { hits: 1, value: target.value }
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    }
+    document.addEventListener('focus', onFocus, true)
+  })
+  releaseCreate()
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Send on focus', session_id: fresh.session_id })
+  const gap = await page.evaluate(() => (window as unknown as { __gap?: { hits: number; value: string } }).__gap)
+  expect(gap).toEqual({ hits: 1, value: 'Send on focus' })
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+})
+
+test('typing as the new conversation textarea gets focus keeps carried text and caret', async ({ page }) => {
+  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Carry text')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as {
+      __gap?: { hits: number; value: string; start: number; end: number; voiceDisabled: boolean }
+    }
+    state.__gap = { hits: 0, value: '', start: -1, end: -1, voiceDisabled: false }
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLTextAreaElement)) return
+      if (target === owner || target.getAttribute('aria-label') !== '给 Beta 发消息') return
+      document.removeEventListener('focus', onFocus, true)
+      queueMicrotask(() => {
+        const mic = target.closest('form')?.querySelector<HTMLButtonElement>('button[aria-label="语音输入"]')
+        state.__gap = {
+          hits: 1,
+          value: target.value,
+          start: target.selectionStart,
+          end: target.selectionEnd,
+          voiceDisabled: Boolean(mic?.disabled),
+        }
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(target, `${target.value}!`)
+        target.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    document.addEventListener('focus', onFocus, true)
+  })
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('Carry text!')
+  await expect(input).toBeFocused()
+  expect(chatRequests).toHaveLength(0)
+  const gap = await page.evaluate(() => (
+    window as unknown as { __gap?: { hits: number; value: string; start: number; end: number; voiceDisabled: boolean } }
+  ).__gap)
+  expect(gap).toEqual({ hits: 1, value: 'Carry text', start: 10, end: 10, voiceDisabled: true })
+})
+
+test('editing after queued enter cancels auto send', async ({ page }) => {
+  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('First')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  await page.keyboard.type(' second')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('First second')
+  expect(chatRequests).toHaveLength(0)
+})
+
+test('failed new conversation returns text with notice and sends nothing', async ({ page }) => {
+  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page, 503)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await input.fill('Old draft')
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Unsent text')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  expect(chatRequests).toHaveLength(0)
+  releaseCreate()
+  await expect(page.getByText('没能新建对话。')).toBeVisible()
+  await expect(page.getByText('新对话没建成，刚才打的字已放回这里，还没有发送。')).toBeVisible()
+  await expect(input).toHaveValue('Old draft\nUnsent text')
+  expect(chatRequests).toHaveLength(0)
+  await input.fill('Retry message')
+  await input.press('Enter')
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Retry message', session_id: beta.session_id })
+})
+
+test('new conversation for another assistant carries text and focus', async ({ page }) => {
+  const { releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await page.locator('.conv-item').filter({ hasText: 'Main' }).click()
+  const mainInput = page.getByRole('textbox', { name: '给 Main 发消息', exact: true })
+  await mainInput.fill('Main draft')
+  await openMenuAndPickBeta()
+  const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await page.keyboard.type('Hello Beta')
+  await expect(betaInput).toHaveValue('Hello Beta')
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(betaInput).toHaveValue('Hello Beta')
+  await expect(betaInput).toBeFocused()
+  await page.locator('.conv-item').filter({ hasText: 'Main' }).click()
+  await expect(mainInput).toHaveValue('Main draft')
+})
+
+test('new conversation waits for IME composition to finish', async ({ page }) => {
+  const { releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await input.dispatchEvent('compositionstart')
+  const createResponded = page.waitForResponse('**/api/agent-conversations/new')
+  releaseCreate()
+  await createResponded
+  await page.waitForTimeout(100)
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
+  await input.fill('你好世界')
+  await input.dispatchEvent('compositionend')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('你好世界')
+})
+
+test('new conversation queues typing and enter while old reply is running', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await page.route('**/api/chat', async route => {
+    const body = route.request().postDataJSON() as { message: string; session_id?: string }
+    chatRequests.push(body)
+    if (body.session_id === beta.session_id) return
+    return route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      body: `event: session\ndata: ${JSON.stringify({ session_id: body.session_id || '' })}\n\n` +
+        'event: message\ndata: {"text":"New reply"}\n\nevent: done\ndata: {"outcome":"answered"}\n\n',
+    })
+  })
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await input.fill('Old question')
+  await input.press('Enter')
+  await expect.poll(() => chatRequests.length).toBe(1)
+  await openMenuAndPickBeta()
+  await page.keyboard.type('New question')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  expect(chatRequests).toHaveLength(1)
+  releaseCreate()
+  await expect.poll(() => chatRequests.length).toBe(2)
+  expect(chatRequests[1]).toEqual({ message: 'New question', session_id: fresh.session_id })
+})
+
+test('pending new conversation stays on the claiming panel and other panels send normally', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await openMenuAndPickBeta()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
+  await page.keyboard.type('Beta pending text')
+  await page.locator('.conv-item').filter({ hasText: 'Main' }).click()
+  const mainInput = page.getByRole('textbox', { name: '给 Main 发消息', exact: true })
+  await expect(mainInput).toBeVisible()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await mainInput.fill('Main normal msg')
+  await mainInput.press('Enter')
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Main normal msg', session_id: main.session_id })
+  await expect(mainInput).toHaveValue('')
+  releaseCreate()
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
+  await expect(mainInput).toBeVisible()
+})
+
+test('leaving the claiming panel before arrival keeps the draft and skips switching', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await betaInput.fill('Old beta draft')
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Carried draft')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  await page.locator('.conv-item').filter({ hasText: 'Main' }).click()
+  const mainInput = page.getByRole('textbox', { name: '给 Main 发消息', exact: true })
+  await expect(mainInput).toBeVisible()
+  releaseCreate()
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
+  await expect(mainInput).toBeVisible()
+  await expect(page.locator('.conv-item.active').filter({ hasText: 'Main' })).toBeVisible()
+  expect(chatRequests).toHaveLength(0)
+  await page.locator('.conv-item').filter({ hasText: 'Beta' }).filter({ hasNotText: fresh.title }).click()
+  await expect(betaInput).toHaveValue('Old beta draft\nCarried draft')
+})
+
+test('new conversation button stays disabled while a handoff is unfinished', async ({ page }) => {
+  const { releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('First pending text')
+  const newChatBtn = page.getByRole('button', { name: '新建对话' })
+  await expect(newChatBtn).toBeDisabled()
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(betaInput).toHaveValue('First pending text')
+  await expect(newChatBtn).toBeEnabled()
+})
+
+test('late success after the 20s timeout adds the row without switching away', async ({ page }) => {
+  await page.clock.install()
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await betaInput.fill('Old draft')
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Timed out text')
+  await page.keyboard.press('Enter')
+  await page.clock.fastForward(21_000)
+  await expect(page.getByText('新对话没建成，刚才打的字已放回这里，还没有发送。')).toBeVisible()
+  await expect(betaInput).toHaveValue('Old draft\nTimed out text')
+  expect(chatRequests).toHaveLength(0)
+  releaseCreate()
+  await expect(page.locator('.conv-item').filter({ hasText: fresh.title })).toBeVisible()
+  await expect(page.locator('.conv-item.active').filter({ hasText: fresh.title })).toHaveCount(0)
+  await expect(betaInput).toHaveValue('Old draft\nTimed out text')
+  expect(chatRequests).toHaveLength(0)
+})
+
+test('automatic first send clears history loading even when the send fails', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  let releaseHistory!: () => void
+  const historyGate = new Promise<void>(resolve => { releaseHistory = resolve })
+  await page.route('**/api/chat/history?**', async route => {
+    const sid = new URL(route.request().url()).searchParams.get('session_id')
+    if (sid === fresh.session_id) await historyGate
+    return route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ session_id: sid, messages: [] }),
+    })
+  })
+  await page.route('**/api/chat', async route => {
+    chatRequests.push(route.request().postDataJSON() as { message: string; session_id?: string })
+    return route.fulfill({
+      status: 500, contentType: 'application/json',
+      body: JSON.stringify({ error: 'send failed' }),
+    })
+  })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Auto send msg')
+  await page.keyboard.press('Enter')
+  releaseCreate()
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Auto send msg', session_id: fresh.session_id })
+  releaseHistory()
+  await expect(page.locator('.chat-inline-error[role="alert"]')).toBeVisible()
+  await expect(page.getByText('正在读取记录…')).toHaveCount(0)
+})
+
+test('leading mention of a known assistant fills the composer without auto-sending', async ({ page }) => {
+  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const betaInput = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('@Main check this')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('对话建好后会自动发送')
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(betaInput).toHaveValue('@Main check this')
+  await page.waitForTimeout(100)
+  expect(chatRequests).toHaveLength(0)
+})
+
+test.describe('touch phone new conversation', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('does not auto-focus composer or overflow horizontally', async ({ page }) => {
+    const fresh = {
+      id: 'c'.repeat(32), title: '新话题', origin_channel: 'web',
+      session_id: `web:web-console:topic-${'c'.repeat(32)}`,
+      created_at: '2026-12-15T00:01:00Z', last_activity: '2026-12-15T00:01:00Z',
+    }
+    const row = (agent: typeof main) => ({
+      id: agent.id, title: '主会话', origin_channel: 'web', session_id: agent.session_id,
+      agent_id: agent.id, agent_name: agent.name, agent_color: agent.color, preview: '', status: 'idle',
+    })
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>(resolve => { releaseCreate = resolve })
+    await page.route('**/api/**', async route => {
+      const url = new URL(route.request().url())
+      const path = url.pathname
+      const json = (value: unknown, status = 200) =>
+        route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
+      if (path === '/api/health') return json({ ok: true })
+      if (path === '/api/agents') return json({ enabled: true, agents: [main, beta] })
+      if (path === '/api/conversations') return json({ conversations: [row(beta), row(main)] })
+      if (path === '/api/agent-conversations/new') {
+        await createGate
+        return json({ conversation: fresh }, 201)
+      }
+      if (path === '/api/chat/history') return json({ session_id: url.searchParams.get('session_id'), messages: [] })
+      if (path === '/api/system/status') return json({
+        uptime_seconds: 10, load_average: [0, 0, 0], cpu_count: 1,
+        memory: { total: null, available: null },
+        disk: { total: 1000, used: 0, free: 1000 },
+        queue: { depth: 0, paused: false, states: {} },
+        channels: { telegram: { configured: false }, feishu: { configured: false } },
+        nodes: [], features: { mobile_ui: true, agents: true },
+      })
+      if (path === '/api/computer/status') return json({
+        armed: false, arm_remaining_seconds: 0, screenshots: [], screen_preview_enabled: false,
+      })
+      if (path === '/api/events/stream') return route.fulfill({
+        status: 200, headers: { 'content-type': 'text/event-stream' }, body: '',
+      })
+      return json({ items: [], approvals: [], sessions: [], jobs: [] })
+    })
+    await page.goto('/')
+    await page.getByLabel('访问令牌').fill('agent-screen-e2e-token')
+    await page.getByRole('button', { name: '解锁', exact: true }).click()
+    await page.getByRole('button', { name: /^切换助手/ }).click()
+    const drawer = page.getByRole('dialog', { name: '助手' })
+    await drawer.locator('.conv-item').filter({ hasText: 'Beta' }).click()
+    await expect(drawer).toBeHidden()
+    const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+    await page.getByRole('button', { name: /^切换助手/ }).click()
+    await drawer.getByRole('button', { name: '新建对话' }).click()
+    await drawer.getByRole('menu', { name: '选一个助手' }).getByRole('menuitem', { name: 'Beta' }).click()
+    await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveText('正在新建对话，这里打的字会带过去')
+    await expect(input).not.toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    releaseCreate()
+    await expect(drawer).toBeHidden()
+    await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+    await expect(input).not.toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+})

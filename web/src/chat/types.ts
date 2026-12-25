@@ -40,6 +40,7 @@ export type ChatMessage = {
   resolvedApproval?: {
     tool_name: string;
     arg: string;
+    summary?: string;
     status: 'approved' | 'denied' | 'expired' | string;
   };
   changeCard?: ChangeCard;
@@ -64,7 +65,7 @@ export type ActionCard = {
   deadline_at?: string | null;
 };
 
-export type HistoryApproval = { id: string; tool_name: string; arg: string; status: string; expires_in_seconds?: number };
+export type HistoryApproval = { id: string; tool_name: string; arg: string; summary?: string; status: string; expires_in_seconds?: number };
 export type HistoryMessage = {
   origin_channel?: 'web' | 'telegram' | 'feishu'; role: 'user' | 'assistant'; text: string; created_at?: string; kind?: string;
   approval?: HistoryApproval; task_suggestion?: TaskSuggestion; action_card?: ActionCard;

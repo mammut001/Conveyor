@@ -45,12 +45,20 @@ export function mapHistoryMessages(raw: HistoryMessage[]): ChatMessage[] {
         return {
           ...base,
           pendingApproval: {
-            id: appr.id, tool_name: appr.tool_name, arg: appr.arg, summary: '',
+            id: appr.id, tool_name: appr.tool_name, arg: appr.arg, summary: appr.summary || '',
             text: m.text, expires_in_seconds: appr.expires_in_seconds,
           },
         };
       }
-      return { ...base, resolvedApproval: { tool_name: appr.tool_name, arg: appr.arg, status: appr.status } };
+      return {
+        ...base,
+        resolvedApproval: {
+          tool_name: appr.tool_name,
+          arg: appr.arg,
+          summary: appr.summary || '',
+          status: appr.status,
+        },
+      };
     })
   );
 }

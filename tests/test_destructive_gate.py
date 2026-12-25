@@ -846,6 +846,7 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
     async def test_unfinished_deletion_is_a_failure_and_is_recorded_once(self) -> None:
         from unittest.mock import patch
         from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
         from conveyor.web.web_chat import decide_tool_approval
         from handlers.session import get_recent_turns
         from runner.types import JobState
@@ -863,10 +864,17 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
         turns = get_recent_turns(self.settings, msg)
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0]["kind"], "codex")
+        rows = get_transcript_store(self.settings).messages(session_identity("web", "lane-chat", "web-console"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["role"], "assistant")
+        self.assertEqual(rows[0]["kind"], "tool_result")
+        self.assertEqual(rows[0]["metadata"]["approval_id"], pending.token)
+        self.assertEqual(rows[0]["metadata"]["decision"], "approved")
 
     async def test_start_error_is_a_failure_that_says_nothing_was_deleted_and_is_recorded_once(self) -> None:
         from unittest.mock import patch
         from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
         from conveyor.web.web_chat import decide_tool_approval
         from handlers.session import get_recent_turns
 
@@ -881,10 +889,15 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, result["result"])
         msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
         self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+        rows = get_transcript_store(self.settings).messages(session_identity("web", "lane-chat", "web-console"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["metadata"]["approval_id"], pending.token)
+        self.assertEqual(rows[0]["metadata"]["decision"], "approved")
 
     async def test_lane_race_is_a_failure_and_is_recorded_once(self) -> None:
         from unittest.mock import patch
         from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
         from conveyor.web.web_chat import decide_tool_approval
         from handlers.session import get_recent_turns
         from handlers.tools.executors import PI_LANE_BUSY_RACE_TEXT
@@ -897,6 +910,94 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["result"], PI_LANE_BUSY_RACE_TEXT)
         msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
+        rows = get_transcript_store(self.settings).messages(session_identity("web", "lane-chat", "web-console"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["metadata"]["approval_id"], pending.token)
+        self.assertEqual(rows[0]["metadata"]["decision"], "approved")
+
+    async def test_web_button_approve_stores_result_once_with_approval_metadata(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from conveyor.web.web_chat import decide_tool_approval
+        from conveyor.web.web_chat_history import build_history
+        from handlers.session import get_recent_turns
+
+        pending = self._pending()
+        store = get_transcript_store(self.settings)
+        sid = session_identity("web", "lane-chat", "web-console")
+        store.append(
+            sid, "assistant", "⚠️ 危险操作需确认", kind="tool_approval",
+            channel="web", operator_id="web-console", source_chat_id="lane-chat",
+            metadata={"approval_id": pending.token, "tool_name": "pi.destructive_task", "arg": pending.arg},
+        )
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            result = await decide_tool_approval(pending, True, self.settings)
+        self.assertEqual(result["status"], "accepted")
+        self.assertTrue(result["executed"])
+        rows = store.messages(sid)
+        self.assertEqual([(r["role"], r["kind"], r["content"]) for r in rows], [
+            ("assistant", "tool_approval", "⚠️ 危险操作需确认"),
+            ("assistant", "tool_result", "done"),
+        ])
+        self.assertEqual(rows[1]["metadata"]["approval_id"], pending.token)
+        self.assertEqual(rows[1]["metadata"]["decision"], "approved")
+        hist = build_history({"messages": rows})
+        self.assertEqual(hist[0]["approval"]["status"], "approved")
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="lane-chat", message_id=None, text="")
+        turns = get_recent_turns(self.settings, msg)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["kind"], "codex")
+
+    async def test_web_typed_confirm_stores_result_once_without_duplicate_user(self) -> None:
+        import queue
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from conveyor.web.web_chat import WebChatPort, run_web_chat
+        from handlers.session import get_recent_turns
+
+        sid = session_identity("web", "typed-chat", "web-console")
+        req = InboundMessage(channel="web", operator_id="web-console", chat_id="typed-chat", message_id="m1", text="删除 /tmp/x")
+        await run_web_chat(req, WebChatPort(queue.Queue(), self.settings, sid, prompt=req.text),
+                           self.settings, SimpleNamespace(name="pi"), req.text)
+        confirm = InboundMessage(channel="web", operator_id="web-console", chat_id="typed-chat", message_id="m2", text="确认")
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            await run_web_chat(confirm, WebChatPort(queue.Queue(), self.settings, sid, prompt=confirm.text),
+                               self.settings, SimpleNamespace(name="pi"), confirm.text)
+        rows = get_transcript_store(self.settings).messages(sid)
+        self.assertEqual([(r["role"], r["kind"], r["content"]) for r in rows], [
+            ("user", "chat", "删除 /tmp/x"),
+            ("assistant", "tool_approval", rows[1]["content"]),
+            ("user", "chat", "确认"),
+            ("assistant", "chat", "done"),
+        ])
+        turns = get_recent_turns(self.settings, confirm)
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["kind"], "codex")
+
+    async def test_telegram_approved_deletion_keeps_mirrored_transcript_rows(self) -> None:
+        from unittest.mock import patch
+        from channel.types import InboundMessage
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from conveyor.web.web_chat import CollectingPort
+        from handlers.session import get_recent_turns
+        from handlers.tools.confirm import create_pending
+        from handlers.tools.runner import execute_confirmed_result
+
+        pending = create_pending("pi.destructive_task", "删除 /tmp/x", "12345", "tg-chat", "telegram")
+        msg = InboundMessage(channel="telegram", operator_id="12345", chat_id="tg-chat", message_id="m1", text="确认")
+        with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value="ok"):
+            outcome = await execute_confirmed_result(msg, CollectingPort(), self.settings, pending.token)
+        self.assertEqual(outcome.status, "accepted")
+        self.assertTrue(outcome.executed)
+        rows = get_transcript_store(self.settings).messages(session_identity("telegram", "tg-chat", "12345"))
+        self.assertEqual([(r["role"], r["kind"], r["content"]) for r in rows], [
+            ("user", "codex", "删除 /tmp/x"),
+            ("assistant", "codex", "done"),
+        ])
         self.assertEqual(len(get_recent_turns(self.settings, msg)), 1)
 
     async def test_reject_still_works_while_the_lane_is_busy(self) -> None:

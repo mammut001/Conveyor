@@ -217,12 +217,19 @@ function formatDetailTime(value: unknown): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
+function reminderCancelSummary(item: Record<string, unknown>): string {
+  if (item.tool_name !== 'reminders.cancel') return ''
+  const summary = typeof item.summary === 'string' ? item.summary.trim() : ''
+  return summary.startsWith('取消提醒 #') ? summary : ''
+}
+
 /** Everything the API said that the row does not already show. */
 function otherDetails(item: Record<string, unknown>, withDraft: boolean): PendingDetail[] {
   const skip = new Set([
     'id', 'summary', 'created_at', 'g3_preview', 'g3_hash', 'g3_screenshot',
     'draft_hash', 'draft_card', 'save_only', 'repo_editable',
   ])
+  const cancelSummary = reminderCancelSummary(item)
   const details: PendingDetail[] = []
   const add = (label: string, text: string) => {
     if (!text.trim()) return
@@ -230,6 +237,10 @@ function otherDetails(item: Record<string, unknown>, withDraft: boolean): Pendin
   }
   for (const [name, value] of Object.entries(item)) {
     if (skip.has(name) || value == null || value === '') continue
+    if (name === 'arg' && cancelSummary) {
+      add('对象', cancelSummary.slice('取消提醒 '.length))
+      continue
+    }
     if (name === 'draft') {
       // A draft card shows every field as an editable input, so only list a plain draft here.
       const draft = asRecord(value)

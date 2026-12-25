@@ -348,6 +348,9 @@ def list_items(settings: Any, control: Any) -> list[dict[str, Any]]:
             pspec = get_personal_tool(action.tool_name)
             summary = pspec.summary if pspec else action.tool_name
             danger = personal_tool_danger(action.tool_name)
+        if action.tool_name == "reminders.cancel":
+            from personal_tools.reminders import cancel_summary
+            summary = cancel_summary(settings, action.operator_id, action.arg) or summary
         if action.tool_name in ("browser.read_webpage", "browser.browse_site"):
             danger = "external network access"
         if action.tool_name == "browser.browse_site":

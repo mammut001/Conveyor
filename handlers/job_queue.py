@@ -145,6 +145,25 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
         finally:
             conn.close()
 
+    def would_wait(self, msg: Any, runner: Any) -> bool:
+        """Whether a new job for msg would wait behind another conversation's job."""
+        lane = self._lane_for(msg, runner)
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT state, lane, channel, chat_id FROM queued_jobs "
+                "WHERE state IN ('queued', 'running')"
+            ).fetchall()
+        finally:
+            conn.close()
+        if any(row["channel"] == msg.channel and row["chat_id"] == msg.chat_id for row in rows):
+            return False
+        running = [row for row in rows if row["state"] == "running"]
+        if not running:
+            return False
+        busy_lanes = {str(row["lane"] or "default") for row in rows}
+        return len(running) >= self._parallel_limit() or lane in busy_lanes
+
     @property
     def has_running_job(self) -> bool:
         conn = self._get_conn()

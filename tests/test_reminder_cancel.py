@@ -249,10 +249,75 @@ class WebFlowTest(_Base):
         self.assertEqual(len(approvals), 1)
         self.assertEqual(approvals[0]["tool_name"], "reminders.cancel")
         self.assertEqual(approvals[0]["arg"], str(rid))
-        self.assertIn(f"取消提醒 #{rid}", approvals[0]["summary"])
+        expected = cancel_summary(self.settings, "web-console", str(rid))
+        self.assertEqual(approvals[0]["summary"], expected)
         job.assert_not_awaited()
         decider.assert_not_called()
         self.assertEqual(self.status(rid), "pending")
+
+    async def test_summary_is_carried_in_transcript_history_and_approval_inbox(self) -> None:
+        from conveyor.channels import approval_inbox
+        from conveyor.web.web_chat_history import build_history
+
+        rid = self.create("交房租")
+        expected = cancel_summary(self.settings, "web-console", str(rid))
+        events, _, _ = await self._web(f"取消提醒 {rid}")
+        token = next(d["id"] for e, d in events if e == "approval")
+
+        # Persisted metadata carries the summary.
+        store = get_transcript_store(self.settings)
+        sid = session_identity("web", "c1", "web-console")
+        prompt_row = next(r for r in store.messages(sid) if r["kind"] == "tool_approval")
+        self.assertEqual(prompt_row["metadata"]["summary"], expected)
+
+        # Pending history after reload carries the summary.
+        hist_pending = build_history({"messages": store.messages(sid)})
+        appr_pending = next(m["approval"] for m in hist_pending if m.get("approval"))
+        self.assertEqual(appr_pending["status"], "pending")
+        self.assertEqual(appr_pending["summary"], expected)
+
+        # Approval inbox (待处理 page) carries the summary.
+        inbox_items = approval_inbox.list_items(
+            self.settings, SimpleNamespace(list_approvals=lambda: []),
+        )
+        inbox_row = next(it for it in inbox_items if it["id"] == token)
+        self.assertEqual(inbox_row["summary"], expected)
+
+        # Resolved history after 批准 carries the summary.
+        pending = get_pending_for_context("web-console", "c1", "web")
+        await decide_tool_approval(pending, True, self.settings)
+        hist_done = build_history({"messages": store.messages(sid)})
+        appr_done = next(m["approval"] for m in hist_done if m.get("approval"))
+        self.assertEqual(appr_done["status"], "approved")
+        self.assertEqual(appr_done["summary"], expected)
+
+    async def test_legacy_card_without_summary_and_other_tools_omit_summary(self) -> None:
+        from conveyor.web.web_chat_history import build_history
+
+        legacy = {
+            "role": "assistant", "content": "⚠️ 危险操作需确认", "kind": "tool_approval", "created_at": "",
+            "metadata": {"approval_id": "old-tok", "tool_name": "reminders.cancel", "arg": "8"},
+        }
+        other = {
+            "role": "assistant", "content": "⚠️ 危险操作需确认", "kind": "tool_approval", "created_at": "",
+            "metadata": {
+                "approval_id": "oth-tok", "tool_name": "pi.destructive_task",
+                "arg": "/tmp/x", "summary": "should not leak",
+            },
+        }
+        hist = build_history({"messages": [legacy, other]})
+        self.assertNotIn("summary", hist[0]["approval"])
+        self.assertNotIn("summary", hist[1]["approval"])
+
+    async def test_non_reminder_tool_approval_metadata_omits_summary(self) -> None:
+        q: queue.Queue = queue.Queue()
+        msg = InboundMessage(channel="web", operator_id="web-console", chat_id="c2", message_id="m1", text="删除 /srv/a")
+        port = WebChatPort(q, self.settings, "web:web-console:c2", prompt=msg.text)
+        await run_web_chat(msg, port, self.settings, SimpleNamespace(name="pi"), msg.text)
+        sid = session_identity("web", "c2", "web-console")
+        prompt_row = next(r for r in get_transcript_store(self.settings).messages(sid) if r["kind"] == "tool_approval")
+        self.assertEqual(prompt_row["metadata"]["tool_name"], "pi.destructive_task")
+        self.assertNotIn("summary", prompt_row["metadata"])
 
     async def test_text_form_raises_card_for_the_single_match(self) -> None:
         rid = self.create("明天早上8点 交房租")

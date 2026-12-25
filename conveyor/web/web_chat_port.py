@@ -217,9 +217,13 @@ class WebChatPort(OutboundPort):
                     summary = line[len("说明:"):].strip()
                     break
             if not summary and pending:
-                from handlers.tools.registry import get_tool
-                spec = get_tool(pending.tool_name)
-                summary = spec.summary if spec else pending.tool_name
+                if pending.tool_name == "reminders.cancel":
+                    from personal_tools.reminders import cancel_summary
+                    summary = cancel_summary(self.settings, pending.operator_id, pending.arg) or ""
+                if not summary:
+                    from handlers.tools.registry import get_tool
+                    spec = get_tool(pending.tool_name)
+                    summary = spec.summary if spec else pending.tool_name
 
             expires_in = int(_CONFIRM_TTL_SECONDS)
             if pending:
@@ -234,9 +238,12 @@ class WebChatPort(OutboundPort):
                 "text": text,
                 "expires_in_seconds": expires_in,
             })
+            metadata: dict[str, Any] = {"approval_id": token, "tool_name": tool_name, "arg": arg}
+            if tool_name == "reminders.cancel" and summary.startswith("取消提醒 #"):
+                metadata["summary"] = summary
             self._persist_turn(
                 msg, text, kind="tool_approval",
-                metadata={"approval_id": token, "tool_name": tool_name, "arg": arg},
+                metadata=metadata,
             )
             return "web-chat-approval"
 

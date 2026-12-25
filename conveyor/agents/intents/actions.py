@@ -107,6 +107,33 @@ def _resolve_session_identity(
     return None
 
 
+def card_context_text(text: str, card: dict[str, Any] | None, channel: str = "") -> str:
+    """Prefix unpressed card options so prompt truncation still keeps them."""
+    if card is None:
+        return text
+    labels = [
+        str(b.get("label") or "")
+        for b in (card.get("buttons") or [])
+        if isinstance(b, dict) and b.get("action") not in _NAVIGATION_ONLY_ACTIONS
+    ]
+    labels = [label for label in labels if label.strip()]
+    if not labels:
+        return text
+    if channel == "feishu":
+        joined = " / ".join(f"{index}. {label}" for index, label in enumerate(labels, start=1))
+    else:
+        joined = " / ".join(labels)
+    if len(joined) > 80:
+        joined = joined[:79] + "…"
+    if channel == "feishu":
+        return f"[已发数字选项，还没选：{joined}；发别的话后这些选项失效]\n{text}"
+    return f"[已发按钮卡，还没点：{joined}]\n{text}"
+
+
+def format_phone_prefill(text: str) -> str:
+    return f"把这句话补全再发给我：{text.strip()}"
+
+
 def _record_action_turn(
     server: Any,
     settings: Any,
@@ -118,23 +145,21 @@ def _record_action_turn(
     follow_up_text: str,
     client_action: dict[str, Any] | None,
     failed: bool,
+    msg: Any = None,
+    mirror_transcript: bool = False,
+    transcript_text: str | None = None,
 ) -> None:
-    if failed or action in _PREFILL_ONLY_ACTIONS:
-        return
-    if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
-        return
-    identity = _resolve_session_identity(server, settings, session_id)
-    if identity is None:
-        return
-    channel, operator_id, source_chat_id = identity
-    if source_chat_id.startswith("supwt-"):
-        return
-    assistant_text = follow_up_text if follow_up_text.strip() else outcome
-    if not assistant_text:
-        return
-    try:
+    plain_text: str | None = None
+    if msg is None:
+        if failed or action in _PREFILL_ONLY_ACTIONS:
+            return
+        if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
+            return
+        identity = _resolve_session_identity(server, settings, session_id)
+        if identity is None:
+            return
+        channel, operator_id, source_chat_id = identity
         from channel.types import InboundMessage
-        from handlers.session import append_turn
 
         msg = InboundMessage(
             channel=channel,
@@ -144,16 +169,28 @@ def _record_action_turn(
             text="",
             chat_type="p2p",
         )
-        append_turn(
-            settings,
-            msg,
-            f"点击「{label}」",
-            assistant_text,
-            kind="action_card",
-            mirror_transcript=False,
-        )
-    except Exception:
-        logger.debug("Failed to record chat action turn in session context", exc_info=True)
+        mirror_transcript = False
+        assistant_text = follow_up_text if follow_up_text.strip() else outcome
+    elif follow_up_text.strip():
+        assistant_text = follow_up_text
+        plain_text = transcript_text
+    elif isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
+        assistant_text = format_phone_prefill(str(client_action.get("text") or ""))
+    else:
+        assistant_text = outcome
+    if not assistant_text:
+        return
+    from handlers.session import record_side_turn
+
+    record_side_turn(
+        settings,
+        msg,
+        f"点击「{label}」",
+        assistant_text,
+        kind="action_card",
+        mirror_transcript=mirror_transcript,
+        transcript_text=plain_text,
+    )
 
 
 def _resolve_merge_branches(
@@ -398,6 +435,9 @@ def execute_action(
     server: Any,
     settings: Any,
     action_id: str,
+    *,
+    msg: Any = None,
+    mirror_transcript: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Atomically claim and execute a server-stored action button by ID.
 
@@ -508,7 +548,13 @@ def execute_action(
 
     follow_up_msg = None
     if follow_up_text:
-        follow_up_msg = _persist_follow_up_message(settings, session_id, follow_up_text, follow_up_card)
+        # Phone passes msg and mirrors via record_side_turn; avoid writing a stray two-part session row.
+        follow_up_msg = _persist_follow_up_message(
+            settings,
+            "" if msg is not None else session_id,
+            follow_up_text,
+            follow_up_card,
+        )
     if deferred_report_goal is not None:
         goals_mod.post_finish_report(settings, deferred_report_goal)
 
@@ -520,6 +566,11 @@ def execute_action(
             and follow_up_card is None
         )
     )
+    recorded_follow_up = (
+        card_context_text(follow_up_text, follow_up_card, msg.channel)
+        if msg is not None
+        else follow_up_text
+    )
     _record_action_turn(
         server,
         settings,
@@ -527,9 +578,12 @@ def execute_action(
         action=action,
         label=str(btn["label"]),
         outcome=outcome,
-        follow_up_text=follow_up_text,
+        follow_up_text=recorded_follow_up,
+        transcript_text=follow_up_text if msg is not None else None,
         client_action=client_action,
         failed=failed,
+        msg=msg,
+        mirror_transcript=mirror_transcript,
     )
 
     resp: dict[str, Any] = {
