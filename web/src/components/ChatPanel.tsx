@@ -1,4 +1,5 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
@@ -119,8 +120,14 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   const pending = activeHandoff && (activeHandoff.ownerId === panelId || arrivalId !== undefined)
     ? activeHandoff
     : null;
+  // useSyncExternalStore subscribes after paint; bump locally so early keys re-render.
+  const [, bumpHandoff] = useReducer((count: number) => count + 1, 0);
+  const setPendingText = useCallback((text: string) => {
+    setNewConversationText(text);
+    bumpHandoff();
+  }, []);
   const composerText = pending ? pending.text : input;
-  const setComposerText = pending ? setNewConversationText : setInput;
+  const setComposerText = pending ? setPendingText : setInput;
 
   const fillComposer = useCallback((text: string) => {
     setComposerText(text);
@@ -712,6 +719,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       e?.preventDefault();
       if (pending.text.trim() && pending.text.length <= MAX_LENGTH) {
         queueNewConversationSend();
+        bumpHandoff();
       }
       return;
     }
@@ -719,38 +727,42 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   };
 
   const pendingWaitId = pending && pending.sessionId !== agentSessionId ? pending.id : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pendingWaitId === undefined || !active || touchKeyboard) return;
     textareaRef.current?.focus();
   }, [pendingWaitId, active, touchKeyboard]);
 
+  useLayoutEffect(() => {
+    if (arrivalId === undefined || touchKeyboard) return;
+    const activeEl = document.activeElement;
+    const inEditable = activeEl instanceof HTMLElement
+      && (activeEl.matches('input, textarea') || activeEl.isContentEditable);
+    const node = textareaRef.current;
+    if (node && !inEditable) {
+      node.focus();
+      const end = node.value.length;
+      node.setSelectionRange(end, end);
+    }
+  }, [arrivalId, touchKeyboard]);
+
   useEffect(() => {
     if (arrivalId === undefined) return;
-    if (!touchKeyboard) {
-      const activeEl = document.activeElement;
-      const inEditable = activeEl instanceof HTMLElement
-        && (activeEl.matches('input, textarea') || activeEl.isContentEditable);
-      const node = textareaRef.current;
-      if (node && !inEditable) {
-        node.focus();
-        const end = node.value.length;
-        node.setSelectionRange(end, end);
-      }
-    }
     // Delay take by one tick so StrictMode cleanup can cancel the first pass.
     const timer = window.setTimeout(() => {
-      const taken = takeNewConversation(arrivalId);
-      if (!taken) return;
-      const text = taken.text.trim();
-      const mentionsKnown = Boolean(findMentionedAgent(text, mentionAgentsRef.current));
-      if (taken.send && text && !mentionsKnown) {
-        void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
-      } else if (taken.text) {
-        appendInput(taken.text);
-      }
+      flushSync(() => {
+        const taken = takeNewConversation(arrivalId);
+        if (!taken) return;
+        const text = taken.text.trim();
+        const mentionsKnown = Boolean(findMentionedAgent(text, mentionAgentsRef.current));
+        if (taken.send && text && !mentionsKnown) {
+          void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
+        } else if (taken.text) {
+          appendInput(taken.text);
+        }
+      });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [arrivalId, touchKeyboard, appendInput]);
+  }, [arrivalId, appendInput]);
 
   const failedId = !discussionOnly && handoff?.failed && handoff.ownerId === panelId ? handoff.id : undefined;
   useEffect(() => {
