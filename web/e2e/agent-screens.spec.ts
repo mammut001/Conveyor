@@ -685,6 +685,39 @@ test('leading mention of a known assistant fills the composer without auto-sendi
   expect(chatRequests).toHaveLength(0)
 })
 
+test('fast typing straight through the new conversation switch keeps every character', async ({ browser }) => {
+  const text = 'The quick brown fox jumps over the lazy dog and keeps typing!!'
+  expect(text).toHaveLength(62)
+  for (const releaseMs of [28, 34, 40, 46, 52]) {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    try {
+      const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+      await openMenuAndPickBeta()
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        releaseCreate()
+      }
+      const timer = setTimeout(release, releaseMs)
+      try {
+        await page.keyboard.type(text, { delay: 4 })
+        release()
+        await page.keyboard.press('Enter')
+      } finally {
+        clearTimeout(timer)
+      }
+      await expect.poll(() => chatRequests.length).toBe(1)
+      expect(chatRequests[0]).toEqual({ message: text, session_id: fresh.session_id })
+      await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })).toHaveValue('')
+    } finally {
+      await context.close()
+    }
+  }
+})
+
 test.describe('touch phone new conversation', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
