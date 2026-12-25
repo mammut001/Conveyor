@@ -20,7 +20,7 @@ from conveyor.web.web_chat_port import WebChatPort
 from handlers.busy_chat import answer_if_busy, is_light_message
 from handlers.dispatch import dispatch
 from handlers.job_queue import JobQueue, QueueJobState
-from handlers.session import append_turn, build_context_prompt
+from handlers.session import append_turn, build_context_prompt, session_path
 from runner import CodexRunner
 from runner.chat_client import ChatConfig, ChatError
 
@@ -530,11 +530,12 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
             "等你确认：在待处理里批准后才会写进项目。",
             "已拒绝这次操作",
         ]
-        for idx, prev_assistant in enumerate(prev_turns):
+        for prev_assistant in prev_turns:
             with self.subTest(prev=prev_assistant):
                 self._reset_queued_except(running_id)
-                chat_id = f"agent-g2-{idx}"
+                chat_id = agents.chat_id_for(self.agent_b["id"])
                 msg = _msg("谢谢", chat_id=chat_id)
+                session_path(self.settings, msg).unlink(missing_ok=True)
                 append_turn(self.settings, msg, "prev", prev_assistant, kind="chat", mirror_transcript=False)
                 with (
                     mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
@@ -622,8 +623,9 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(guard="action_claim", surface=surface, reply=reply_text):
                     self._reset_queued_except(running_id)
                     if surface == "web":
-                        chat_id = "agent-g4-web"
+                        chat_id = agents.chat_id_for(self.agent_b["id"])
                         msg = _msg("你好", chat_id=chat_id)
+                        session_path(self.settings, msg).unlink(missing_ok=True)
                         durable = session_identity("web", chat_id, "web-console")
                         event_q = std_queue.Queue()
                         port = WebChatPort(event_q, self.settings, durable, prompt="你好")
@@ -659,6 +661,33 @@ class BusyChatFlowTests(unittest.IsolatedAsyncioTestCase):
                     queued = [r for r in self._rows() if r[0] != running_id]
                     self.assertEqual(len(queued), 1)
                     self.assertEqual(queued[0][1], QueueJobState.QUEUED.value)
+
+    async def test_unknown_assistant_greeting_denied_when_agent_context_on(self) -> None:
+        running_id = await self._start_job_for_a()
+        chat_id = "agent-unknown"
+        durable = session_identity("web", chat_id, "web-console")
+        msg = _msg("你好", chat_id=chat_id)
+        event_q: std_queue.Queue = std_queue.Queue()
+        port = WebChatPort(event_q, self.settings, durable, prompt="你好")
+
+        with (
+            mock.patch.dict("os.environ", {"CONVEYOR_NAMED_AGENTS": "1", "CONVEYOR_AGENT_CONTEXT": "1"}),
+            mock.patch("handlers.job_queue.get_job_queue", return_value=self.queue),
+            mock.patch("runner.chat_client.config_from_settings", return_value=self._chat_cfg()),
+            mock.patch("runner.chat_client.complete_chat", new_callable=mock.AsyncMock) as mock_chat,
+            mock.patch("handlers.jobs.handle_codex_job", new_callable=mock.AsyncMock) as mock_job,
+        ):
+            await run_web_chat(msg, port, self.settings, self.runner, "你好")
+            with self.assertLogs("handlers.busy_chat", level="WARNING"):
+                out = await answer_if_busy(msg, self.settings, self.runner, "你好")
+
+        mock_chat.assert_not_awaited()
+        mock_job.assert_not_awaited()
+        self.assertIsNone(out)
+        events = _drain_events(event_q)
+        messages = [data["text"] for name, data in events if name == "message"]
+        self.assertEqual(messages, ["agent identity denied"])
+        self.assertEqual(self._rows(), [(running_id, QueueJobState.RUNNING.value, "long task")])
 
 
 if __name__ == "__main__":
