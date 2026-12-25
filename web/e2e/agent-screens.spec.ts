@@ -370,6 +370,75 @@ test('enter after new conversation switches sends without clicking', async ({ pa
   expect(chatRequests[0]).toEqual({ message: 'Send after switch', session_id: fresh.session_id })
 })
 
+test('enter as the new conversation textarea gets focus sends carried text', async ({ page }) => {
+  const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Send on focus')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as { __gap?: { hits: number; value: string } }
+    state.__gap = { hits: 0, value: '' }
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLTextAreaElement)) return
+      if (target === owner || target.getAttribute('aria-label') !== '给 Beta 发消息') return
+      document.removeEventListener('focus', onFocus, true)
+      state.__gap = { hits: 1, value: target.value }
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    }
+    document.addEventListener('focus', onFocus, true)
+  })
+  releaseCreate()
+  await expect.poll(() => chatRequests.length).toBe(1)
+  expect(chatRequests[0]).toEqual({ message: 'Send on focus', session_id: fresh.session_id })
+  const gap = await page.evaluate(() => (window as unknown as { __gap?: { hits: number; value: string } }).__gap)
+  expect(gap).toEqual({ hits: 1, value: 'Send on focus' })
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+})
+
+test('typing as the new conversation textarea gets focus keeps carried text and caret', async ({ page }) => {
+  const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Carry text')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as {
+      __gap?: { hits: number; value: string; start: number; end: number; voiceDisabled: boolean }
+    }
+    state.__gap = { hits: 0, value: '', start: -1, end: -1, voiceDisabled: false }
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLTextAreaElement)) return
+      if (target === owner || target.getAttribute('aria-label') !== '给 Beta 发消息') return
+      document.removeEventListener('focus', onFocus, true)
+      queueMicrotask(() => {
+        const mic = target.closest('form')?.querySelector<HTMLButtonElement>('button[aria-label="语音输入"]')
+        state.__gap = {
+          hits: 1,
+          value: target.value,
+          start: target.selectionStart,
+          end: target.selectionEnd,
+          voiceDisabled: Boolean(mic?.disabled),
+        }
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        setter?.call(target, `${target.value}!`)
+        target.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    document.addEventListener('focus', onFocus, true)
+  })
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('Carry text!')
+  await expect(input).toBeFocused()
+  expect(chatRequests).toHaveLength(0)
+  const gap = await page.evaluate(() => (
+    window as unknown as { __gap?: { hits: number; value: string; start: number; end: number; voiceDisabled: boolean } }
+  ).__gap)
+  expect(gap).toEqual({ hits: 1, value: 'Carry text', start: 10, end: 10, voiceDisabled: true })
+})
+
 test('editing after queued enter cancels auto send', async ({ page }) => {
   const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })

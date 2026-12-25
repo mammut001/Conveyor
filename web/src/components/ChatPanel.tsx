@@ -110,7 +110,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     return registerNewConversationPanel(panelId, agentSessionId, () => activeRef.current, appendInput);
   }, [discussionOnly, panelId, agentSessionId, appendInput]);
   const handoff = useNewConversation();
-  const pending = !discussionOnly && handoff && !handoff.failed && handoff.ownerId === panelId ? handoff : null;
+  const activeHandoff = !discussionOnly && handoff && !handoff.failed ? handoff : null;
+  const arrivalId = activeHandoff && activeHandoff.ownerId !== undefined
+    && activeHandoff.sessionId !== undefined
+    && activeHandoff.sessionId === agentSessionId
+    ? activeHandoff.id
+    : undefined;
+  const pending = activeHandoff && (activeHandoff.ownerId === panelId || arrivalId !== undefined)
+    ? activeHandoff
+    : null;
   const composerText = pending ? pending.text : input;
   const setComposerText = pending ? setNewConversationText : setInput;
 
@@ -716,11 +724,6 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     textareaRef.current?.focus();
   }, [pendingWaitId, active, touchKeyboard]);
 
-  const arrivalId = !discussionOnly && handoff && !handoff.failed
-    && handoff.ownerId !== undefined
-    && handoff.sessionId === agentSessionId
-    ? handoff.id
-    : undefined;
   useEffect(() => {
     if (arrivalId === undefined) return;
     if (!touchKeyboard) {
@@ -743,11 +746,11 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       if (taken.send && text && !mentionsKnown) {
         void handleSendRef.current(undefined, undefined, undefined, { overrideText: text });
       } else if (taken.text) {
-        setInput(cur => taken.text + cur);
+        appendInput(taken.text);
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [arrivalId, touchKeyboard]);
+  }, [arrivalId, touchKeyboard, appendInput]);
 
   const failedId = !discussionOnly && handoff?.failed && handoff.ownerId === panelId ? handoff.id : undefined;
   useEffect(() => {
