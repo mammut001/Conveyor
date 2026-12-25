@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
@@ -719,24 +719,26 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
   };
 
   const pendingWaitId = pending && pending.sessionId !== agentSessionId ? pending.id : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pendingWaitId === undefined || !active || touchKeyboard) return;
     textareaRef.current?.focus();
   }, [pendingWaitId, active, touchKeyboard]);
 
+  useLayoutEffect(() => {
+    if (arrivalId === undefined || touchKeyboard) return;
+    const activeEl = document.activeElement;
+    const inEditable = activeEl instanceof HTMLElement
+      && (activeEl.matches('input, textarea') || activeEl.isContentEditable);
+    const node = textareaRef.current;
+    if (node && !inEditable) {
+      node.focus();
+      const end = node.value.length;
+      node.setSelectionRange(end, end);
+    }
+  }, [arrivalId, touchKeyboard]);
+
   useEffect(() => {
     if (arrivalId === undefined) return;
-    if (!touchKeyboard) {
-      const activeEl = document.activeElement;
-      const inEditable = activeEl instanceof HTMLElement
-        && (activeEl.matches('input, textarea') || activeEl.isContentEditable);
-      const node = textareaRef.current;
-      if (node && !inEditable) {
-        node.focus();
-        const end = node.value.length;
-        node.setSelectionRange(end, end);
-      }
-    }
     // Delay take by one tick so StrictMode cleanup can cancel the first pass.
     const timer = window.setTimeout(() => {
       const taken = takeNewConversation(arrivalId);
@@ -750,7 +752,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [arrivalId, touchKeyboard, appendInput]);
+  }, [arrivalId, appendInput]);
 
   const failedId = !discussionOnly && handoff?.failed && handoff.ownerId === panelId ? handoff.id : undefined;
   useEffect(() => {

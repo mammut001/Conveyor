@@ -439,6 +439,43 @@ test('typing as the new conversation textarea gets focus keeps carried text and 
   expect(gap).toEqual({ hits: 1, value: 'Carry text', start: 10, end: 10, voiceDisabled: true })
 })
 
+test('new conversation textarea is already activeElement at the commit observer microtask', async ({ page }) => {
+  const { releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Keep focus')
+  await expect(input).toHaveValue('Keep focus')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as {
+      __firstMoment?: { found: boolean; isActive: boolean; value: string; start: number; end: number }
+    }
+    state.__firstMoment = { found: false, isActive: false, value: '', start: -1, end: -1 }
+    const observer = new MutationObserver(() => {
+      const next = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="给 Beta 发消息"]')
+      if (!next || next === owner) return
+      observer.disconnect()
+      state.__firstMoment = {
+        found: true,
+        isActive: document.activeElement === next,
+        value: next.value,
+        start: next.selectionStart,
+        end: next.selectionEnd,
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('Keep focus')
+  const firstMoment = await page.evaluate(() => (
+    window as unknown as {
+      __firstMoment?: { found: boolean; isActive: boolean; value: string; start: number; end: number }
+    }
+  ).__firstMoment)
+  expect(firstMoment).toEqual({ found: true, isActive: true, value: 'Keep focus', start: 10, end: 10 })
+})
+
 test('editing after queued enter cancels auto send', async ({ page }) => {
   const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
