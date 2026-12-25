@@ -362,23 +362,23 @@ class DeleteChatFlowTests(unittest.TestCase):
         runs: int = 3,
         floor: float = 0.001,
         max_ratio: float = 9.0,
-        ceiling: float = 5.0,
+        ceiling: float = 2.0,
     ) -> None:
         import time
 
-        def best_cpu(text: str) -> float:
+        def best_cpu(text: str, size: str) -> float:
             best = float("inf")
             for _ in range(runs):
                 t0 = time.process_time()
                 self.assertFalse(fn(text))
                 elapsed = time.process_time() - t0
+                self.assertLess(elapsed, ceiling, f"{name} took {elapsed:.3f}s CPU at {size}")
                 if elapsed < best:
                     best = elapsed
             return best
 
-        small = best_cpu(make_input(n))
-        large = best_cpu(make_input(4 * n))
-        self.assertLess(large, ceiling, f"{name} took {large:.3f}s CPU at 4n")
+        small = best_cpu(make_input(n), "n")
+        large = best_cpu(make_input(4 * n), "4n")
         ratio = large / max(small, floor)
         self.assertLess(
             ratio,
@@ -388,8 +388,8 @@ class DeleteChatFlowTests(unittest.TestCase):
 
     def test_destructive_regex_stays_linear_on_adversarial_inputs(self) -> None:
         cases = (
-            ("srv_spaces", lambda n: "看看 /srv/data" + " " * n + "x", 20000),
-            ("this_spaces", lambda n: "/a 这个" + " " * n + "x", 20000),
+            ("srv_spaces", lambda n: "看看 /srv/data" + " " * n + "x", 5000),
+            ("this_spaces", lambda n: "/a 这个" + " " * n + "x", 5000),
             ("padded_lines", lambda n: "\n".join("/srv/data/file.txt".ljust(200) for _ in range(n)), 200),
             ("many_du", lambda n: "/a" + "都" * n, 5000),
             ("repeat_20kb", lambda n: "/srv/a/b " * n, 2500),
