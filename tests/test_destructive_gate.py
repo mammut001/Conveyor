@@ -352,22 +352,61 @@ class DeleteChatFlowTests(unittest.TestCase):
         self.assertNotIn("「删除 <full path>」", confirmed)
         self.assertNotIn("「确认删除」", confirmed)
 
-    def test_destructive_regex_stays_linear_on_adversarial_inputs(self) -> None:
+    def _assert_scales_subquadratically(
+        self,
+        name: str,
+        fn,
+        make_input,
+        n: int,
+        *,
+        runs: int = 3,
+        floor: float = 0.001,
+        max_ratio: float = 9.0,
+        ceiling: float = 5.0,
+    ) -> None:
         import time
 
-        cases = (
-            ("srv_spaces", "看看 /srv/data" + " " * 5000 + "x"),
-            ("this_spaces", "/a 这个" + " " * 5000 + "x"),
-            ("padded_lines", "\n".join("/srv/data/file.txt".ljust(200) for _ in range(200))),
-            ("many_du", "/a" + "都" * 5000),
-            ("repeat_20kb", "/srv/a/b " * 2500),
+        def best_cpu(text: str) -> float:
+            best = float("inf")
+            for _ in range(runs):
+                t0 = time.process_time()
+                self.assertFalse(fn(text))
+                elapsed = time.process_time() - t0
+                if elapsed < best:
+                    best = elapsed
+            return best
+
+        small = best_cpu(make_input(n))
+        large = best_cpu(make_input(4 * n))
+        self.assertLess(large, ceiling, f"{name} took {large:.3f}s CPU at 4n")
+        ratio = large / max(small, floor)
+        self.assertLess(
+            ratio,
+            max_ratio,
+            f"{name} grew {ratio:.1f}x ({small:.4f}s -> {large:.4f}s CPU)",
         )
-        for name, text in cases:
+
+    def test_destructive_regex_stays_linear_on_adversarial_inputs(self) -> None:
+        cases = (
+            ("srv_spaces", lambda n: "看看 /srv/data" + " " * n + "x", 20000),
+            ("this_spaces", lambda n: "/a 这个" + " " * n + "x", 20000),
+            ("padded_lines", lambda n: "\n".join("/srv/data/file.txt".ljust(200) for _ in range(n)), 200),
+            ("many_du", lambda n: "/a" + "都" * n, 5000),
+            ("repeat_20kb", lambda n: "/srv/a/b " * n, 2500),
+        )
+        for name, make_input, n in cases:
             with self.subTest(name=name):
-                t0 = time.perf_counter()
-                self.assertFalse(is_destructive_request(text))
-                elapsed = time.perf_counter() - t0
-                self.assertLess(elapsed, 0.2, f"{name} took {elapsed:.3f}s")
+                self._assert_scales_subquadratically(name, is_destructive_request, make_input, n)
+
+    def test_scaling_helper_catches_quadratic_regex(self) -> None:
+        import re
+
+        # Anchored double quantifier fails in O(n^2) steps without exponential blow-up.
+        pattern = re.compile(r"^a+a+!")
+        with self.assertRaisesRegex(AssertionError, r"grew "):
+            self._assert_scales_subquadratically(
+                "quadratic", pattern.match, lambda n: "a" * n, 2500
+            )
 
 
 class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
