@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -224,6 +229,41 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
                        ("orphan", "parent", "user", "telegram", "chat", "goal", "running", 1))
         subagents.reconcile(self.settings, force=True)
         self.assertEqual(subagents.status(self.settings, "orphan")["status"], "interrupted")
+
+    async def test_start_of_another_process_keeps_running_children(self):
+        def add(identifier: str, pid: int, age: float) -> None:
+            with subagents._connect(self.settings) as db:
+                db.execute("INSERT INTO children (id,parent,operator,channel,chat_id,goal,status,created_at,owner_pid) "
+                           "VALUES (?,?,?,?,?,?,?,?,?)",
+                           (identifier, "parent", "user", "telegram", "chat", "goal", "running", time.time() - age, pid))
+
+        owner = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        try:
+            add("alive", owner.pid, 5)
+            add("too-old", owner.pid, 3600)
+            add("same-pid", os.getpid(), 5)
+            subagents.reconcile(self.settings, force=True)
+            self.assertEqual(subagents.status(self.settings, "alive")["status"], "running")
+            self.assertEqual(subagents.status(self.settings, "too-old")["status"], "interrupted")
+            self.assertEqual(subagents.status(self.settings, "same-pid")["status"], "interrupted")
+        finally:
+            owner.communicate(b"\n", timeout=30)
+        subagents.reconcile(self.settings, force=True)
+        self.assertEqual(subagents.status(self.settings, "alive")["status"], "interrupted")
+
+    async def test_child_records_its_process_in_a_database_from_an_older_version(self):
+        path = Path(self.settings.codex_memory_root) / "subagents.db"
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute("""CREATE TABLE children (
+                id TEXT PRIMARY KEY, parent TEXT NOT NULL, operator TEXT NOT NULL,
+                channel TEXT NOT NULL, chat_id TEXT NOT NULL, goal TEXT NOT NULL,
+                status TEXT NOT NULL, created_at REAL NOT NULL, started_at REAL,
+                finished_at REAL, result_summary TEXT NOT NULL DEFAULT '')""")
+        with patch("conveyor.agents.subagents.complete_chat", new=AsyncMock(return_value={"content": "done"})):
+            child = await self.spawn()
+            self.assertEqual((await self.wait_done(child["id"]))["status"], "completed")
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT owner_pid FROM children").fetchall(), [(os.getpid(),)])
 
     async def test_flag_off_no_database_or_schemas(self):
         with patch.dict(os.environ, {"CONVEYOR_SUBAGENTS": "0"}):

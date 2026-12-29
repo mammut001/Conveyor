@@ -196,9 +196,9 @@ async def spawn(settings: Any, *, goal: str, tools_subset: list[str], msg: Any,
         if len(_RUNNING) >= _limit(settings, "background_subagents_max", 3, 1, 32):
             raise ValueError("subagent concurrency cap reached")
         with _connect(settings) as db:
-            db.execute("INSERT INTO children (id,parent,operator,channel,chat_id,goal,status,created_at)"
-                       " VALUES (?,?,?,?,?,?,?,?)",
-                       (identifier, parent, *owner, goal.strip(), "queued", time.time()))
+            db.execute("INSERT INTO children (id,parent,operator,channel,chat_id,goal,status,created_at,owner_pid)"
+                       " VALUES (?,?,?,?,?,?,?,?,?)",
+                       (identifier, parent, *owner, goal.strip(), "queued", time.time(), os.getpid()))
         loop = asyncio.get_running_loop()
         task = loop.create_task(_run_child(settings, identifier, goal.strip(), tools_subset,
                                            [parent_tools[t] for t in tools_subset], msg, port, config, tools))
