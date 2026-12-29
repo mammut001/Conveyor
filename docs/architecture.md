@@ -77,7 +77,7 @@ Telegram                            Feishu                 Web browser
 | 层 | 禁止 |
 |---|------|
 | `runner/`、`handlers/` | `telegram`、`lark_oapi` |
-| `channel/*.py` | `handlers`、业务命令逻辑（只用对应 SDK 和 `channel.types`） |
+| `channel/*.py` | `handlers`、业务命令逻辑（只用对应 SDK、`channel.*` 和 `conveyor.core`） |
 | `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | 直接调 `runner`（除 wire-up） |
 
 ---

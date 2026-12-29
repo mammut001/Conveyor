@@ -82,7 +82,7 @@ A module may import only its own layer and lower ones, also inside functions. Th
 | Layer | Forbidden |
 |---|---|
 | `runner/`, `handlers/` | `telegram`, `lark_oapi` |
-| `channel/*.py` | `handlers`, business command logic (only its own SDK and `channel.types`) |
+| `channel/*.py` | `handlers`, business command logic (only its own SDK, `channel.*` and `conveyor.core`) |
 | `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | direct `runner` (except wire-up) |
 
 ---

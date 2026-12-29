@@ -16,7 +16,7 @@ from typing import Any
 from conveyor.core.config import Settings
 from conveyor.core.redaction import redact_text, truncate
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("handlers.tools.audit")
 
 AUDIT_FILENAME = "tools.log"
 PREVIEW_LIMIT = 400

@@ -71,6 +71,23 @@ ALLOWED_OLD_PATHS = {
     ("conveyor.entrypoints.web_console", "conveyor.web.web_push"),
 }
 
+# Product code that uses a file of scripts/. Those files have no layer and may
+# import anything, so a new one has to be looked at and listed here.
+ALLOWED_SCRIPTS = {
+    # Sends a plain Telegram message from a timer, without the bot process.
+    ("conveyor.automation.routines", "scripts.telegram_api"),
+    ("handlers.jobs", "scripts.telegram_api"),
+    ("personal_tools.briefing", "scripts.telegram_api"),
+    ("personal_tools.sentry", "scripts.telegram_api"),
+    ("personal_tools.topic_watch", "scripts.telegram_api"),
+    ("handlers.tools.executors", "scripts.scheduler_probe"),
+    # The report commands show the output of the operator scripts.
+    *(("handlers.command_groups.host_reports", f"scripts.{name}") for name in (
+        "auto_maintain", "diagnostics", "doctor", "edit_harness", "harness_common",
+        "health_snapshot", "job_audit", "log_summary", "metadata_report",
+        "metrics_report", "rate_limit_report", "security_audit", "smoke")),
+}
+
 ALONE_MODULES = (
     "conveyor.browser.browser_g3_approval_gate",
     "conveyor.browser.browser_g3_reconciliation",
@@ -188,6 +205,19 @@ def _imports() -> dict[tuple[str, str], tuple[int, bool]]:
     return found
 
 
+@functools.lru_cache(maxsize=None)
+def _script_imports() -> dict[tuple[str, str], int]:
+    """(importing module, module of scripts/) -> line."""
+    found: dict[tuple[str, str], int] = {}
+    for module, path in _product_modules().items():
+        package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            for name in _named_modules(node, package):
+                if name == "scripts" or name.startswith("scripts."):
+                    found.setdefault((module, ".".join(name.split(".")[:2])), node.lineno)
+    return found
+
+
 def _layer(module: str) -> int | None:
     """Position in LAYERS of the longest prefix that covers `module`."""
     best, level = "", None
@@ -261,6 +291,14 @@ class ImportLayerTests(unittest.TestCase):
         self.assertEqual(sorted(ALLOWED_OLD_PATHS - set(old)), [],
                          "these imports are gone: delete them from ALLOWED_OLD_PATHS")
 
+    def test_product_code_uses_only_the_listed_scripts(self) -> None:
+        found = _script_imports()
+        new = [f"{_where(edge[0])}:{line} imports {edge[1]}"
+               for edge, line in sorted(found.items()) if edge not in ALLOWED_SCRIPTS]
+        self.assertEqual(new, [], "scripts/ is outside the layers: move the shared part to conveyor/core/")
+        self.assertEqual(sorted(ALLOWED_SCRIPTS - set(found)), [],
+                         "these imports are gone: delete them from ALLOWED_SCRIPTS")
+
     def test_modules_import_on_their_own(self) -> None:
         env = dict(os.environ, PYTHONPATH=str(ROOT))
         for module in ALONE_MODULES:
@@ -285,6 +323,10 @@ class ImportLayerTests(unittest.TestCase):
                 if rel.startswith("handlers/tools/"):
                     continue
                 for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                    if isinstance(node, ast.Import):
+                        if any(alias.name == "conveyor.core.tool_registry" for alias in node.names):
+                            violations.append(f"{rel}:{node.lineno}")
+                        continue
                     if not isinstance(node, ast.ImportFrom):
                         continue
                     names = {alias.name for alias in node.names}

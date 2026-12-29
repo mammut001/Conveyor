@@ -50,6 +50,8 @@ A module may import its own layer and the layers below it, also inside functions
 | 2 | `conveyor/core/` |
 | 1 | `security/` |
 
+`scripts/` has no layer. The few product modules that use a script are listed in `ALLOWED_SCRIPTS` of the test; put new shared code in `conveyor/core/` instead.
+
 When a lower layer needs something from a higher one:
 
 1. Move the small piece it needs down, usually to `conveyor/core/`. Leave an alias at the old path if tests or open branches still use it, and list it in `MOVED_MODULES` of the test.
