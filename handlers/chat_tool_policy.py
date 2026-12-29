@@ -5,24 +5,12 @@ import logging
 from typing import Any
 
 from conveyor.core.config import Settings
+from conveyor.core.tool_text import REVERSE_TOOL_MAP, func_to_tool_name, tool_to_func_name
 import handlers.tools.executors  # register builtin tools into TOOL_REGISTRY
 from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
 from personal_tools.registry import PERSONAL_TOOL_REGISTRY, register_personal_tools
 
 logger = logging.getLogger("handlers.chat_tools")
-
-REVERSE_TOOL_MAP: dict[str, str] = {}
-
-
-def tool_to_func_name(tool_name: str) -> str:
-    """Map tool name to OpenAI function name matching ^[a-zA-Z0-9_-]{1,64}$."""
-    return tool_name.replace(".", "__")
-
-
-def func_to_tool_name(func_name: str) -> str:
-    """Reverse map OpenAI function name to original tool name."""
-    return REVERSE_TOOL_MAP.get(func_name, func_name.replace("__", "."))
-
 
 def _get_tool_spec(name: str, settings: Settings | None = None) -> Any | None:
     from conveyor.agents.agent_security import killed

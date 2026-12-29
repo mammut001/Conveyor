@@ -100,6 +100,15 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(str(self.store.path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_mailbox'").fetchone())
 
+    async def test_without_the_tool_policy_delegation_fails_instead_of_granting(self):
+        with patch.object(delegation, "_tool_policy", None):
+            with self.assertRaisesRegex(RuntimeError, "tool policy not installed"):
+                delegation.allowed_tools(self.settings, self.source, self.target, ["notes.search"])
+            with self.assertRaisesRegex(RuntimeError, "tool policy not installed"):
+                self.enqueue()
+        self.assertEqual([r for r in self.rows() if r["kind"] == "task"], [])
+        self.assertTrue(self.enqueue().startswith("agent task queued: "))
+
     async def test_migration_preserves_legacy_mail_and_parent_links(self):
         with patch.dict(os.environ, {"CONVEYOR_AGENT_DELEGATION": "0"}):
             with ac.bind(self.source):

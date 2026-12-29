@@ -228,7 +228,8 @@ async def dispatch(
     # Owner-only main router: never intercept confirmations, commands, safety
     # stops or attachments. A decision does not authorize delegation.
     from conveyor.agents import main_router
-    if await main_router.maybe_route(msg, port, settings):
+    from handlers.tools.runner import _request_confirmation
+    if await main_router.maybe_route(msg, port, settings, request_confirmation=_request_confirmation):
         return
 
     if (

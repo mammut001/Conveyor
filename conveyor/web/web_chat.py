@@ -240,7 +240,8 @@ async def run_web_chat(
         # /api/chat uses this bridge rather than handlers.dispatch. Route
         # through the same human approval card before the ordinary chat tier.
         from conveyor.agents import main_router
-        if await main_router.maybe_route(msg, port, settings):
+        if await main_router.maybe_route(msg, port, settings,
+                                         request_confirmation=_request_confirmation):
             _finish("answered")
             return
         host_tool = readonly_host_tool(prompt, settings)

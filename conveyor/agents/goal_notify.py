@@ -235,7 +235,7 @@ def _claim(settings: Any, goal_id: str, state: str, updated_at: str) -> bool:
 
 def _deliver_push(settings: Any, goal_id: str, text: str) -> None:
     """Web Push: generic Chinese title + goal id only (see the module docstring)."""
-    from conveyor.web import web_push
+    from conveyor.core import web_push
     web_push.queue_notification(settings, goal_id, PUSH_KIND)
 
 

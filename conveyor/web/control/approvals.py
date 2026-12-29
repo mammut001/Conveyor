@@ -59,7 +59,7 @@ class ApprovalsMixin:
             self.settings, "approval.required", job_id,
             {"approval_id": approval_id, "action": action, "expires_in_seconds": 300},
         )
-        from conveyor.web.web_push import queue_notification
+        from conveyor.core.web_push import queue_notification
         queue_notification(self.settings, approval_id)
         return {"id": approval_id, "job_id": job_id, "action": action, "status": "pending", "event_id": event.event_id}
 

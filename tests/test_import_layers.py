@@ -42,6 +42,7 @@ MOVED_MODULES = {
     "conveyor.browser.egress_proxy": "conveyor.core.egress_proxy",
     "conveyor.browser.egress_host_rules": "conveyor.core.egress_host_rules",
     "conveyor.browser.egress_policy": "conveyor.core.egress_policy",
+    "conveyor.web.web_push": "conveyor.core.web_push",
 }
 
 
@@ -112,6 +113,8 @@ class ImportLayerTests(unittest.TestCase):
         self.assertEqual(violations, [])
 
         code = ("from handlers.tools.registry import TOOL_REGISTRY; "
+                "from agent_coordination import agent_delegation; "
+                "agent_delegation._installed_policy(); "
                 "assert TOOL_REGISTRY, 'built-in tools are missing'")
         proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
                               env=dict(os.environ, PYTHONPATH=str(ROOT)),

@@ -141,7 +141,7 @@ class RelayConsumer:
                     if self.port_factory:
                         raw_port = self.port_factory(action.chat_id)
                     else:
-                        from conveyor.web.web_chat import CollectingPort
+                        from conveyor.core.collecting_port import CollectingPort
                         raw_port = CollectingPort()
                     prefixed_port = PrefixedOutboundPort(raw_port, prefix)
                     if approve:

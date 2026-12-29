@@ -9,6 +9,7 @@ import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import SimpleNamespace
+from typing import Callable
 
 from conveyor.agents import agent_context as ac
 from conveyor.agents import agent_mailbox as mailbox
@@ -22,6 +23,24 @@ FORBIDDEN = frozenset({"agent.delegate", "agent.message", "agent.reply",
                        "agents.parallel", "subagent.spawn"})
 _HUMAN_APPROVED: ContextVar[str | None] = ContextVar(
     "conveyor_delegation_human_approval", default=None)
+
+
+# (look a tool up, may it be exposed). The policy is built on top of this
+# module, so handlers.tools installs it when that package loads.
+_tool_policy: tuple[Callable, Callable] | None = None
+
+
+def set_tool_policy(lookup: Callable, exposed: Callable) -> None:
+    global _tool_policy
+    _tool_policy = (lookup, exposed)
+
+
+def _installed_policy() -> tuple[Callable, Callable]:
+    # Not a MailboxDenied: callers answer those with a quiet "denied", which
+    # would hide that this process never loaded the policy.
+    if _tool_policy is None:
+        raise RuntimeError("tool policy not installed; import handlers.tools first")
+    return _tool_policy
 
 
 @contextmanager
@@ -50,7 +69,6 @@ def spec(settings):
 
 def allowed_tools(settings, source, target, requested):
     """Intersect sender, target and global exposure; never trust body grants."""
-    from handlers.chat_tools import _get_tool_spec, is_exposed
     from conveyor.core.danger_level import DangerLevel
     if (not isinstance(requested, list) or len(requested) > MAX_TOOLS or
             any(not isinstance(t, str) or not t or t in FORBIDDEN
@@ -61,9 +79,10 @@ def allowed_tools(settings, source, target, requested):
     # they are never automatically executed by the child.
     available = set()
     for name in requested_set:
-        current = _get_tool_spec(name, settings)
+        lookup, exposed = _installed_policy()
+        current = lookup(name, settings)
         if (source.permits(name) and target.permits(name) and current is not None
-                and is_exposed(name, current, settings)
+                and exposed(name, current, settings)
                 and current.danger in (DangerLevel.READ, DangerLevel.WRITE, DangerLevel.WRITE_SAFE)):
             available.add(name)
     return frozenset(available)

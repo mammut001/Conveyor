@@ -129,7 +129,7 @@ async def _request_confirmation(
         )
     except Exception:
         logger.debug("Failed to publish to approval relay", exc_info=True)
-    from conveyor.web.web_push import queue_notification
+    from conveyor.core.web_push import queue_notification
     if not published_to_relay:
         queue_notification(settings, pending.token, "draft" if is_outbound_draft else "approval")
     audit_tool_event(

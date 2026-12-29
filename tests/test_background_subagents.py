@@ -14,6 +14,7 @@ from channel.types import InboundMessage
 from handlers.tools.registry import DangerLevel, ToolSpec
 from runner.chat_client import ChatConfig
 from conveyor.agents import subagents
+from handlers import chat_tools
 
 
 class Port:
@@ -72,7 +73,7 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
     async def spawn(self, goal="research", subset=None, tools=None):
         return await subagents.spawn(self.settings, goal=goal, tools_subset=subset or [],
                                      msg=self.msg, port=self.port, config=self.cfg,
-                                     parent_tools=tools or {})
+                                     tools=chat_tools.subagent_tools(), parent_tools=tools or {})
 
     async def test_completion_and_short_message(self):
         with patch("conveyor.agents.subagents.complete_chat", new=AsyncMock(return_value={"content": "summary"})):
@@ -154,7 +155,6 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(subagents.list_children(self.settings), [])
 
     async def test_private_read_taints_parent(self):
-        from handlers import chat_tools
         from conveyor.browser import egress_taint
         calls = iter([
             {"content": "", "tool_calls": [{"id":"call-1", "type":"function", "function":{
@@ -177,7 +177,6 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
                 self.settings, operator_id="user", channel="telegram", chat_id="chat"))
 
     async def test_inherits_parent_taint_and_routes_network_read_to_approval(self):
-        from handlers import chat_tools
         from conveyor.browser import egress_taint
         self.settings.approval_inbox_enabled = True
         egress_taint.mark_read(self.settings, "gmail.recent",
@@ -201,7 +200,6 @@ class BackgroundTests(unittest.IsolatedAsyncioTestCase):
             execute.assert_not_awaited()
 
     async def test_write_routes_to_existing_approval_never_executes(self):
-        from handlers import chat_tools
         calls = [{"content":"", "tool_calls":[{"id":"c", "function":{
             "name":"test__write", "arguments":'{"arg":"do it"}'}}]}]
         self.settings.approval_inbox_enabled = True
