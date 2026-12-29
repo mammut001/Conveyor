@@ -5,6 +5,13 @@ import { reconcileSelection } from './landing'
 import { saveContext } from './storage'
 import type { SupervisorRepo, SupervisorWorktree } from './types'
 
+/** The list with this entry in it: in place of the old one, or at the end. */
+const withEntry = <T extends { id: string }>(list: T[], entry: T): T[] => (
+  list.some(item => item.id === entry.id) ? list.map(item => (item.id === entry.id ? entry : item)) : [...list, entry]
+)
+
+// Every action below can be answered with null: it was done, but the reply was cut off. The list
+// that is read again afterwards then shows the result.
 export function useRepositoryActions({
   apiCall,
   repositories,
@@ -52,12 +59,11 @@ export function useRepositoryActions({
       const created = await apiCall<SupervisorRepo>('/api/supervisor/repositories', {
         json: { path, ...(name ? { name } : {}) },
       })
-      setRepositories(prev => {
-        const exists = prev.some(r => r.id === created.id)
-        return exists ? prev.map(r => (r.id === created.id ? created : r)) : [...prev, created]
-      })
-      const firstWt = (created.worktrees || []).find(w => w.managed && !w.is_main) || created.worktrees?.[0]
-      selectWorktreeContext(created.id, firstWt?.id || '')
+      if (created) {
+        setRepositories(prev => withEntry(prev, created))
+        const firstWt = (created.worktrees || []).find(w => w.managed && !w.is_main) || created.worktrees?.[0]
+        selectWorktreeContext(created.id, firstWt?.id || '')
+      }
       void refreshRepositories()
       return true
     } catch (err) {
@@ -79,22 +85,15 @@ export function useRepositoryActions({
           json: { name },
         },
       )
-      const repo = created.repository
-      const wt = created.worktree
-      setRepositories(prev => {
-        const exists = prev.some(r => r.id === repo.id)
-        const merged = exists ? prev.map(r => (r.id === repo.id ? repo : r)) : [...prev, repo]
-        if (!wt) return merged
-        return merged.map(item => {
-          if (item.id !== repo.id) return item
-          const wts = item.worktrees || []
-          if (wts.some(row => row.id === wt.id)) return item
-          return { ...item, worktrees: [...wts, wt] }
-        })
-      })
-      if (wt && wt.managed && !wt.is_main) {
-        selectWorktreeContext(repo.id, wt.id)
-        window.setTimeout(() => goalInputRef.current?.focus(), 50)
+      if (created) {
+        const { repository: repo, worktree: wt } = created
+        const wts = repo.worktrees || []
+        const listed = !wt || wts.some(row => row.id === wt.id) ? repo : { ...repo, worktrees: [...wts, wt] }
+        setRepositories(prev => withEntry(prev, listed))
+        if (wt && wt.managed && !wt.is_main) {
+          selectWorktreeContext(repo.id, wt.id)
+          window.setTimeout(() => goalInputRef.current?.focus(), 50)
+        }
       }
       void refreshRepositories()
       return true
@@ -119,18 +118,12 @@ export function useRepositoryActions({
           },
         },
       )
-      setRepositories(prev =>
-        prev.map(repo => {
-          if (repo.id !== repoId) return repo
-          const wts = repo.worktrees || []
-          const exists = wts.some(w => w.id === createdWt.id)
-          return {
-            ...repo,
-            worktrees: exists ? wts.map(w => (w.id === createdWt.id ? createdWt : w)) : [...wts, createdWt],
-          }
-        }),
-      )
-      selectWorktreeContext(repoId, createdWt.id)
+      if (createdWt) {
+        setRepositories(prev => prev.map(repo => (
+          repo.id === repoId ? { ...repo, worktrees: withEntry(repo.worktrees || [], createdWt) } : repo
+        )))
+        selectWorktreeContext(repoId, createdWt.id)
+      }
       void refreshRepositories()
       return true
     } catch (err) {
@@ -155,15 +148,14 @@ export function useRepositoryActions({
           json: {},
         },
       )
-      setRepositories(prev =>
-        prev.map(repo => {
-          const wts = repo.worktrees || []
-          if (!wts.some(w => w.id === restored.id)) return repo
-          return { ...repo, worktrees: wts.map(w => (w.id === restored.id ? restored : w)) }
-        }),
-      )
-      const ownerRepo = repositories.find(r => (r.worktrees || []).some(w => w.id === restored.id))
-      if (ownerRepo) selectWorktreeContext(ownerRepo.id, restored.id)
+      const holds = (repo: SupervisorRepo) => (repo.worktrees || []).some(w => w.id === worktreeId)
+      if (restored) {
+        setRepositories(prev => prev.map(repo => (
+          holds(repo) ? { ...repo, worktrees: withEntry(repo.worktrees, restored) } : repo
+        )))
+      } else await refreshRepositories()
+      const ownerRepo = repositories.find(holds)
+      if (ownerRepo) selectWorktreeContext(ownerRepo.id, worktreeId)
     } catch (err) {
       setRestoreWorktreeError({
         worktreeId,
@@ -172,7 +164,7 @@ export function useRepositoryActions({
     } finally {
       setRestoreBusyWorktreeId('')
     }
-  }, [apiCall, repositories, restoreBusyWorktreeId, selectWorktreeContext])
+  }, [apiCall, refreshRepositories, repositories, restoreBusyWorktreeId, selectWorktreeContext])
 
   const handleArchiveRepo = useCallback(async (repoId: string): Promise<boolean> => {
     if (!repoId || archiveBusyRepoId) return false
@@ -186,10 +178,7 @@ export function useRepositoryActions({
           json: {},
         },
       )
-      setRepositories(prev => {
-        const exists = prev.some(r => r.id === updated.id)
-        return exists ? prev.map(r => (r.id === updated.id ? updated : r)) : [...prev, updated]
-      })
+      if (updated) setRepositories(prev => withEntry(prev, updated))
       if (selectedRepoId === repoId) {
         const nextActive = repositories.filter(r => !r.archived_at && r.id !== repoId)
         const next = reconcileSelection(nextActive, '', '')
@@ -228,11 +217,8 @@ export function useRepositoryActions({
           json: {},
         },
       )
-      setRepositories(prev => {
-        const exists = prev.some(r => r.id === updated.id)
-        return exists ? prev.map(r => (r.id === updated.id ? updated : r)) : [...prev, updated]
-      })
-      if (!selectedRepoId) {
+      if (updated) setRepositories(prev => withEntry(prev, updated))
+      if (updated && !selectedRepoId) {
         const wts = updated.worktrees || []
         const preferred = wts.find(w => w.managed && !w.is_main && !w.locked)
           || wts.find(w => w.managed && !w.is_main)

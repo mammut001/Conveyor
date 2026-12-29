@@ -1,4 +1,5 @@
 /** Shared approve / reject / mark-read calls. The 待处理 list and the older panels use these. */
+import { replyBody } from '../http/replyBody'
 import { problemIn, send } from '../http/request'
 
 export type ApprovalDecideInput = {
@@ -14,13 +15,14 @@ export type ApprovalDecideInput = {
 export type Posted = {
   ok: boolean
   status: number
-  data: { status?: string; result?: string; executed?: boolean }
+  /** null: the server did it, but its reply was cut off. */
+  data: { status?: string; result?: string; executed?: boolean } | null
 }
 
 async function postJson(token: string, path: string, body: unknown): Promise<Posted> {
   const res = await send(token, path, { json: body ?? {} })
-  const data = await res.json().catch(() => ({}))
-  return { ok: res.ok, status: res.status, data: data && typeof data === 'object' ? data as Posted['data'] : {} }
+  const data = await replyBody(res, 'POST')
+  return { ok: res.ok, status: res.status, data: data && typeof data === 'object' ? data : null }
 }
 
 export function postError(posted: Posted): Error {

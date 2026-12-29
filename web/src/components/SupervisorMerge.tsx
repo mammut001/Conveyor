@@ -150,7 +150,7 @@ export default function SupervisorMerge({
         `/api/supervisor/worktrees/${encodeURIComponent(worktreeId)}/merge`,
         { json: { confirm: true } },
       )
-      setMergedSha(shortMergeSha(result.merge_commit))
+      setMergedSha(shortMergeSha(result?.merge_commit))
       setConfirmOpen(false)
       reload()
     } catch (err) {

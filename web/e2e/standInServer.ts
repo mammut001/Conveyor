@@ -74,3 +74,31 @@ export async function openConsole(page: Page, view: string, replies: Replies, { 
 }
 
 export const sent = (call: string, body: unknown, askedByPage = false): Write => ({ call, body, askedByPage })
+
+/** The change was made, but the reply that says so was cut off: signal lost, server restarting. */
+export const CUT_OFF: Reply = { raw: '{"id":"x","na' }
+
+export const worktree = (id: string) => ({
+  id, path: `/srv/${id}`, branch: 'feat/a', head: 'a1b2c3d4e5f6', is_main: false, managed: true, locked: false, chat_session_id: `web:web-console:${id}`,
+})
+export const project = (id: string, name: string, tree: string) => ({
+  id, name, path: `/srv/${id}`, source_machine: 'dev', validation_source: 'none', worktrees: [worktree(tree)],
+})
+export const task = (id: string, state: string, goal = '修登录') => ({
+  id, goal, repo_path: '/srv/repo-a', worktree_path: '/srv/wt-a', branch: 'feat/a', state, stage: 'done',
+  created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T01:00:00Z', metadata: { repo_id: 'repo-a', worktree_id: 'wt-a' },
+})
+const noChecks = (id: string) => ({ body: { repo_id: id, candidates: [], selected: [], source: 'repo', env_commands: [], effective: [] } })
+const role = { executor: 'claude', model: null, available: true }
+
+/** The 项目 page with the project Shop, whose only worktree has no task yet. */
+export const PROJECT_PAGE: Replies = {
+  'GET /api/supervisor/capabilities': { body: {
+    enabled: true, coordinator: { executor: 'pi', model: 'x' }, roles: { analyst: role, implementer: role, reviewer: role },
+    executors: [{ name: 'claude', label: 'Claude Code', available: true }], deployment: { configured: true, can_start: true, reason: null }, source_machine: 'dev',
+  } },
+  'GET /api/supervisor/repositories': { body: { repositories: [project('repo-a', 'Shop', 'wt-a')] } },
+  'GET /api/supervisor/deployments': { body: { deployments: [], count: 0 } },
+  'GET /api/supervisor/repositories/repo-a/validation': noChecks('repo-a'),
+  'GET /api/supervisor/repositories/repo-b/validation': noChecks('repo-b'),
+}

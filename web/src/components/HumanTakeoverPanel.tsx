@@ -104,13 +104,15 @@ export function HumanTakeoverPanel() {
         const { text } = await replyProblem(response)
         throw new Error('接手操作没有成功' + (text ? `（${text}）` : ''))
       }
-      setStatus(await replyBody(response, 'POST') as TakeoverStatus)
+      const next = await replyBody(response, 'POST') as TakeoverStatus | null
+      if (next) setStatus(next)
+      else await load()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '接手操作没有成功')
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [load])
 
   useEffect(() => {
     const findTarget = () => {

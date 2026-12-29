@@ -703,7 +703,7 @@ export default function App() {
     try {
       const result = await api<{ job_id?: string; action?: string; status?: string; result?: string }>(path, { json: body })
       const outcome = decided && result && (result.action === 'apply' || result.action === 'discard') ? changesOutcome(result.action, result.status || '', result.result || '') : null
-      if (outcome) setChangesResult({ jobId: result.job_id || '', outcome })
+      if (outcome) setChangesResult({ jobId: result?.job_id || '', outcome })
       await refresh(); if (decided) { void fetchApprovalInboxCount(); void refreshTranscript() }
     }
     catch (reason) {
@@ -718,7 +718,7 @@ export default function App() {
     setScreenBusy(true); setScreenError(null)
     try {
       const result = await api<{ request: NonNullable<ComputerStatus['screen_request']> }>('/api/computer/screenshot', { json: {} })
-      setComputer(previous => previous ? { ...previous, screen_request: result.request } : previous)
+      if (result) setComputer(previous => previous ? { ...previous, screen_request: result.request } : previous)
       await refresh()
     } catch (reason) {
       setScreenError(describeFailure(reason instanceof Error ? reason.message : '', '没能请求主机截图，请稍后再试。'))

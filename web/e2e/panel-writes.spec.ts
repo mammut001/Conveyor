@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { openPendingRoutines } from './helpers'
-import { openConsole, sent, type Reply } from './standInServer'
+import { CUT_OFF, openConsole, project, PROJECT_PAGE, sent, task, worktree, type Reply } from './standInServer'
 
 // What the console sends when the owner presses a button that changes something, and what it says
 // when the server refuses. None of these buttons had a test.
@@ -67,7 +67,7 @@ test('connectors: switch off, refresh, and what a failure says', async ({ page }
   const switches: Reply[] = [
     { status: 409, body: { error: '配置文件是只读的' } },
     { body: server({ enabled: false }) },
-    { raw: '{"name":"files","ena' },
+    CUT_OFF,
   ]
   const { last, errors } = await openConsole(page, 'connectors', {
     'GET /api/mcp/servers': { body: { items: [server({})], config_path: '/etc/mcp.json', count: 1 } },
@@ -164,7 +164,7 @@ test('human takeover: start, open the remote desktop, a refused cancel, hand bac
   const { last, errors } = await openConsole(page, 'chat', {
     'GET /api/takeover/status': status,
     'POST /api/takeover/start': body => { lease = { id: 'lease-1', state: 'waiting_for_human', reason: body.reason, remaining_seconds: 300 }; return status() },
-    'POST /api/takeover/activate': status,
+    'POST /api/takeover/activate': CUT_OFF,
     'POST /api/takeover/cancel': { status: 409, body: { error: '桌面还在关闭' } },
     'POST /api/takeover/complete': () => { lease = null; return status() },
   })
@@ -184,32 +184,15 @@ test('human takeover: start, open the remote desktop, a refused cancel, hand bac
 })
 
 test('project page: start a deployment, start a new project', async ({ page }) => {
-  const worktree = (id: string, branch: string) => ({
-    id, path: `/srv/${id}`, branch, head: 'a1b2c3d4e5f6', is_main: false, managed: true, locked: false, chat_session_id: `web:web-console:${id}`,
-  })
-  const repo = (id: string, name: string, tree: string) => ({ id, name, path: `/srv/${id}`, source_machine: 'dev', validation_source: 'none', worktrees: [worktree(tree, 'feat/a')] })
-  const role = { executor: 'claude', model: null, available: true }
-  const task = {
-    id: 'task-1', goal: '修登录', repo_path: '/srv/repo-a', worktree_path: '/srv/wt-a', branch: 'feat/a', state: 'completed', stage: 'done',
-    created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T01:00:00Z', metadata: { repo_id: 'repo-a', worktree_id: 'wt-a' },
-  }
-  const checks = { candidates: [], selected: [], source: 'repo', env_commands: [], effective: [] }
   let taken = true
   const { last, errors } = await openConsole(page, 'code', {
-    'GET /api/supervisor/capabilities': { body: {
-      enabled: true, coordinator: { executor: 'pi', model: 'x' }, roles: { analyst: role, implementer: role, reviewer: role },
-      executors: [{ name: 'claude', label: 'Claude Code', available: true }], deployment: { configured: true, can_start: true, reason: null }, source_machine: 'dev',
-    } },
-    'GET /api/supervisor/repositories': { body: { repositories: [repo('repo-a', 'Shop', 'wt-a')] } },
-    'GET /api/supervisor/tasks': { body: { tasks: [task], count: 1 } },
-    'GET /api/supervisor/tasks/task-1': { body: { ...task, handoffs: [], executions: [] } },
-    'GET /api/supervisor/deployments': { body: { deployments: [], count: 0 } },
-    'GET /api/supervisor/repositories/repo-a/validation': { body: { repo_id: 'repo-a', ...checks } },
-    'GET /api/supervisor/repositories/repo-b/validation': { body: { repo_id: 'repo-b', ...checks } },
+    ...PROJECT_PAGE,
+    'GET /api/supervisor/tasks': { body: { tasks: [task('task-1', 'completed')], count: 1 } },
+    'GET /api/supervisor/tasks/task-1': { body: { ...task('task-1', 'completed'), handoffs: [], executions: [] } },
     'POST /api/supervisor/deployments': { status: 409, body: { error: '上一次部署还没结束', code: 'deployment_busy' } },
     'POST /api/supervisor/projects': body => taken
       ? { status: 409, body: { error: '已经有同名的项目了', code: 'project_exists' } }
-      : { status: 201, body: { repository: repo('repo-b', body.name, 'wt-b'), worktree: worktree('wt-b', 'feat/a') } },
+      : { status: 201, body: { repository: project('repo-b', body.name, 'wt-b'), worktree: worktree('wt-b') } },
   })
   await page.getByRole('tab', { name: '部署', exact: true }).click()
   await page.getByRole('button', { name: '开始部署' }).click()
@@ -227,7 +210,7 @@ test('project page: start a deployment, start a new project', async ({ page }) =
   expect(errors).toEqual([])
 })
 
-test('reminders on this device: subscribe, and unsubscribe when the console is locked', async ({ page }) => {
+for (const [said, how] of [[{ body: { ok: true } }, ''], [CUT_OFF, ' (reply cut off)']] as const) test(`reminders on this device: subscribe${how}, and unsubscribe when the console is locked`, async ({ page }) => {
   await page.addInitScript(() => {
     const subscription = {
       endpoint: 'https://push.example/1', unsubscribe: async () => true,
@@ -245,7 +228,7 @@ test('reminders on this device: subscribe, and unsubscribe when the console is l
   })
   const { last, errors } = await openConsole(page, 'chat', {
     'GET /api/push/config': { body: { enabled: true, public_key: 'AQAB' } },
-    'POST /api/push/subscribe': { body: { ok: true } },
+    'POST /api/push/subscribe': said,
   }, { features: { pwa: true } })
   await page.getByRole('button', { name: '开启提醒' }).click()
   await expect(page.getByRole('button', { name: '提醒已开启' })).toBeVisible()

@@ -57,13 +57,14 @@ export function useTaskComposer({
       const result = await api<{ job_id: string; session_id?: string }>('/api/tasks', {
         json: { prompt: body, mode, session_id: selectedSessionId || undefined, execution_only: executionOnlySend },
       })
-      lastSubmitted.current = result.job_id ? { jobId: result.job_id, prompt: body, mode } : null
+      // Without the reply, the lists that are read again below show the run.
+      lastSubmitted.current = result?.job_id ? { jobId: result.job_id, prompt: body, mode } : null
       setPrompt('')
       setExplicitRunId('')
       setExecutionOnly(false)
       setCreatingSession(false)
-      if (result.session_id) setSelectedSessionId(result.session_id)
-      setSelectedJobId(result.job_id || '')
+      if (result?.session_id) setSelectedSessionId(result.session_id)
+      setSelectedJobId(result?.job_id || '')
       await Promise.all([refresh(), refreshTranscript()])
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : 'Submit failed'

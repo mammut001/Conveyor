@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { replyBody } from '../http/replyBody';
 import { errorText, send } from '../http/request';
 import { BAD_SHAPE_MESSAGE, techDetail, useLoadingTimeout } from '../ux/knowledgeKit';
 
@@ -241,9 +242,10 @@ export function TeammatePanel({ token, onSendToChat }: TeammatePanelProps) {
         setProblem(await failure(res, '巡检没有完成，请稍后重试。'));
         return;
       }
-      const data = (await res.json()) as PatrolResult;
+      const data = await replyBody(res, 'POST') as PatrolResult | null;
       setPatrolResult(data);
       setProblem(null);
+      if (!data) setNotice('巡检跑完了，但结果没有传回来。发现的问题会列在下面。');
       void loadStatus();
     } catch {
       setProblem({ message: '无法连接服务器，巡检没有完成。' });

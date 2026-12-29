@@ -330,18 +330,18 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setHookBusyId(routine.id);
     setError(null);
     try {
-      const res = await send(token, `/api/routines/${routine.id}/hook`, { json: {} });
-      if (!res.ok) throw await requestError(res);
-      const data = await res.json();
-      setCreatedHookInfo({
+      const hook = await request<Pick<CreatedHookInfo, 'hook_id' | 'secret' | 'path'>>(token, `/api/routines/${routine.id}/hook`, { json: {} });
+      // Only this reply holds the secret, and an older one on screen has stopped working.
+      setCreatedHookInfo(hook && {
         routineId: routine.id,
         routineName: routine.name,
-        hook_id: data.hook_id,
-        secret: data.secret,
-        path: data.path,
+        hook_id: hook.hook_id,
+        secret: hook.secret,
+        path: hook.path,
       });
       setConfirmHookAction(null);
       await fetchRoutines();
+      if (!hook) setError(friendlyError('Webhook 已经设好，但密钥没有传回来。请点「更换密钥」再拿一次。', ''));
     } catch (err) {
       setError(friendlyError(err, action === 'create' ? '创建 Webhook 失败，请重试' : '更换密钥失败，请重试'));
     } finally {

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { replyProblem, request, send } from '../http/request'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { apiFor, replyProblem, send } from '../http/request'
 import { pausedByLabel, screenMessage } from '../taskText'
 import { ScreenViewer } from '../ux/ScreenViewer'
 
@@ -67,10 +67,13 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
 
   // Every call names the agent, so each agent's panel talks to its own desktop.
   const agentQuery = agentId ? `agent=${encodeURIComponent(agentId)}` : ''
-  const call = useCallback(<T,>(path: string, body?: Record<string, unknown>): Promise<T> => request<T>(
-    token, body === undefined && agentQuery ? `${path}?${agentQuery}` : path,
-    { json: body && agentId ? { ...body, agent: agentId } : body, fallback: status => `Request failed (${status})` },
-  ), [token, agentId, agentQuery])
+  const call = useMemo(() => apiFor(token, status => `Request failed (${status})`), [token])
+  const readStatus = useCallback(
+    () => call<ScreenStatus>(agentQuery ? `/api/screen/status?${agentQuery}` : '/api/screen/status'), [call, agentQuery],
+  )
+  const tell = useCallback(
+    <T,>(path: string, body: object) => call<T>(path, { json: agentId ? { ...body, agent: agentId } : body }), [call, agentId],
+  )
 
   const paint = useCallback(() => {
     const bitmap = bitmapRef.current
@@ -120,14 +123,14 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     if (hidden) return
     let active = true
     const load = () => {
-      call<ScreenStatus>('/api/screen/status')
+      readStatus()
         .then(value => { if (active) setStatus(value) })
         .catch(() => {})
     }
     load()
     const timer = window.setInterval(load, 4000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [call, hidden])
+  }, [readStatus, hidden])
 
   // Frames: long-poll continuously while open, lazily for the thumbnail, and not at all while
   // hidden: the server captures the screen for as long as someone asks.
@@ -186,17 +189,17 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
       while (queueRef.current.length && controllingRef.current) {
         const events = queueRef.current.splice(0, 48)
         try {
-          await call('/api/screen/input', { events })
+          await tell('/api/screen/input', { events })
         } catch (reason) {
           queueRef.current = []
           setError(screenMessage(reason instanceof Error ? reason.message : '', '输入没有送达主机'))
-          call<ScreenStatus>('/api/screen/status').then(setStatus).catch(() => {})
+          readStatus().then(setStatus).catch(() => {})
         }
       }
     } finally {
       sendingRef.current = false
     }
-  }, [call])
+  }, [readStatus, tell])
 
   const sendInput = useCallback((event: InputEvent) => {
     if (!controllingRef.current) return
@@ -212,7 +215,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     try {
       queueRef.current = []
       armedRef.current = false
-      setStatus(await call<ScreenStatus>('/api/screen/control', { action }))
+      setStatus(await tell<ScreenStatus>('/api/screen/control', { action }) || await readStatus())
       setError('')
       if (action === 'take') window.setTimeout(() => viewRef.current?.focus(), 0)
     } catch (reason) {
@@ -220,7 +223,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     } finally {
       setBusy(false)
     }
-  }, [call])
+  }, [readStatus, tell])
 
   const close = useCallback(() => {
     if (controllingRef.current) void setControl('release')
@@ -241,7 +244,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
 
   // An agent's own desktop starts empty: bring its browser up the first time
   // the screen is opened. Asking again while one is running does nothing.
-  const openBrowser = useCallback(() => { call('/api/screen/launch', {}).catch(() => {}) }, [call])
+  const openBrowser = useCallback(() => { tell('/api/screen/launch', {}).catch(() => {}) }, [tell])
   const dedicated = Boolean(status?.dedicated)
   useEffect(() => { if (expanded && dedicated) openBrowser() }, [expanded, dedicated, openBrowser])
 

@@ -145,7 +145,7 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
       const reply = await request<{ ok?: boolean; error?: string }>(token, '/api/memory', {
         json: { text, ...(agentId ? { agent: agentId } : {}), ...(hasFacts ? { tier: newTier } : {}) },
       });
-      if (reply.ok === false) {
+      if (reply?.ok === false) {
         setFormError(friendlyError(reply.error || '', '没能记住这句话，请换个说法再试'));
         return;
       }

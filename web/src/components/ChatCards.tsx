@@ -157,7 +157,7 @@ export function DelegationCardView({ card, token }: { card: DelegationCard; toke
         json: { agent_id: card.agent_id, task_id: card.id },
       })
       // false means it already finished or was stopped elsewhere; the next refresh shows which.
-      if (body.cancelled) setStatus('dead')
+      if (body?.cancelled) setStatus('dead')
     } catch (reason) {
       setError({ text: '没能停止这次委派，请再试一次。', detail: reason instanceof Error ? reason.message : '' })
     } finally {

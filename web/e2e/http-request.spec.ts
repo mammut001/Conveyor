@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createConditionalReader, createEtagCache } from '../src/http/conditionalGet'
-import { errorText, request, RequestError, send } from '../src/http/request'
+import { apiFor, errorText, request, RequestError, send } from '../src/http/request'
 import { forgetToken, rememberedToken, savedToken, saveToken } from '../src/http/token'
 
 // web/src/http is the console's only way to the server. These tests call its functions directly,
@@ -109,11 +109,20 @@ test.describe('what comes back', () => {
     })
   }
 
-  test('a read that was cut off has failed; a write that was cut off was still done', async () => {
+  test('a read that was cut off has failed; a change was still made, so its caller gets null', async () => {
     answers(new Response('{"items":[1,'), new Response('{"ok":tr'), new Response(null, { status: 204 }))
     await expect(request('t', '/api/x')).rejects.toThrow('没有传完')
-    expect(await request('t', '/api/x', { json: {} })).toEqual({})
-    expect(await request('t', '/api/x', { method: 'DELETE' })).toEqual({})
+    expect(await request('t', '/api/x', { json: {} })).toBeNull()
+    expect(await request('t', '/api/x', { method: 'DELETE' })).toBeNull()
+  })
+
+  test('a page\'s own way to the server brings the token and the page\'s words for an error', async () => {
+    const api = apiFor('secret-2', status => `没有成功 (${status})`)
+    answers(json({ ok: true }), new Response('', { status: 500 }), new Response('', { status: 500 }))
+    expect(await api('/api/x', { json: { a: 1 } })).toEqual({ ok: true })
+    expect(sent[0].headers.authorization).toBe('Bearer secret-2')
+    expect((await problem(api('/api/x'))).message).toBe('没有成功 (500)')
+    expect((await problem(api('/api/x', { fallback: () => '这一次没有成功' }))).message).toBe('这一次没有成功')
   })
 })
 

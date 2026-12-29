@@ -118,6 +118,7 @@ export function IntentDeciderSection({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testError, setTestError] = useState('');
+  const [reads, setReads] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -142,7 +143,7 @@ export function IntentDeciderSection({
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [token]);
+  }, [token, reads]);
 
   function changeProvider(next: DeciderProvider) {
     setProvider(next);
@@ -193,7 +194,7 @@ export function IntentDeciderSection({
         if (Array.isArray(data.config.available_secrets)) {
           setAvailableSecrets(data.config.available_secrets);
         }
-      }
+      } else setReads(count => count + 1); // saved, but the reply was cut off
       setSaveNotice('✓ 已保存理解指令设置');
     } catch {
       setSaveError('连不上服务器，设置没有保存');
@@ -222,6 +223,10 @@ export function IntentDeciderSection({
         confidence?: number;
         latency_ms?: number;
       } | null;
+      if (res.ok && !data) {
+        setTestError('测试的结果没有传回来，请再测一次');
+        return;
+      }
       if (!res.ok || !data?.ok || typeof data.choice !== 'string') {
         setTestError(problemIn(data).text || '测试失败，请检查配置后再试');
         return;

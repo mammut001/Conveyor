@@ -54,7 +54,7 @@ export function useGoalExtend({
             },
           },
         )
-        setDetail(res)
+        if (res) setDetail(res)
         pinGoal('')
         setFormRequested(false)
         setExtendOpen(false)

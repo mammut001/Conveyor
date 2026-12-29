@@ -11,6 +11,7 @@ import { RuntimeOwnerCard } from '../components/RuntimeOwnerCard'
 import { TranscriptPanel } from '../components/TranscriptPanel'
 import { terminalJobState, type TranscriptMessage } from '../runtime'
 import type { JobEvent as EventItem } from '../jobEvents'
+import type { ApiCall } from '../http/request'
 import { AREA_ICONS, AREA_LABELS, CONNECTION_LABELS, LockConfirmDialog, SETTINGS_GROUPS, SHORTCUT_PREFIX, ShellIcon, VIEW_AREA, VIEW_DESCRIPTIONS, VIEW_LABELS, VIEW_SUBTITLES, shellErrorText, type ConnectionState, type ShellArea, type ShellView } from './shellNav'
 import { ChangedFileList, ClampedText, DiffBody, DiffStat, ToolCallCard } from '../components/TaskParts'
 import { SetupChecklist } from '../components/SetupChecklist'
@@ -149,7 +150,7 @@ type ConsoleShellProps = {
   sidebarSessions: Session[]
   sidebarActiveId: string
   openConversation: (session: Session) => void
-  api: <T,>(path: string, init?: RequestInit) => Promise<T>
+  api: ApiCall
   archiveSession: (sessionId: string) => Promise<void>
   refresh: () => Promise<void>
   handleChatSessionChange: (sessionId: string) => void
@@ -415,9 +416,9 @@ export function ConsoleShell({
   }
   const saveAgent = async (draft: AgentDraft, agent?: Agent) => {
     const saved = await api<Agent>(agent ? `/api/agents/${encodeURIComponent(agent.id)}` : '/api/agents', {
-      method: agent ? 'PUT' : 'POST', body: JSON.stringify(draft),
+      method: agent ? 'PUT' : 'POST', json: draft,
     })
-    if (!agent) { setSelectedAgentId(saved.id); localStorage.setItem('conveyor-agent', saved.id); selectSession(saved.session_id); setView('chat') }
+    if (saved && !agent) { setSelectedAgentId(saved.id); localStorage.setItem('conveyor-agent', saved.id); selectSession(saved.session_id); setView('chat') }
     await refresh()
   }
   const archiveAgent = async (agent: Agent) => {
@@ -1354,12 +1355,14 @@ export function ConsoleShell({
       onRetry={() => void openSettings(settingsFocus ?? undefined)}
       onClose={() => { setSettingsOpen(false); setSettingsFocus(null) }}
       onSave={async payload => {
-        const result = await api<{ config: ProviderConfig }>('/api/config/provider', { method: 'POST', body: JSON.stringify(payload) })
-        setProviderConfig(result.config)
+        const result = await api<{ config: ProviderConfig }>('/api/config/provider', { json: payload })
+        if (result) setProviderConfig(result.config)
+        else await openSettings(settingsFocus ?? undefined)
       }}
       onActivate={async payload => {
-        const result = await api<{ config: ProviderConfig }>('/api/config/provider/activate', { method: 'POST', body: JSON.stringify(payload) })
-        setProviderConfig(result.config)
+        const result = await api<{ config: ProviderConfig }>('/api/config/provider/activate', { json: payload })
+        if (result) setProviderConfig(result.config)
+        else await openSettings(settingsFocus ?? undefined)
       }} />}
   </main>
 }

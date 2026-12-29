@@ -146,6 +146,8 @@ export function useTaskActions({
             request_id: pending.requestId,
           },
         })
+        // The request id makes a second press safe: it finds the task that is already there.
+        if (!created) throw new Error('服务器的回复没有传完，请再点一次「重试派发」。')
         taskId = created.id
         pending = { ...pending, taskId }
         savePendingDispatch(contextKey, pending)
@@ -168,7 +170,8 @@ export function useTaskActions({
       updateCurrentDraft({ goal: '', acceptanceCriteria: '', fromSuggestion: false, preparedSessionId: undefined, handoffMode: undefined })
       setRetryPrepNote('')
 
-      setDataByContext(prev => {
+      // Without the reply, the list that is read again below shows the task.
+      if (dispatched) setDataByContext(prev => {
         const cur = prev[contextKey]
         const prevTasks = cur?.tasks || []
         const updatedTasks = [dispatched, ...prevTasks.filter(t => t.id !== dispatched.id)]
@@ -229,7 +232,8 @@ export function useTaskActions({
           json: { reason: '用户手动请求取消任务' },
         },
       )
-      setDataByContext(prev => {
+      // Without the reply, the next poll shows it.
+      if (updated) setDataByContext(prev => {
         const cur = prev[contextKey]
         if (!cur) return prev
         return {
@@ -273,7 +277,7 @@ export function useTaskActions({
           },
         },
       )
-      if (contextKey) {
+      if (contextKey && dispatched) {
         setDataByContext(prev => {
           const cur = prev[contextKey]
           const prevTasks = cur?.tasks || []
@@ -322,7 +326,8 @@ export function useTaskActions({
       const created = await apiCall<SupervisorDeployment>('/api/supervisor/deployments', {
         json: { task_id: selectedTask.id },
       })
-      setDataByContext(prev => {
+      // Without the reply, the next poll shows it.
+      if (created) setDataByContext(prev => {
         const cur = prev[contextKey]
         if (!cur) return prev
         return {

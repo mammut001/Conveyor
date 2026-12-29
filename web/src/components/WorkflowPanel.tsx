@@ -1,5 +1,5 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { request, RequestError } from '../http/request'
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { apiFor, RequestError } from '../http/request'
 
 type StepKind = 'work' | 'browser' | 'documents' | 'human' | 'submission'
 type Step = { ordinal: number; kind: StepKind; label: string; state: string; attempts: number }
@@ -129,9 +129,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
   }
 
 
-  const call = useCallback(<T,>(path: string, json?: object): Promise<T> => request<T>(
-    token, path, { json, fallback: status => `Workflow request failed (${status})` },
-  ), [token])
+  const call = useMemo(() => apiFor(token, status => `Workflow request failed (${status})`), [token])
 
   const refresh = useCallback(async () => {
     try {
@@ -179,13 +177,13 @@ export function WorkflowPanel({ token, focusId }: Props) {
     rememberCreate(pending)
     try {
       const item = await call<Workflow>('/api/workflows', {
-        title: planTitle, steps, request_id: pending.requestId,
+        json: { title: planTitle, steps, request_id: pending.requestId },
       })
       // Once an authoritative success arrives, new intentional creates may use a fresh ID.
       rememberCreate(null)
       setFormOpen(false)
       await refresh()
-      setSelectedId(item.id)
+      if (item) setSelectedId(item.id)
     } catch (err) {
       if (authoritativeHttpError(err)) rememberCreate(null)
       setError(err instanceof Error ? err.message : 'Unable to create workflow; retry uses the same request ID')
@@ -218,7 +216,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
     setError('')
     try {
       await call<Workflow>(`/api/workflows/${encodeURIComponent(pending.workflowId)}/action`, {
-        action: pending.action, expected_revision: pending.expectedRevision, request_id: pending.requestId,
+        json: { action: pending.action, expected_revision: pending.expectedRevision, request_id: pending.requestId },
       })
       rememberAction(null)
       await refresh()

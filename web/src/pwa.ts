@@ -1,5 +1,5 @@
 /** Authenticated, opt-in private PWA lifecycle. No bearer token reaches the worker. */
-import { send } from './http/request'
+import { request, send } from './http/request'
 
 export type PushConfig = { enabled: boolean; public_key: string }
 const WORKER_URL = '/sw.js'
@@ -35,10 +35,7 @@ export async function enablePush(token: string): Promise<boolean> {
   if (!subscription) subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true, applicationServerKey: byteArray(config.public_key),
   })
-  const response = await send(token, '/api/push/subscribe', { json: { subscription: subscription.toJSON() }, cache: 'no-store' })
-  if (!response.ok) return false
-  // A 200 that is not JSON is still a failure.
-  await response.json()
+  await request(token, '/api/push/subscribe', { json: { subscription: subscription.toJSON() }, cache: 'no-store' })
   return true
 }
 

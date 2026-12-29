@@ -113,8 +113,7 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
         showProblem(serverName, text ? `切换失败：${text}` : `切换失败（HTTP ${res.status}）`);
         return;
       }
-      // A reply that was cut off is empty here; the switch itself was still made.
-      const item = await replyBody(res, 'PUT') as Partial<ServerItem>;
+      const item = await replyBody(res, 'PUT') as ServerItem | null;
       setServers((prev) => prev.map((s) => (s.name === serverName ? { ...s, enabled: !currentEnabled, ...item } : s)));
     } catch (err) {
       showProblem(serverName, friendlyError(err, '切换时网络出错，请重试').message);

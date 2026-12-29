@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { replyBody } from '../http/replyBody';
 import { replyProblem, send } from '../http/request';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
@@ -29,6 +30,9 @@ import {
   takeNewConversation,
   useNewConversation,
 } from '../chat/newConversation';
+
+/** Done, but the reply was cut off: only the stored conversation knows what came of it. */
+const RESULT_LOST: ChatError = { message: '操作的结果没有传回来，点「重试」重新读取对话就能看到。', action: 'history' };
 
 function findMentionedAgent(
   text: string,
@@ -366,7 +370,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       const res = await send(token, `/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, { json: {} });
       // 404 = token already decided elsewhere or expired.
       if (!res.ok && res.status !== 404) throw new ChatRequestError((await replyProblem(res)).text, res.status);
-      const data = res.ok ? await res.json() : { status: 'expired', result: '' };
+      const data = res.ok ? await replyBody(res, 'POST') : { status: 'expired', result: '' };
+      if (!data) {
+        setError(RESULT_LOST);
+        onApprovalDecided?.();
+        return;
+      }
       if (data.status === 'lane_busy') {
         // Nothing ran and the approval is still pending: keep the card and both buttons.
         setMessages(prev => [...prev, { id: `busy-${approvalId}-${Date.now()}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() }]);
@@ -838,7 +847,12 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         return;
       }
 
-      const data = await res.json().catch(() => ({}));
+      const data = await replyBody(res, 'POST');
+      if (!data) {
+        setError(RESULT_LOST);
+        onSupervisorActivity?.();
+        return;
+      }
       const updatedCard: ActionCard = data.card || {
         ...card,
         used: true,

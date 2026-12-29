@@ -57,13 +57,30 @@ export async function requestError(response: Response, fallback = (status: numbe
 }
 
 export type RequestOptions = SendOptions & { fallback?: (status: number) => string }
+/** Without a body and a method, a request only reads. */
+type ReadOptions = RequestOptions & { json?: undefined; body?: undefined; method?: undefined }
 
-/** Send a request and return the JSON it is answered with. An error status throws a `RequestError`. */
-export async function request<T>(token: string, path: string, { fallback, ...options }: RequestOptions = {}): Promise<T> {
+/**
+ * Send a request and return the JSON it is answered with. An error status throws a `RequestError`.
+ *
+ * A change can also return null: it was made, but the reply was cut off on the way. Whoever needs
+ * the reply then reads the new state again.
+ */
+export function request<T>(token: string, path: string, options?: ReadOptions): Promise<T>
+export function request<T>(token: string, path: string, options: RequestOptions): Promise<T | null>
+export async function request<T>(token: string, path: string, { fallback, ...options }: RequestOptions = {}): Promise<T | null> {
   const response = await send(token, path, options)
   if (!response.ok) throw await requestError(response, fallback)
-  return await replyBody(response, options.method || (options.json === undefined ? 'GET' : 'POST')) as T
+  return await replyBody(response, options.method || (options.json === undefined ? 'GET' : 'POST')) as T | null
 }
 
 /** `request` with the token already in it: what a page hands to its parts. */
-export type ApiCall = <T>(path: string, options?: RequestOptions) => Promise<T>
+export interface ApiCall {
+  <T>(path: string, options?: ReadOptions): Promise<T>
+  <T>(path: string, options: RequestOptions): Promise<T | null>
+}
+
+/** The `ApiCall` of one page. `fallback` words an error for which the server gave no sentence of its own. */
+export function apiFor(token: string, fallback?: (status: number) => string): ApiCall {
+  return <T>(path: string, options?: RequestOptions) => request<T>(token, path, { fallback, ...options }) as Promise<T>
+}

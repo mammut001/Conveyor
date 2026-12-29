@@ -264,9 +264,9 @@ export function PendingPanel({
           posted = await postApprovalInbox(token, row.approvalId, 'reject', {})
           if (!posted.ok) throw postError(posted)
         }
-        const status = typeof posted.data.status === 'string' ? posted.data.status : ''
-        const result = typeof posted.data.result === 'string' ? posted.data.result : ''
-        const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
+        const status = typeof posted.data?.status === 'string' ? posted.data.status : ''
+        const result = typeof posted.data?.result === 'string' ? posted.data.result : ''
+        const executed = typeof posted.data?.executed === 'boolean' ? posted.data.executed : undefined
         const decided = decideOutcome(raw?.tool_name, status, result, executed)
         if ('error' in decided) {
           setRowError({ key: row.key, text: decided.error })
@@ -280,9 +280,10 @@ export function PendingPanel({
         if (!posted.ok) {
           finish(row, '已过期')
         } else {
-          const status = typeof posted.data.status === 'string' ? posted.data.status : (kind === 'approve' ? 'accepted' : 'rejected')
-          const result = typeof posted.data.result === 'string' ? posted.data.result : ''
-          const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
+          const data = posted.data || { status: '' } // cut off: nobody told us what came of it
+          const status = typeof data.status === 'string' ? data.status : (kind === 'approve' ? 'accepted' : 'rejected')
+          const result = typeof data.result === 'string' ? data.result : ''
+          const executed = typeof data.executed === 'boolean' ? data.executed : undefined
           const decided = decideOutcome(undefined, status, result, executed)
           if ('error' in decided) {
             setRowError({ key: row.key, text: decided.error })

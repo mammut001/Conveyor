@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openConsole, sent, type Replies, type Reply } from './standInServer'
+import { CUT_OFF, openConsole, sent, type Replies, type Reply } from './standInServer'
 
 // The two pictures that open over the whole console: the live screen of the agent's desktop, which the
 // owner can take control of, and the last screenshot of the host.
@@ -58,6 +58,25 @@ test('live screen: open the browser, take over, type, hand back', async ({ page 
   const before = writes.length
   await page.getByRole('tab', { name: '详情' }).dispatchEvent('click')
   await expect.poll(() => writes.slice(before)).toEqual([control('release')])
+  expect(errors).toEqual([])
+})
+
+test('live screen: control changes hands also when the reply about it is cut off', async ({ page }) => {
+  const { state, replies } = liveScreen()
+  const { last, errors } = await openConsole(page, 'chat', {
+    ...replies,
+    'POST /api/screen/control': body => { state.controlling = body.action === 'take'; return CUT_OFF },
+    'POST /api/screen/input': CUT_OFF,
+  })
+  const viewer = await openViewer(page)
+  await viewer.getByRole('button', { name: '接管操作' }).click()
+  await expect(viewer.getByRole('button', { name: '交还给助手' })).toBeVisible({ timeout: 2000 })
+  await viewer.getByLabel('发送到主机的文字').fill('你好')
+  await viewer.getByRole('button', { name: '发送', exact: true }).click()
+  await expect.poll(last).toEqual(sent('POST /api/screen/input', { events: [{ t: 'key', key: 'Enter', mods: [] }], agent: 'default' }))
+  await viewer.getByRole('button', { name: '交还给助手' }).click()
+  await expect(viewer.getByRole('button', { name: '接管操作' })).toBeVisible({ timeout: 2000 })
+  await expect(page.getByText('没有送达')).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

@@ -277,8 +277,8 @@ export default function SupervisorGoals({
         `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/stop`,
         { json: {} },
       )
-      setDetail(res)
-      pinGoal(res.id)
+      if (res) setDetail(res)
+      pinGoal(activeGoal.id)
       setFormRequested(false)
       setConfirmStop(false)
       await refresh()
@@ -304,15 +304,12 @@ export default function SupervisorGoals({
           `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/reply`,
           { json: { message, achieved } },
         )
-        setDetail(res)
-        if (isActiveGoalState(res.state)) {
-          pinGoal('')
-          setFormRequested(false)
-          setReplyMessage('')
-        } else {
-          pinGoal(res.id)
-          setFormRequested(false)
-        }
+        if (res) setDetail(res)
+        // Without the reply, `refresh` finds out whether the goal goes on.
+        const goesOn = res ? isActiveGoalState(res.state) : !achieved
+        pinGoal(goesOn ? '' : activeGoal.id)
+        setFormRequested(false)
+        if (goesOn) setReplyMessage('')
         await refresh()
       } catch (err) {
         setReplyError(goalChineseError(err))
