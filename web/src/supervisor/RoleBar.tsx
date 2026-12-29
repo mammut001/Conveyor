@@ -41,11 +41,11 @@ export function SupervisorRoleBar({
   const coordinatorTech = [coordinatorExec, coordinatorModel].filter(Boolean).join(' · ')
 
   // Inline 测试一下: run it once and remember the result so the badge updates without a reload.
-  // `undefined` = not overridden yet (read from workersData); `null`/value = the fresh result.
-  const [piCheckOverride, setPiCheckOverride] = useState<WorkerCheck | null | undefined>(undefined)
+  // Without a result of our own, show the one in workersData, which is polled.
+  const [piCheckOverride, setPiCheckOverride] = useState<WorkerCheck | null>(null)
   const [checkingPi, setCheckingPi] = useState(false)
   const piWorker = workersData?.workers?.find(w => w.id === 'pi') || null
-  const piCheck = piCheckOverride !== undefined ? piCheckOverride : (piWorker?.last_check ?? null)
+  const piCheck = piCheckOverride ?? piWorker?.last_check ?? null
   const runPiCheck = useCallback(async () => {
     if (!apiCall) return
     setCheckingPi(true)
@@ -54,8 +54,8 @@ export function SupervisorRoleBar({
         '/api/workers/pi/check',
         { json: {} },
       )
-      const next = res?.check ?? res?.workers?.find(w => w.id === 'pi')?.last_check ?? null
-      setPiCheckOverride(next ?? null)
+      const next = res?.check ?? res?.workers?.find(w => w.id === 'pi')?.last_check
+      if (next) setPiCheckOverride(next)
     } catch {
       // Keep the previous badge; the owner can tap 测试一下 again.
     } finally {

@@ -197,7 +197,8 @@ test('a draft card sends and denies through the draft endpoint, and other approv
 })
 
 test('an uncertain send keeps its warning on the card and is not filed as 已处理', async ({ page }) => {
-  const { posted } = await install(page, [
+  let items = [
+    approval('other', { tool_name: 'calendar.create', summary: '建一个日程' }),
     approval('draft-uncertain', {
       summary: 'Outbound draft · human Send required',
       tool_name: 'email.send',
@@ -207,7 +208,8 @@ test('an uncertain send keeps its warning on the card and is not filed as 已处
       arg: '[outbound draft]',
       expires_at: '2026-12-31T00:00:00Z',
     }),
-  ], { draftStatus: 'needs_reconciliation' })
+  ]
+  const { posted } = await install(page, items, { draftStatus: 'needs_reconciliation', getItems: () => items })
   await page.goto('/#pending')
 
   const row = page.locator('#pwa-review-draft-uncertain')
@@ -220,6 +222,14 @@ test('an uncertain send keeps its warning on the card and is not filed as 已处
   // Nothing may be sent twice while the outcome is unknown.
   await expect(row.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
   expect(posted.filter(item => item.path === '/api/approval-inbox/draft-uncertain/draft')).toHaveLength(1)
+
+  // Once the server no longer lists the draft, 历史 says that somebody has to look.
+  items = []
+  await page.locator('#pwa-review-other').getByRole('button', { name: '拒绝', exact: true }).click()
+  await expect(row).toHaveAttribute('data-open', 'false')
+  await page.locator('details.pending-history > summary').click()
+  await expect(row.locator('.pending-outcome')).toHaveText('结果不确定，请到对方那里核对，不要重试')
+  await expect(row.getByRole('button')).toHaveCount(0)
 })
 
 test('a long argument and a plain draft are shown whole instead of being dropped', async ({ page }) => {

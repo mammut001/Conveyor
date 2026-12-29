@@ -147,7 +147,7 @@ export default function SupervisorChecks({
     try {
       const res = await apiCall<SupervisorChecksState>(validationPath, { json: { selected: draft } })
       // Saved, but the reply was cut off: what the server has now is what was sent.
-      const now = res || { ...state, selected: draft }
+      const now: SupervisorChecksState = res || { ...state, selected: draft, source: draft.length ? 'repo' : 'none' }
       setState(now)
       setDraft(Array.isArray(now.selected) ? now.selected : [])
       setSaved(true)

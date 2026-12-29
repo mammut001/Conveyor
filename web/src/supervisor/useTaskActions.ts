@@ -170,9 +170,11 @@ export function useTaskActions({
       updateCurrentDraft({ goal: '', acceptanceCriteria: '', fromSuggestion: false, preparedSessionId: undefined, handoffMode: undefined })
       setRetryPrepNote('')
 
-      // Without the reply, the list that is read again below shows the task.
-      if (dispatched) setDataByContext(prev => {
+      setDataByContext(prev => {
         const cur = prev[contextKey]
+        // Without the reply, the list that is read again below shows the newest task, which is this
+        // one. The owner's pick of an older task must not stand in its way.
+        if (!dispatched) return cur ? { ...prev, [contextKey]: { ...cur, userSelected: false } } : prev
         const prevTasks = cur?.tasks || []
         const updatedTasks = [dispatched, ...prevTasks.filter(t => t.id !== dispatched.id)]
         return {

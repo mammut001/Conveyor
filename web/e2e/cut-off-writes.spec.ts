@@ -27,12 +27,96 @@ test('project page: save the checks, start a project', async ({ page }) => {
   await expect(page.getByText('自动检查：2 项')).toBeVisible()
   await expect(page.getByLabel('构建项目')).toBeChecked()
   expect(last()).toEqual(sent('POST /api/supervisor/repositories/repo-a/validation', { selected: ['test', 'build'] }))
+  await page.getByLabel('构建项目').uncheck()
+  await page.getByLabel('运行测试').uncheck()
+  await page.locator('.sup-checks-body').getByRole('button', { name: '保存' }).click()
+  await expect(page.getByText('自动检查：未设置')).toBeVisible()
 
   await page.getByRole('button', { name: '新建项目' }).click()
   await page.getByLabel('项目名称').fill('运维门户')
   await page.getByRole('button', { name: '创建项目' }).click()
   await expect(page.getByLabel('项目名称')).toHaveCount(0)
   await expect(page.getByRole('tree', { name: '仓库与工作目录列表' })).toContainText('运维门户')
+  expect(errors).toEqual([])
+})
+
+test('project page: start a project while the list is being read', async ({ page }) => {
+  const projects = [project('repo-a', 'Shop', 'wt-a')]
+  let slow = 0
+  const { writes, errors } = await openConsole(page, 'code', {
+    ...PROJECT_PAGE,
+    // Answered with what there was when it was asked.
+    'GET /api/supervisor/repositories': () => ({ body: { repositories: [...projects] }, after: slow }),
+    'GET /api/supervisor/repositories/repo-a/validation': { body: {
+      repo_id: 'repo-a', candidates: [{ id: 'test', label: '运行测试', argv: ['npm', 'test'], reason: '', available: true, unavailable_reason: '' }],
+      selected: [], source: 'repo', env_commands: [], effective: [],
+    } },
+    'POST /api/supervisor/repositories/repo-a/validation': { body: {
+      repo_id: 'repo-a', candidates: [], selected: ['test'], source: 'repo', env_commands: [], effective: [],
+    } },
+    'POST /api/supervisor/projects': body => { slow = 0; projects.push(project('repo-b', body.name, 'wt-b')); return CUT_OFF },
+  })
+  await page.getByText('自动检查：', { exact: false }).first().click()
+  await page.getByLabel('运行测试').check()
+  await page.getByRole('button', { name: '新建项目' }).click()
+  await page.getByLabel('项目名称').fill('运维门户')
+  slow = 4000
+  await page.locator('.sup-checks-body').getByRole('button', { name: '保存' }).click()
+  await expect.poll(() => writes.length).toBe(1)
+  await page.getByRole('button', { name: '创建项目' }).click()
+  const list = page.getByRole('tree', { name: '仓库与工作目录列表' })
+  await expect(list).toContainText('运维门户', { timeout: 2000 })
+  await page.waitForTimeout(4000)
+  await expect(list).toContainText('运维门户')
+  expect(errors).toEqual([])
+})
+
+test('project page: start a task while an older one is picked', async ({ page }) => {
+  const tasks = [task('task-2', 'completed', '补日志'), task('task-1', 'completed', '修登录')]
+  const detail = (id: string) => () => ({ body: { ...tasks.find(item => item.id === id), handoffs: [], executions: [] } })
+  const { errors } = await openConsole(page, 'code', {
+    ...PROJECT_PAGE,
+    'GET /api/supervisor/tasks': () => ({ body: { tasks, count: tasks.length } }),
+    'GET /api/supervisor/tasks/task-1': detail('task-1'),
+    'GET /api/supervisor/tasks/task-2': detail('task-2'),
+    'GET /api/supervisor/tasks/task-9': detail('task-9'),
+    'POST /api/supervisor/tasks': body => { tasks.unshift(task('task-9', 'pending', body.goal)); return { body: tasks[0] } },
+    'POST /api/supervisor/tasks/task-9/dispatch': () => { tasks[0] = task('task-9', 'running', tasks[0].goal); return CUT_OFF },
+  })
+  await page.locator('.sup-run-history-bar').click()
+  const older = page.locator('.sup-run-row-button', { hasText: 'task-1' })
+  await older.click()
+  await expect(older).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('textbox', { name: '任务目标' }).fill('给登录页加测试')
+  await page.getByRole('button', { name: '开始执行' }).click()
+  const result = page.getByRole('region', { name: '当前任务进度与结果' })
+  await expect(result).toContainText('给登录页加测试')
+  await expect(result).toContainText('执行中')
+  await expect(older).toHaveAttribute('aria-pressed', 'false')
+  expect(errors).toEqual([])
+})
+
+test('project page: test the built-in executor', async ({ page }) => {
+  let checked = false
+  const check = { ok: true, message: '可以用', checked_at: at, duration_ms: 900 }
+  const { last, errors } = await openConsole(page, 'code', {
+    ...PROJECT_PAGE,
+    'GET /api/supervisor/capabilities': { body: {
+      ...(PROJECT_PAGE['GET /api/supervisor/capabilities'] as { body: object }).body,
+      roles: Object.fromEntries(['analyst', 'implementer', 'reviewer'].map(name => [name, { executor: 'pi', model: null, available: true }])),
+      executors: [{ name: 'pi', label: 'Pi', available: true }],
+    } },
+    'GET /api/workers': () => ({ body: { active: 'pi', install_enabled: false, switch_log: [], workers: [{
+      id: 'pi', label: 'Pi（内置）', installed: true, version: '1.0', path: null, auth: 'ok', login_command: '', install_command: null, install_supported: false,
+      runnable: true, enabled: true, priority: 1, quota: { state: 'available', reset_at: null, reason: null }, last_check: checked ? check : null,
+    }] } }),
+    'POST /api/workers/pi/check': () => { checked = true; return CUT_OFF },
+  })
+  const card = page.locator('.sup-role-card', { hasText: '分析' })
+  await card.getByRole('button', { name: '测试一下' }).click()
+  // The next look at the executors brings the result.
+  await expect(card.locator('.sup-role-badge')).toHaveText('已测试可用', { timeout: 8000 })
+  expect(last()).toEqual(sent('POST /api/workers/pi/check', {}))
   expect(errors).toEqual([])
 })
 
@@ -140,12 +224,107 @@ test('chat: approve an action', async ({ page }) => {
     },
   })
   await page.locator('.chat-approval-card').getByRole('button', { name: '批准' }).click()
-  await expect(page.getByText('操作的结果没有传回来')).toBeVisible()
-  await expect(page.getByText('已过期')).toHaveCount(0)
-  await page.getByRole('button', { name: '重试', exact: true }).click()
+  // The page reads the conversation again by itself.
   await expect(page.getByText('旧构建已经删掉了。')).toBeVisible()
   await expect(page.locator('.chat-approval-record')).toContainText('已批准')
+  await expect(page.locator('.chat-inline-error')).toHaveCount(0)
   expect(last()).toEqual(sent('POST /api/approvals/ap-1/approve', {}))
+  expect(errors).toEqual([])
+})
+
+test('chat: approve an action that was decided elsewhere', async ({ page }) => {
+  let approval = { id: 'ap-1', tool_name: 'pi.destructive_task', arg: 'tmp/old-build', status: 'pending' }
+  const { errors } = await openConsole(page, 'chat', {
+    'GET /api/chat/history': () => ({ body: { messages: [{ role: 'assistant', text: '需要你确认', created_at: at, approval }] } }),
+    'POST /api/approvals/ap-1/approve': () => { approval = { ...approval, status: 'denied' }; return { status: 404, body: { error: 'not found' } } },
+  })
+  await page.locator('.chat-approval-card').getByRole('button', { name: '批准' }).click()
+  await expect(page.locator('.chat-approval-record')).toContainText('已拒绝')
+  await expect(page.getByText('已过期')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('chat: approve an action while an answer is being written', async ({ page }) => {
+  let approval = { id: 'ap-1', tool_name: 'pi.destructive_task', arg: 'tmp/old-build', status: 'pending' }
+  const { errors } = await openConsole(page, 'chat', {
+    'GET /api/chat/history': () => ({ body: { messages: [{ role: 'assistant', text: '需要你确认', created_at: at, approval }] } }),
+    'POST /api/chat': { after: 3000, headers: { 'content-type': 'text/event-stream' }, raw: 'event: message\ndata: {"text":"下午三点。"}\n\nevent: done\ndata: {}\n\n' },
+    'POST /api/approvals/ap-1/approve': () => { approval = { ...approval, status: 'approved' }; return CUT_OFF },
+  })
+  await page.locator('.chat-composer textarea').fill('几点开会')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.locator('.chat-approval-card').getByRole('button', { name: '批准' }).click()
+  // Reading the conversation now would wipe the question that is being answered.
+  await expect(page.getByText('操作的结果没有传回来')).toBeVisible()
+  await expect(page.getByText('几点开会')).toBeVisible()
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.locator('.chat-approval-record')).toContainText('已批准')
+  expect(errors).toEqual([])
+})
+
+test('chat: approve an action that has expired while an answer is being written', async ({ page }) => {
+  const approval = { id: 'ap-1', tool_name: 'pi.destructive_task', arg: 'tmp/old-build', status: 'pending' }
+  const { errors } = await openConsole(page, 'chat', {
+    'GET /api/chat/history': () => ({ body: { messages: [{ role: 'assistant', text: '需要你确认', created_at: at, approval }] } }),
+    'POST /api/chat': { after: 3000, headers: { 'content-type': 'text/event-stream' }, raw: 'event: message\ndata: {"text":"下午三点。"}\n\nevent: done\ndata: {}\n\n' },
+    'POST /api/approvals/ap-1/approve': { status: 404, body: { error: 'not found' } },
+  })
+  await page.locator('.chat-composer textarea').fill('几点开会')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.locator('.chat-approval-card').getByRole('button', { name: '批准' }).click()
+  await expect(page.locator('.chat-approval-record')).toContainText('已过期')
+  await expect(page.locator('.chat-inline-error')).toHaveCount(0)
+  await expect(page.getByText('几点开会')).toBeVisible()
+  await expect(page.getByText('下午三点。')).toBeVisible({ timeout: 6000 })
+  expect(errors).toEqual([])
+})
+
+test('chat: approve an action below an answer that broke off', async ({ page }) => {
+  const approval = (id: string) => ({ id, tool_name: 'pi.destructive_task', arg: id, status: 'pending' })
+  const [old, fresh] = [approval('tmp/old-build'), approval('tmp/new-build')]
+  const asked: object[] = []
+  const { errors } = await openConsole(page, 'chat', {
+    'GET /api/chat/history': () => ({ body: { messages: [
+      ...[old, fresh].map(item => ({ role: 'assistant', text: '需要你确认', created_at: at, approval: item })), ...asked,
+    ] } }),
+    // The server keeps the question. The half of the answer that arrived is on the page only.
+    'POST /api/chat': () => {
+      asked.push({ role: 'user', text: '几点开会', created_at: at })
+      return { headers: { 'content-type': 'text/event-stream' }, raw: 'event: delta\ndata: {"text":"下午三点，在二楼"}\n\n' }
+    },
+    'POST /api/approvals/tmp%2Fold-build/approve': { status: 404, body: { error: 'not found' } },
+    'POST /api/approvals/tmp%2Fnew-build/approve': () => { fresh.status = 'approved'; return CUT_OFF },
+  })
+  await page.locator('.chat-composer textarea').fill('几点开会')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.getByText('下午三点，在二楼')).toBeVisible()
+  const press = (name: string) => page.locator('.chat-approval-card', { hasText: name }).getByRole('button', { name: '批准' }).click()
+  const settled = (name: string) => page.locator('.chat-approval-record', { hasText: name })
+  await press('tmp/old-build')
+  await expect(settled('tmp/old-build')).toContainText('已过期')
+  await press('tmp/new-build')
+  // Done, but how is not known yet, so there is nothing left to press again.
+  await expect(settled('tmp/new-build')).toContainText('已处理')
+  await expect(page.getByText('操作的结果没有传回来')).toBeVisible()
+  await expect(page.getByText('下午三点，在二楼')).toBeVisible()
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(settled('tmp/new-build')).toContainText('已批准')
+  expect(errors).toEqual([])
+})
+
+test('chat: approve an action, and then the conversation cannot be read', async ({ page }) => {
+  const approval = { id: 'ap-1', tool_name: 'pi.destructive_task', arg: 'tmp/old-build', status: 'pending' }
+  let signal = true
+  const { errors } = await openConsole(page, 'chat', {
+    'GET /api/chat/history': () => signal ? { body: { messages: [{ role: 'assistant', text: '需要你确认', created_at: at, approval }] } } : { status: 503, body: {} },
+    'POST /api/approvals/ap-1/approve': () => { approval.status = 'approved'; signal = false; return CUT_OFF },
+  })
+  await page.locator('.chat-approval-card').getByRole('button', { name: '批准' }).click()
+  await expect(page.getByText('操作的结果没有传回来')).toBeVisible()
+  await expect(page.locator('.chat-approval-record')).toContainText('已处理')
+  signal = true
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.locator('.chat-approval-record')).toContainText('已批准')
   expect(errors).toEqual([])
 })
 
@@ -199,11 +378,46 @@ test('chat: press a button on a card', async ({ page }) => {
   })
   const shown = page.locator('.chat-action-card')
   await shown.getByRole('button', { name: '开始', exact: true }).click()
-  await expect(page.getByText('操作的结果没有传回来')).toBeVisible()
-  await page.getByRole('button', { name: '重试', exact: true }).click()
   await expect(shown.getByRole('status')).toContainText('已开始持续改进「Shop」')
   await expect(shown.getByRole('button', { name: '开始', exact: true })).toBeDisabled()
+  await expect(page.locator('.chat-inline-error')).toHaveCount(0)
   expect(writes).toEqual([sent('POST /api/chat/actions', { action_id: 'act-1' })])
+  expect(errors).toEqual([])
+})
+
+test('chat: press a button that goes on with a step on this page', async ({ page }) => {
+  // The stored conversation says that the button was pressed, but not what the page has to do next.
+  const card = (id: string, label: string, action: string, outcome: string, payload = {}) => ({
+    id, title: label, text: '', used: false, outcome: '', buttons: [{ id: `press-${id}`, label, action, style: 'secondary', payload }], then: outcome,
+  })
+  const cards = [
+    card('a', '让它开始干活', 'prefill_timed_goal', '已填到输入框，确认后发送就开始', { repo_id: 'repo-a', repo_name: 'Shop' }),
+    card('d', '去创建项目', 'prefill_create_project', '请在输入框中补充项目名称'),
+    card('b', '不是', 'reject_clarified_intent', '好的，按普通对话回答'),
+    card('c', '改一改', 'edit_timed_goal', '已转到「项目 › 目标」修改', { repo_id: 'repo-a', worktree_id: 'wt-a', goal_outcome: '首页一秒内打开' }),
+  ]
+  const { writes, errors } = await openConsole(page, 'chat', {
+    ...PROJECT_PAGE,
+    'GET /api/chat/history': () => ({ body: { messages: cards.map(item => (
+      { role: 'assistant', text: item.title, kind: 'action_card', created_at: at, action_card: item }
+    )) } }),
+    'POST /api/chat/actions': body => {
+      const pressed = cards.find(item => item.buttons[0].id === body.action_id)!
+      Object.assign(pressed, { used: true, outcome: pressed.then })
+      return CUT_OFF
+    },
+  })
+  const press = (label: string) => page.locator('.chat-action-card').getByRole('button', { name: label, exact: true }).click()
+  const box = page.locator('.chat-composer textarea')
+  await press('让它开始干活')
+  await expect(box).toHaveValue('在 Shop 上持续改进 2 小时：')
+  await press('去创建项目')
+  await expect(box).toHaveValue('帮我创建一个项目叫 ')
+  await press('不是')
+  await expect(page.getByText('服务器的回复没有传回来，请把刚才那句话再发一次。')).toBeVisible()
+  await press('改一改')
+  await expect(page.locator('.sup-goals-view textarea').first()).toHaveValue('首页一秒内打开')
+  expect(writes).toHaveLength(4)
   expect(errors).toEqual([])
 })
 
@@ -238,39 +452,157 @@ test('待处理: a webhook secret that was lost, and one that has been replaced'
 })
 
 test('待处理: approve what a routine asks for', async ({ page }) => {
-  const { last, errors } = await openConsole(page, 'inbox', {
-    'GET /api/inbox': { body: { unread: 1, items: [{
-      id: 9, routine_id: 5, routine_name: '清理磁盘', status: 'approval_pending', trigger: 'schedule', output: '要删除旧日志', started_at: at, finished_at: at,
-      read_at: null, approval_id: 'tok-1', approval: { id: 'tok-1', status: 'pending' },
-    }] } },
-    'POST /api/approvals/tok-1/approve': CUT_OFF,
+  const run = (id: number, name: string) => ({
+    id, routine_id: id, routine_name: name, status: 'approval_pending', trigger: 'schedule', output: '要删除旧日志', started_at: at, finished_at: at,
+    read_at: null, approval_id: `tok-${id}`, approval: { id: `tok-${id}`, status: 'pending' },
+  })
+  const [disk, logs] = [run(1, '清理磁盘'), run(2, '清理日志')]
+  // The first press comes to nothing (another task was running), the second one is done.
+  const presses = [{}, { status: 'executed', approval: { id: 'tok-1', status: 'approved' } }]
+  const { writes, errors } = await openConsole(page, 'inbox', {
+    'GET /api/inbox': () => ({ body: { unread: 2, items: [disk, logs] } }),
+    'POST /api/approvals/tok-1/approve': () => { Object.assign(disk, presses.shift()); return CUT_OFF },
+    'POST /api/approvals/tok-2/approve': () => { Object.assign(logs, { status: 'expired', approval: { id: 'tok-2', status: 'expired' } }); return CUT_OFF },
+  })
+  const row = (name: string) => page.locator('.pending-row', { hasText: name })
+  const again = '处理的结果没有传回来。这条还在等你处理，可以再点一次。'
+  await row('清理磁盘').getByRole('button', { name: '批准' }).click()
+  await expect(row('清理磁盘')).toContainText(again)
+  await expect(row('清理日志')).not.toContainText(again)
+  await row('清理磁盘').getByRole('button', { name: '批准' }).click()
+  await page.locator('.pending-history > summary').click()
+  await expect(page.locator('.pending-history .pending-row')).toContainText('清理磁盘')
+  await expect(row('清理磁盘').locator('.pending-outcome')).toHaveText('已批准')
+
+  // Too late: there is nothing left to press again.
+  await row('清理日志').getByRole('button', { name: '批准' }).click()
+  await expect(row('清理日志').getByRole('button', { name: '去看' })).toBeVisible()
+  await expect(row('清理日志')).not.toContainText(again)
+  const press = sent('POST /api/approvals/tok-1/approve', {})
+  expect(writes).toEqual([press, press, sent('POST /api/approvals/tok-2/approve', {})])
+  expect(errors).toEqual([])
+})
+
+test('待处理: approve what is no longer listed afterwards', async ({ page }) => {
+  let items = [{
+    id: 'ap-1', kind: 'tool', source: 'chat', tool_name: 'email.send', summary: '发送周报', danger: 'write', arg: 'boss@example.com', editable: false, draft: null,
+    created_at: at, session_id: 's',
+  }]
+  const { writes, errors } = await openConsole(page, 'inbox', {
+    'GET /api/approval-inbox': () => ({ body: { items, counts: { total: items.length } } }),
+    'POST /api/approval-inbox/ap-1/approve': () => { items = []; return CUT_OFF },
   })
   await page.getByRole('list', { name: '待处理' }).getByRole('button', { name: '批准' }).click()
   await page.locator('.pending-history > summary').click()
-  // It may have been refused as well (another task was running), so nothing is claimed.
+  // Approved, refused or expired: nobody knows, so nothing is claimed.
   await expect(page.locator('.pending-history')).toContainText('结果不确定')
   await expect(page.locator('.pending-history')).not.toContainText('已批准')
-  expect(last()).toEqual(sent('POST /api/approvals/tok-1/approve', {}))
+  expect(writes).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+test('待处理: approve, and then the list cannot be read', async ({ page }) => {
+  const waiting = (id: string, summary: string) => ({
+    id, kind: 'tool', source: 'chat', tool_name: 'notes.add', summary, danger: 'write', arg: summary, editable: false, draft: null, created_at: at, session_id: 's',
+  })
+  const items = [waiting('ap-1', '发送周报'), waiting('ap-2', '删除草稿'), waiting('ap-3', '归档日志')]
+  let signal = true
+  const { writes, errors } = await openConsole(page, 'inbox', {
+    'GET /api/approval-inbox': () => signal ? { body: { items, counts: { total: items.length } } } : { status: 503, body: {} },
+    // Another task was running: nothing was done, and nobody heard it.
+    'POST /api/approval-inbox/ap-1/approve': () => { signal = false; return CUT_OFF },
+    'POST /api/approval-inbox/ap-2/reject': () => { signal = true; items.splice(1, 1); return { status: 404, body: { error: 'not found' } } },
+  })
+  const open = page.getByRole('list', { name: '待处理' }).locator('.pending-row')
+  const again = '处理的结果没有传回来。这条还在等你处理，可以再点一次。'
+  await open.filter({ hasText: '发送周报' }).getByRole('button', { name: '批准' }).click()
+  // The list on the page is older than the press, so it does not say whether the row still waits.
+  await expect(open).toHaveCount(2)
+  await expect(page.getByText(again)).toHaveCount(0)
+  await page.locator('.pending-history > summary').click()
+  const past = page.getByRole('list', { name: '历史' }).locator('.pending-row')
+  await expect(past).toHaveCount(1)
+  await expect(past).toContainText('结果不确定')
+
+  await open.filter({ hasText: '删除草稿' }).getByRole('button', { name: '拒绝' }).click()
+  await expect(past).toHaveCount(1)
+  await expect(past).toContainText('删除草稿')
+  await expect(past).toContainText('已过期')
+  await expect(open.filter({ hasText: '发送周报' })).toContainText(again)
+  await expect(open.filter({ hasText: '归档日志' })).not.toContainText(again)
+  expect(writes).toHaveLength(2)
+  expect(errors).toEqual([])
+})
+
+test('待处理: a routine\'s approval is one row, before and after', async ({ page }) => {
+  let run: any = {
+    id: 1, routine_id: 1, routine_name: '清理磁盘', status: 'approval_pending', trigger: 'schedule', output: '要删除旧日志', started_at: at, finished_at: at,
+    read_at: null, approval_id: 'tok-1', approval: { id: 'tok-1', status: 'pending' },
+  }
+  let items = [{
+    id: 'tok-1', kind: 'tool', source: 'routine', routine_id: 1, routine_name: '清理磁盘', tool_name: 'pi.destructive_task', summary: '删除旧日志', danger: 'destructive',
+    arg: '/var/log/old', editable: false, draft: null, created_at: at, session_id: 's',
+  }]
+  const { errors } = await openConsole(page, 'inbox', {
+    'GET /api/inbox': () => ({ body: { unread: 1, items: [run] } }),
+    'GET /api/approval-inbox': () => ({ body: { items, counts: { total: items.length } } }),
+    'POST /api/approval-inbox/tok-1/approve': () => {
+      items = []
+      run = { ...run, status: 'executed', approval: { id: 'tok-1', status: 'approved' } }
+      return CUT_OFF
+    },
+  })
+  const rows = page.locator('.pending-row')
+  await expect(rows).toHaveCount(1)
+  await rows.getByRole('button', { name: '批准' }).click()
+  await page.locator('.pending-history > summary').click()
+  await expect(rows).toHaveCount(1)
+  // The reply was lost, but the inbox knows.
+  await expect(rows.locator('.pending-outcome')).toHaveText('已批准')
+  expect(errors).toEqual([])
+})
+
+test('memory: keep a sentence', async ({ page }) => {
+  const items: object[] = []
+  const replies = [CUT_OFF, { status: 201, body: { ok: true, id: 1 } }]
+  const { writes, errors } = await openConsole(page, 'memory', {
+    'GET /api/memory': () => ({ body: { items, counts: { profile: items.length, log: 0 }, shared: false, profile_cap: 8 } }),
+    'POST /api/memory': body => {
+      // The same sentence twice is kept once.
+      if (!items.length) items.push({ id: 1, kind: 'profile', source: 'owner', text: body.text, day: '2026-12-28', created_at: at, updated_at: at, source_channel: 'web' })
+      return replies.shift()!
+    },
+  })
+  const box = page.getByLabel('添加一条记忆')
+  await box.fill('我喜欢简短回答')
+  await page.getByRole('button', { name: '记住', exact: true }).click()
+  // The server refuses with a 200 as well, so the text stays until somebody says it is kept.
+  await expect(page.getByText('服务器的回复没有传回来，请再点一次「记住」。')).toBeVisible()
+  await expect(box).toHaveValue('我喜欢简短回答')
+  await page.getByRole('button', { name: '记住', exact: true }).click()
+  await expect(page.getByText('已记住。')).toBeVisible()
+  await expect(box).toHaveValue('')
+  expect(writes[1]).toEqual(writes[0])
   expect(errors).toEqual([])
 })
 
 test('值守: run a patrol', async ({ page }) => {
-  let alerts: object[] = []
+  const found = { source: 'host.disk', severity: 'warning', title: '磁盘快满了', summary: '只剩 2 GB', fingerprint: 'host.disk', created_at: at }
+  const replies = [CUT_OFF, { body: { ok: true, is_healthy: false, alerts: [found], suppressed: [], timestamp: at } }]
   const { last, errors } = await openConsole(page, 'teammate', {
-    'GET /api/teammate/status': () => ({ body: {
+    // What a patrol started here finds is only in its reply; it is not added to this list.
+    'GET /api/teammate/status': { body: {
       enabled: true, is_paused: false, paused_until: null, muted_sources: [], interval_seconds: 300, cooldown_seconds: 7200, last_patrol_at: at,
-      total_alerts_count: alerts.length, recent_alerts: alerts, monitored_services: [], thresholds: { disk_pct: 90, disk_gb: 3, load_ratio: 2, error_burst: 5 },
+      total_alerts_count: 0, recent_alerts: [], monitored_services: [], thresholds: { disk_pct: 90, disk_gb: 3, load_ratio: 2, error_burst: 5 },
       status_text: '',
-    } }),
-    'POST /api/teammate/patrol': () => {
-      alerts = [{ source: 'host.disk', severity: 'warning', title: '磁盘快满了', summary: '只剩 2 GB', fingerprint: 'host.disk', created_at: at }]
-      return CUT_OFF
-    },
+    } },
+    'POST /api/teammate/patrol': () => replies.shift()!,
   }, { features: { teammate: true } })
   await page.getByRole('button', { name: '立即巡检' }).click()
-  await expect(page.getByText('巡检跑完了，但结果没有传回来。发现的问题会列在下面。')).toBeVisible()
-  await expect(page.getByText('磁盘快满了')).toBeVisible()
+  await expect(page.getByText('巡检的结果没有传回来，请再点一次「立即巡检」。')).toBeVisible()
   await expect(page.getByText('巡检没有完成')).toHaveCount(0)
+  await page.getByRole('button', { name: '立即巡检' }).click()
+  await expect(page.getByText('磁盘快满了')).toBeVisible()
   expect(last()).toEqual(sent('POST /api/teammate/patrol', { force: true }))
   expect(errors).toEqual([])
 })

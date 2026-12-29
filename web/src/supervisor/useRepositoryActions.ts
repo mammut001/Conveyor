@@ -11,7 +11,8 @@ const withEntry = <T extends { id: string }>(list: T[], entry: T): T[] => (
 )
 
 // Every action below can be answered with null: it was done, but the reply was cut off. The list
-// that is read again afterwards then shows the result.
+// that is read again afterwards then shows the result. It has to be a new read (fresh), because one
+// that is already under way may have been asked before the change.
 export function useRepositoryActions({
   apiCall,
   repositories,
@@ -35,7 +36,7 @@ export function useRepositoryActions({
   contextGenRef: RefObject<number>
   contextAbortRef: RefObject<AbortController | null>
   goalInputRef: RefObject<HTMLTextAreaElement | null>
-  refreshRepositories: () => Promise<void>
+  refreshRepositories: (options?: { fresh?: boolean }) => Promise<void>
 }) {
   // Repository registration & worktree creation states
   const [registerBusy, setRegisterBusy] = useState(false)
@@ -64,7 +65,7 @@ export function useRepositoryActions({
         const firstWt = (created.worktrees || []).find(w => w.managed && !w.is_main) || created.worktrees?.[0]
         selectWorktreeContext(created.id, firstWt?.id || '')
       }
-      void refreshRepositories()
+      void refreshRepositories({ fresh: !created })
       return true
     } catch (err) {
       setRegisterError(err instanceof Error ? err.message : '注册仓库失败')
@@ -95,7 +96,7 @@ export function useRepositoryActions({
           window.setTimeout(() => goalInputRef.current?.focus(), 50)
         }
       }
-      void refreshRepositories()
+      void refreshRepositories({ fresh: !created })
       return true
     } catch (err) {
       setCreateProjectError(err instanceof Error ? err.message : '新建项目失败')
@@ -124,7 +125,7 @@ export function useRepositoryActions({
         )))
         selectWorktreeContext(repoId, createdWt.id)
       }
-      void refreshRepositories()
+      void refreshRepositories({ fresh: !createdWt })
       return true
     } catch (err) {
       setCreateWorktreeError(err instanceof Error ? err.message : '新建工作目录失败')
@@ -153,7 +154,7 @@ export function useRepositoryActions({
         setRepositories(prev => prev.map(repo => (
           holds(repo) ? { ...repo, worktrees: withEntry(repo.worktrees, restored) } : repo
         )))
-      } else await refreshRepositories()
+      } else await refreshRepositories({ fresh: true })
       const ownerRepo = repositories.find(holds)
       if (ownerRepo) selectWorktreeContext(ownerRepo.id, worktreeId)
     } catch (err) {
@@ -192,7 +193,7 @@ export function useRepositoryActions({
           saveContext(next.repoId, next.worktreeId)
         }
       }
-      void refreshRepositories()
+      void refreshRepositories({ fresh: !updated })
       return true
     } catch (err) {
       setArchiveError({
@@ -227,7 +228,7 @@ export function useRepositoryActions({
           selectWorktreeContext(updated.id, preferred.id)
         }
       }
-      void refreshRepositories()
+      void refreshRepositories({ fresh: !updated })
     } catch (err) {
       setUnarchiveError(err instanceof Error ? err.message : '恢复项目失败，请稍后再试')
     } finally {

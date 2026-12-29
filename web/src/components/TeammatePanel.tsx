@@ -245,7 +245,8 @@ export function TeammatePanel({ token, onSendToChat }: TeammatePanelProps) {
       const data = await replyBody(res, 'POST') as PatrolResult | null;
       setPatrolResult(data);
       setProblem(null);
-      if (!data) setNotice('巡检跑完了，但结果没有传回来。发现的问题会列在下面。');
+      // What a patrol started here finds is only in its reply: the server keeps no record of it.
+      if (!data) setNotice('巡检的结果没有传回来，请再点一次「立即巡检」。');
       void loadStatus();
     } catch {
       setProblem({ message: '无法连接服务器，巡检没有完成。' });

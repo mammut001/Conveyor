@@ -95,6 +95,7 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
       // Both 200 and 502 return the updated ServerItem
       const item = await res.json().catch(() => null) as ServerItem | null;
       if (item?.name) setServers((prev) => prev.map((s) => (s.name === serverName ? item : s)));
+      else if (res.ok) await load();
       if (res.status === 502) showProblem(serverName, item?.error ? `连不上这个 MCP 服务：${item.error}` : '连不上这个 MCP 服务');
     } catch (err) {
       showProblem(serverName, friendlyError(err, '刷新时网络出错，请重试').message);
@@ -106,6 +107,7 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
   const handleToggle = async (serverName: string, currentEnabled: boolean) => {
     setToggling((prev) => ({ ...prev, [serverName]: true }));
     showProblem(serverName, '');
+    setError('');
     try {
       const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}`, { method: 'PUT', json: { enabled: !currentEnabled } });
       if (!res.ok) {
@@ -114,7 +116,9 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
         return;
       }
       const item = await replyBody(res, 'PUT') as ServerItem | null;
-      setServers((prev) => prev.map((s) => (s.name === serverName ? { ...s, enabled: !currentEnabled, ...item } : s)));
+      setServers((prev) => prev.map((s) => (s.name === serverName ? { ...s, ...(item || { enabled: !currentEnabled }) } : s)));
+      // The status and the tools change with the switch. Without the reply they have to be read.
+      if (!item) await load();
     } catch (err) {
       showProblem(serverName, friendlyError(err, '切换时网络出错，请重试').message);
     } finally {

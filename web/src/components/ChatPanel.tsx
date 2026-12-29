@@ -363,17 +363,38 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     textareaRef.current?.focus();
   };
 
+  // Reading the conversation again would wipe words that only this page has: an answer that is
+  // being written, or the half of one that broke off.
+  const hasUnstored = () => sendingRef.current || messagesRef.current.some(m => m.interrupted);
+  const readResult = async () => {
+    const version = historyVersionRef.current + 1;
+    if (hasUnstored() || (!await loadHistory(sessionIdRef.current) && historyVersionRef.current === version)) setError(RESULT_LOST);
+  };
+
   const handleApprovalDecision = async (approvalId: string, approve: boolean) => {
     setApprovalsInProgress(prev => ({ ...prev, [approvalId]: true }));
     setError(null);
+    const settle = (status: string, result?: string) => setMessages(prev => prev.flatMap(m => {
+      if (m.pendingApproval?.id !== approvalId) return [m];
+      const { tool_name, arg, summary } = m.pendingApproval;
+      const settled: ChatMessage = { ...m, pendingApproval: undefined, resolvedApproval: { tool_name, arg, summary, status } };
+      return result ? [settled, { id: `result-${approvalId}`, role: 'assistant', text: result, created_at: new Date().toISOString() }] : [settled];
+    }));
     try {
       const res = await send(token, `/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, { json: {} });
-      // 404 = token already decided elsewhere or expired.
-      if (!res.ok && res.status !== 404) throw new ChatRequestError((await replyProblem(res)).text, res.status);
-      const data = res.ok ? await replyBody(res, 'POST') : { status: 'expired', result: '' };
-      if (!data) {
-        setError(RESULT_LOST);
+      if (res.status === 404) {
+        // Expired, or decided elsewhere: the stored conversation knows which.
+        settle('expired');
         onApprovalDecided?.();
+        if (!hasUnstored()) await loadHistory(sessionIdRef.current);
+        return;
+      }
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
+      const data = await replyBody(res, 'POST');
+      if (!data) {
+        settle('closed');
+        onApprovalDecided?.();
+        await readResult();
         return;
       }
       if (data.status === 'lane_busy') {
@@ -382,31 +403,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         return;
       }
       // 'failed' was approved; the deletion did not finish and the result text says why.
-      const status = data.status === 'accepted' || data.status === 'failed' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired';
-      setMessages(prev => {
-        const next: ChatMessage[] = [];
-        for (const m of prev) {
-          if (m.pendingApproval?.id === approvalId) {
-            next.push({
-              ...m,
-              pendingApproval: undefined,
-              resolvedApproval: {
-                tool_name: m.pendingApproval.tool_name,
-                arg: m.pendingApproval.arg,
-                summary: m.pendingApproval.summary,
-                status,
-              },
-            });
-            if (data.result) {
-              next.push({ id: `result-${approvalId}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() });
-            }
-          } else {
-            next.push(m);
-          }
-        }
-        return next;
-      });
-      if (onApprovalDecided) onApprovalDecided();
+      settle(data.status === 'accepted' || data.status === 'failed' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired', data.result);
+      onApprovalDecided?.();
     } catch (err) {
       const human = describeChatError(err, {
         fallback: approve ? '没能批准这个操作，请再试一次' : '没能拒绝这个操作，请再试一次',
@@ -807,6 +805,18 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (failed) void handleSend(undefined, undefined, failed);
   };
 
+  const openGoalForm = (goal: Record<string, unknown>) => onOpenSupervisorProject?.({
+    repoId: typeof goal.repo_id === 'string' ? goal.repo_id : '',
+    worktreeId: typeof goal.worktree_id === 'string' ? goal.worktree_id : undefined,
+    tab: 'goals',
+    goalOutcome: typeof goal.goal_outcome === 'string' ? goal.goal_outcome : undefined,
+  });
+
+  const fillInput = (text: string) => {
+    setInput(text);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
   const handleCardAction = async (card: ActionCard, btn: ActionCardButton) => {
     const payload = btn.payload || {};
     if (btn.action === 'open_workers') {
@@ -849,8 +859,13 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
 
       const data = await replyBody(res, 'POST');
       if (!data) {
-        setError(RESULT_LOST);
         onSupervisorActivity?.();
+        await readResult();
+        // These buttons go on with a step on this page. The stored conversation does not name it.
+        if (btn.action === 'edit_timed_goal') openGoalForm(payload);
+        else if (btn.action === 'prefill_create_project') fillInput('帮我创建一个项目叫 ');
+        else if (btn.action === 'prefill_timed_goal') fillInput(`${payload.repo_name ? `在 ${payload.repo_name} 上` : ''}持续改进 2 小时：`);
+        else if (btn.action === 'reject_clarified_intent') setError({ message: '服务器的回复没有传回来，请把刚才那句话再发一次。' });
         return;
       }
       const updatedCard: ActionCard = data.card || {
@@ -875,25 +890,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       });
       onSupervisorActivity?.();
       if (data.client_action?.type === 'prefill_chat' && typeof data.client_action.text === 'string') {
-        setInput(data.client_action.text);
-        window.setTimeout(() => textareaRef.current?.focus(), 0);
+        fillInput(data.client_action.text);
       } else if (data.client_action?.type === 'normal_chat' && typeof data.client_action.text === 'string') {
         const rawText = data.client_action.text;
         window.setTimeout(() => {
           void handleSend(undefined, undefined, undefined, { overrideText: rawText, skipUserBubble: true });
         }, 0);
       } else if (data.client_action?.type === 'edit_timed_goal') {
-        const navPayload = (
-          data.client_action.payload && typeof data.client_action.payload === 'object'
-            ? data.client_action.payload
-            : payload
-        ) as Record<string, unknown>;
-        onOpenSupervisorProject?.({
-          repoId: typeof navPayload.repo_id === 'string' ? navPayload.repo_id : '',
-          worktreeId: typeof navPayload.worktree_id === 'string' ? navPayload.worktree_id : undefined,
-          tab: 'goals',
-          goalOutcome: typeof navPayload.goal_outcome === 'string' ? navPayload.goal_outcome : undefined,
-        });
+        const named = data.client_action.payload;
+        openGoalForm(named && typeof named === 'object' ? named : payload);
       }
     } catch {
       setError({ message: '操作暂时没连上服务，请稍后再试' });

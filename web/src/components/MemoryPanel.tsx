@@ -145,7 +145,13 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
       const reply = await request<{ ok?: boolean; error?: string }>(token, '/api/memory', {
         json: { text, ...(agentId ? { agent: agentId } : {}), ...(hasFacts ? { tier: newTier } : {}) },
       });
-      if (reply?.ok === false) {
+      if (!reply) {
+        // A refusal is a 2xx as well, so nobody knows which it was. Asking twice does no harm.
+        setFormError(friendlyError('', '服务器的回复没有传回来，请再点一次「记住」。'));
+        await load();
+        return;
+      }
+      if (reply.ok === false) {
         setFormError(friendlyError(reply.error || '', '没能记住这句话，请换个说法再试'));
         return;
       }

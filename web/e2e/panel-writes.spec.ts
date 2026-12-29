@@ -68,9 +68,12 @@ test('connectors: switch off, refresh, and what a failure says', async ({ page }
     { status: 409, body: { error: '配置文件是只读的' } },
     { body: server({ enabled: false }) },
     CUT_OFF,
+    CUT_OFF,
   ]
+  let now = server({})
+  let signal = true
   const { last, errors } = await openConsole(page, 'connectors', {
-    'GET /api/mcp/servers': { body: { items: [server({})], config_path: '/etc/mcp.json', count: 1 } },
+    'GET /api/mcp/servers': () => signal ? { body: { items: [now], config_path: '/etc/mcp.json', count: 1 } } : { status: 503, body: {} },
     'PUT /api/mcp/servers/files': () => switches.shift()!,
     'POST /api/mcp/servers/files/refresh': () => refreshes.shift()!,
   })
@@ -88,10 +91,19 @@ test('connectors: switch off, refresh, and what a failure says', async ({ page }
   await refresh.click()
   await expect(page.getByText('发现的工具（7）')).toBeVisible()
 
-  // The switch was made, but its reply was cut off on the way.
+  // The switch was made, but its reply was cut off on the way: the page reads what is there now.
+  now = server({ enabled: false, status: 'disabled' })
   await page.getByRole('button', { name: '已启用' }).click()
   await expect(page.getByRole('button', { name: '已停用' })).toBeVisible()
-  await expect(page.getByText('发现的工具（7）')).toBeVisible()
+  await expect(page.getByText('发现的工具（0）')).toBeVisible()
+  refreshes.push(CUT_OFF)
+  now = server({ enabled: false, status: 'disabled', tool_count: 3 })
+  await refresh.click()
+  await expect(page.getByText('发现的工具（3）')).toBeVisible()
+  // The switch itself is known even when nothing can be read afterwards.
+  signal = false
+  await page.getByRole('button', { name: '已停用' }).click()
+  await expect(page.getByRole('button', { name: '已启用' })).toBeVisible()
   expect(errors).toEqual([])
 })
 
