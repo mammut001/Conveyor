@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { request, requestError, send } from '../http/request';
-import { channelLabel, ErrorNote, formatDateTime, formatWhen, friendlyError, readJson, BadShapeError, useLoadingTimeout, type FriendlyError } from '../ux/knowledgeKit';
+import { channelLabel, ErrorNote, formatDateTime, formatWhen, friendlyError, readJson, BadShapeError, TIER_LABEL, useLoadingTimeout, type FriendlyError, type MemoryTier as Tier } from '../ux/knowledgeKit';
 import { NotesEditor } from './NotesEditor';
 import { SessionSearch } from './SessionSearch';
 
@@ -18,15 +18,12 @@ export type MemoryItem = {
 
 type MemoryList = {
   items: MemoryItem[];
+  /** Only the newer memory store has 'facts'. */
   counts: { profile: number; facts?: number; log: number };
   shared: boolean;
   profile_cap: number;
 };
 
-type Tier = 'profile' | 'facts' | 'log';
-
-// Plain Chinese tier names: the owner never sees the backend kind codes (QA N29).
-const TIER_LABEL: Record<Tier, string> = { profile: '常用信息', facts: '记住的事', log: '历史记录' };
 const FACT_MAX = 280;
 const LOG_MAX = 4000;
 

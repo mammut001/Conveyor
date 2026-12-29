@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { requestError, send } from '../http/request'
-import { formatDateTime, formatUpcoming, formatWhen, friendlyError, BadShapeError, useLoadingTimeout, jobStateLabel, scheduleLabel, type FriendlyError } from '../ux/knowledgeKit'
+import { formatDateTime, formatUpcoming, formatWhen, friendlyError, BadShapeError, useLoadingTimeout, jobStateLabel, scheduleLabel, TIER_LABEL, type FriendlyError, type MemoryTier } from '../ux/knowledgeKit'
 
 type LibraryData = {
   jobs: { id: string; state?: string; prompt_preview?: string; updated_at?: string; changed_files?: { status?: string; path: string }[] }[]
   routines: { id: number; name: string; schedule: string; enabled: boolean; next_run_at?: string | null; last_run_at?: string | null }[]
-  memory: { profile: number; log: number } | null
+  memory: Partial<Record<MemoryTier, number>> | null
   screenshots: { id: string; created_at?: string; width?: number; height?: number }[]
 }
 
@@ -85,7 +85,10 @@ export function AgentLibrary({ agentId, token }: { agentId: string; token: strin
     )
   }
   if (!data) return <p className="agent-library-empty">加载中…</p>
-  const memoryCount = data.memory ? (Number(data.memory.profile) || 0) + (Number(data.memory.log) || 0) : 0
+  const memory = (Object.keys(TIER_LABEL) as MemoryTier[])
+    .filter(tier => data.memory?.[tier] !== undefined)
+    .map(tier => ({ tier, count: Number(data.memory?.[tier]) || 0 }))
+  const memoryCount = memory.reduce((sum, { count }) => sum + count, 0)
   const empty = !data.jobs.length && !data.routines.length && !data.screenshots.length && !memoryCount
   if (empty) {
     return (
@@ -102,7 +105,7 @@ export function AgentLibrary({ agentId, token }: { agentId: string; token: strin
       {data.memory && <section aria-label="记忆">
         <h4>记忆</h4>
         {memoryCount
-          ? <p className="kn-library-memory"><span><strong>{data.memory.profile}</strong> 条常用信息</span><span><strong>{data.memory.log}</strong> 条历史记录</span></p>
+          ? <p className="kn-library-memory">{memory.map(({ tier, count }) => <span key={tier}><strong>{count}</strong> 条{TIER_LABEL[tier]}</span>)}</p>
           : <p className="kn-library-muted">还没有记住任何内容。</p>}
       </section>}
       {data.routines.length > 0 && <section aria-label="定时任务">

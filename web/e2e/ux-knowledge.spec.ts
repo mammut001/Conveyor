@@ -72,7 +72,7 @@ const libraries: Record<string, unknown> = {
   default: { agent_id: 'default', jobs: [], routines: [], memory: { profile: 3, log: 3 }, screenshots: [] },
   finance: {
     agent_id: 'finance',
-    memory: { profile: 2, log: 5 },
+    memory: { profile: 2, facts: 4, log: 5 },
     routines: [
       { id: 4, name: '每周账单汇总', schedule: '0 9 * * 1', enabled: true, next_run_at: '2026-11-09T01:00:00Z', last_run_at: '2026-11-02T01:00:00Z' },
       { id: 5, name: '月初对账提醒', schedule: '30 8 1 * *', enabled: false, next_run_at: null, last_run_at: '2026-11-01T00:30:00Z' },
@@ -609,7 +609,7 @@ test('资料 tab: Chinese sections that fit the right panel', async ({ page }) =
   await expect(library.getByRole('heading', { name: /^定时任务/ })).toBeVisible()
   await expect(library.getByRole('heading', { name: '改过的文件' })).toBeVisible()
   await expect(library.getByRole('heading', { name: '电脑截图' })).toBeVisible()
-  await expect(library).toContainText('2 条常用信息')
+  await expect(library.locator('.kn-library-memory > span')).toHaveText(['2 条常用信息', '4 条记住的事', '5 条历史记录'])
   await expect(library).toContainText('每周账单汇总')
   await expect(library).toContainText('每周一 09:00 · 下次 11月9日 09:00')
   await expect(library).toContainText('月初对账提醒已暂停')

@@ -1,10 +1,21 @@
 """Owner and chat scope for long-term memory."""
 from __future__ import annotations
 
+from types import ModuleType
 from typing import Any
+
 
 def enabled(settings: Any) -> bool:
     return bool(getattr(settings, "long_term_memory_enabled", False) or getattr(settings, "memory_v2_enabled", False))
+
+
+def store(settings: Any) -> ModuleType:
+    """The memory module in use. Both have remember_fact, forget_fact, list_facts, api_list and api_item."""
+    if getattr(settings, "memory_v2_enabled", False):
+        from personal_tools import memory_v2 as chosen
+    else:
+        from personal_tools import long_term_memory as chosen
+    return chosen
 
 
 # Conveyor is single-operator: Telegram accepts exactly one user id, Feishu

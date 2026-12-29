@@ -172,16 +172,10 @@ class AgentViewsMixin:
                 if item.get("agent_id") == agent_id
             ]
         memory = None
-        if getattr(self.settings, "long_term_memory_enabled", False) or getattr(self.settings, "memory_v2_enabled", False):
-            from personal_tools import long_term_memory as ltm
-            if getattr(self.settings, "memory_v2_enabled", False):
-                from personal_tools import memory_v2 as ltm
-            owner = ltm.WEB_OPERATOR if agent["is_default"] else ltm.agent_owner(agent_id)
-            rows = ltm.list_facts(self.settings, owner)
-            memory = {
-                "profile": sum(1 for row in rows if row["kind"] == "profile"),
-                "log": sum(1 for row in rows if row["kind"] == "log"),
-            }
+        from personal_tools import memory_scope
+        if memory_scope.enabled(self.settings):
+            owner = memory_scope.WEB_OPERATOR if agent["is_default"] else memory_scope.agent_owner(agent_id)
+            memory = memory_scope.store(self.settings).api_list(self.settings, limit=1, owner=owner)["counts"]
         return {
             "agent_id": agent_id, "jobs": jobs, "routines": routine_items, "memory": memory,
             "screenshots": self._agent_screenshots(agent),
