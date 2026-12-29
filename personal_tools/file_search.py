@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
 
 from conveyor.core.config import Settings
 from personal_tools.base import ToolResult
@@ -34,7 +36,14 @@ _BLOCKED_PATTERNS = (
     ".key",
     "id_rsa",
     "id_ed25519",
+    "id_ecdsa",
+    ".npmrc",
+    ".netrc",
+    ".git/",
 )
+
+# Installed or generated files, not the user's own
+_SKIPPED_FOLDERS = frozenset({".git", "node_modules", "site-packages", "__pycache__"})
 
 # Binary file extensions to skip
 _BINARY_EXTENSIONS = frozenset({
@@ -59,7 +68,7 @@ def _get_allowed_roots(settings: Settings) -> list[Path]:
     
     # Include KB root if configured
     kb_root = settings.kb_root or str(settings.codex_memory_root / "kb")
-    roots.append(Path(kb_root))
+    roots.append(Path(kb_root).expanduser())
     
     # Include additional allowed roots if configured
     if settings.file_search_allowed_roots:
@@ -71,28 +80,40 @@ def _get_allowed_roots(settings: Settings) -> list[Path]:
     return roots
 
 
+def _paths_below_roots(path: Path, allowed_roots: list[Path]) -> list[str]:
+    """The path below each allowed root that holds it. A link counts as the file it leads to."""
+    try:
+        target = path.resolve()
+        roots = [root.resolve() for root in allowed_roots]
+    except (OSError, RuntimeError, ValueError):  # links that lead in a circle, or a name that cannot be
+        return []
+    return [str(target.relative_to(root)) for root in roots if target.is_relative_to(root)]
+
+
 def _is_path_allowed(path: Path, allowed_roots: list[Path]) -> bool:
     """Check if path is under any allowed root."""
-    try:
-        resolved = path.resolve()
-        for root in allowed_roots:
-            try:
-                resolved.relative_to(root.resolve())
-                return True
-            except ValueError:
-                continue
-        return False
-    except (OSError, ValueError):
-        return False
+    return bool(_paths_below_roots(path, allowed_roots))
 
 
 def _is_blocked_pattern(path_str: str) -> bool:
     """Check if path matches any blocked pattern."""
-    lower = path_str.lower()
+    name = path_str.casefold()  # not lower(): macOS also opens "secrets" as "ſecrets"
     for pattern in _BLOCKED_PATTERNS:
-        if pattern in lower:
+        if pattern in name:
             return True
     return False
+
+
+def may_read(settings: Settings, path: Path) -> bool:
+    """Under an allowed root and not a secret there: neither the name asked for nor the file it leads to."""
+    allowed_roots = _get_allowed_roots(settings)
+    below = _paths_below_roots(path, allowed_roots)
+    if not below or all(map(_is_blocked_pattern, below)):
+        return False
+    asked = Path(os.path.abspath(path))
+    roots = [*allowed_roots, *(root.resolve() for root in allowed_roots)]
+    names = [str(asked.relative_to(root)) for root in roots if asked.is_relative_to(root)]
+    return not names or not all(map(_is_blocked_pattern, names))
 
 
 def _is_binary_file(path: Path) -> bool:
@@ -119,6 +140,37 @@ def list_roots(settings: Settings) -> ToolResult:
     return ToolResult(ok=True, text="\n".join(lines))
 
 
+def searchable_files(settings: Settings) -> Iterator[tuple[Path, Path, str]]:
+    """Every file that files.search and the knowledge base may look into, once.
+
+    Gives its root, the file, and its path below the root. Links are left out: what they lead to
+    has a name of its own, if it may be found at all.
+    """
+    allowed_roots = _get_allowed_roots(settings)
+    extensions = set(settings.file_search_extensions.split(","))
+    seen: set[tuple[int, int]] = set()
+    for root in allowed_roots:
+        for folder, folders, names in os.walk(root):
+            # Hidden folders last: they often hold copies of the project (.claude/worktrees).
+            folders[:] = sorted(
+                (name for name in folders if name not in _SKIPPED_FOLDERS), key=lambda name: (name.startswith("."), name),
+            )
+            for name in sorted(names):
+                path = Path(folder, name)
+                below = str(path.relative_to(root))
+                if path.suffix not in extensions or _is_binary_file(path) or _is_blocked_pattern(below):
+                    continue
+                try:
+                    info = path.lstat()
+                except OSError:
+                    continue
+                file_id = (info.st_dev, info.st_ino)
+                if not S_ISREG(info.st_mode) or info.st_size > settings.file_search_max_file_bytes or file_id in seen:
+                    continue
+                seen.add(file_id)
+                yield root, path, below
+
+
 def _search_files_internal(
     settings: Settings,
     query: str,
@@ -131,79 +183,27 @@ def _search_files_internal(
       - size: file size in bytes
       - matches: list of matching line previews
     """
-    allowed_roots = _get_allowed_roots(settings)
-    extensions = set(settings.file_search_extensions.split(","))
-    max_results = settings.file_search_max_results
-    max_bytes = settings.file_search_max_file_bytes
-
+    needle = query.lower()
     results: list[dict[str, object]] = []
-    seen_paths: set[str] = set()
-
-    for root in allowed_roots:
-        if not root.exists():
+    for _root, path, below in searchable_files(settings):
+        if len(results) >= settings.file_search_max_results:
+            break
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
-
-        for path in root.rglob("*"):
-            if len(results) >= max_results:
-                break
-
-            if not path.is_file():
-                continue
-
-            # Check extension
-            if path.suffix not in extensions:
-                continue
-
-            # Check blocked patterns against relative path within root
-            try:
-                rel_path = str(path.relative_to(root))
-            except ValueError:
-                continue
-            if _is_blocked_pattern(rel_path):
-                continue
-            # A symlink inside a root can point anywhere (notes.md -> ~/.ssh/id_rsa):
-            # judge the file it resolves to, like read_file does.
-            if path.is_symlink():
-                if not _is_path_allowed(path, allowed_roots) or _is_blocked_pattern(str(path.resolve())):
-                    continue
-
-            # Check binary
-            if _is_binary_file(path):
-                continue
-
-            # Check size
-            if _is_too_large(path, max_bytes):
-                continue
-
-            # Check if already seen (dedup across roots)
-            resolved = str(path.resolve())
-            if resolved in seen_paths:
-                continue
-            seen_paths.add(resolved)
-
-            # Search file content
-            try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-
-            # Simple case-insensitive search
-            if query.lower() in content.lower() or query.lower() in path.name.lower():
-                # Find matching lines
-                matches = []
-                for i, line in enumerate(content.splitlines(), 1):
-                    if query.lower() in line.lower():
-                        matches.append(f"  L{i}: {line.strip()[:100]}")
-                        if len(matches) >= 3:
-                            break
-
-                results.append({
-                    "absolute_path": resolved,
-                    "display_path": rel_path,
-                    "size": path.stat().st_size,
-                    "matches": matches,
-                })
-
+        if needle not in content.lower() and needle not in path.name.lower():
+            continue
+        lines = [
+            f"  L{i}: {line.strip()[:100]}"
+            for i, line in enumerate(content.splitlines(), 1) if needle in line.lower()
+        ]
+        results.append({
+            "absolute_path": str(path.resolve()),
+            "display_path": below,
+            "size": path.stat().st_size,
+            "matches": lines[:3],
+        })
     return results
 
 
@@ -250,18 +250,28 @@ def read_file(
         return ToolResult(ok=False, text="⚠️ 用法: /files_read <文件路径>")
     
     allowed_roots = _get_allowed_roots(settings)
-    path = Path(path_str).expanduser()
+    path = Path(os.path.expanduser(path_str))
+    if not path.is_absolute():
+        # The way files.search shows it: below one of the roots.
+        found = {
+            os.path.realpath(root / path): root / path for root in allowed_roots
+            if os.path.exists(root / path) and _is_path_allowed(root / path, allowed_roots)
+        }
+        if len(found) > 1:
+            paths = "\n".join(f"  {each}" for each in found.values())
+            return ToolResult(ok=False, text=f"⚠️ 有几个文件都是 {path_str}，请写完整路径:\n{paths}")
+        path = next(iter(found.values()), allowed_roots[0] / path)
     
     # Check if path is allowed
     if not _is_path_allowed(path, allowed_roots):
         return ToolResult(ok=False, text=f"⚠️ 路径不在允许的搜索范围内: {path_str}")
     
     # Check blocked patterns
-    if _is_blocked_pattern(path_str):
+    if not may_read(settings, path):
         return ToolResult(ok=False, text="⚠️ 拒绝访问敏感文件")
     
     # Check if file exists
-    if not path.exists():
+    if not os.path.exists(path):
         return ToolResult(ok=False, text=f"⚠️ 文件不存在: {path_str}")
     
     if not path.is_file():
@@ -299,15 +309,10 @@ def _read_snippet_by_absolute_path(
     Returns a formatted evidence string with display_path, or empty string
     on any safety/validation failure.
     """
-    allowed_roots = _get_allowed_roots(settings)
     path = Path(absolute_path)
 
     # Verify path is still allowed (defense in depth)
-    if not _is_path_allowed(path, allowed_roots):
-        return ""
-
-    # Verify not blocked
-    if _is_blocked_pattern(display_path):
+    if not may_read(settings, path) or _is_blocked_pattern(display_path):
         return ""
 
     if not path.exists() or not path.is_file():

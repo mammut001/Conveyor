@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from conveyor.core.atomic_file import read_text_no_link, write_text_atomic
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
@@ -143,12 +144,7 @@ async def append_memo(
     content = " ".join(content.split())
     worktree = await self._ensure_today_worktree()
     memory_path = self._memory_path(worktree)
-    existing = ""
-    if memory_path.exists():
-        try:
-            existing = memory_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            existing = ""
+    existing = read_text_no_link(memory_path)
     if not existing.strip():
         stamp = self._user_today().strftime(self.DAILY_WORKTREE_FORMAT)
         existing = f"# MEMORY.md — {stamp}\n\n"
@@ -165,9 +161,7 @@ async def append_memo(
         preview = truncate(content, 60)
         return f"已存在: {category} · {preview} (跳过重复)"
     new_text = self._insert_line_in_section(existing, category, line)
-    tmp_path = memory_path.with_name(memory_path.name + ".tmp")
-    tmp_path.write_text(new_text, encoding="utf-8")
-    tmp_path.replace(memory_path)
+    write_text_atomic(memory_path, new_text)
     preview = truncate(content, 60)
     return f"记下了: {category} · {preview}"
 

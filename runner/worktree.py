@@ -11,6 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from conveyor.core.atomic_file import read_text_no_link
 from runner.types import Job
 
 DAILY_WORKTREE_FORMAT = "%Y-%m-%d"
@@ -313,13 +314,7 @@ def _memory_path(self, worktree_path: Path) -> Path:
 def _memory_context_text(self, job: Job) -> str:
     if not job.worktree_path:
         return ""
-    memory = self._memory_path(job.worktree_path)
-    if not memory.exists():
-        return ""
-    try:
-        content = memory.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return ""
+    content = read_text_no_link(self._memory_path(job.worktree_path)).strip()
     if not content:
         return ""
     stamp = self._user_today().strftime(DAILY_WORKTREE_FORMAT)

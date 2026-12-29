@@ -866,6 +866,9 @@ Safety boundaries:
 - Rejects binary files (.png, .pdf, .zip, etc.)
 - Rejects oversized files (exceeds FILE_SEARCH_MAX_FILE_BYTES)
 - No path traversal (uses resolve() validation)
+- Links: a read needs both the link's own name and the file it leads to to be allowed (`may_read`); search and the index skip links, because the file is found under its own name (`searchable_files`)
+- A `MEMORY.md` in a project folder that is a link counts as missing (`read_text_no_link`)
+- Installed or generated folders are not searched: .git, node_modules, site-packages, `__pycache__`
 - All output passes `redact_text()` + `truncate()`
 
 **Knowledge Base (kb.index / kb.search):**
@@ -879,8 +882,8 @@ Safety boundaries:
 Index storage:
 - `indexed_files` table: path, root, size, mtime, sha256, ext, updated_at
 - `file_chunks` table: file_id, chunk_index, text, text_hash
-- Uses SQLite FTS5 (if available), otherwise LIKE fallback
-- Incremental indexing: only indexes new/modified files (based on SHA256)
+- Uses SQLite FTS5 (if available); `/kb_search` also looks in the text itself (FTS5 splits at spaces, so it misses a word inside a Chinese sentence), and `/project_docs` searches the files as they are now instead
+- Incremental indexing: only indexes new/modified files (based on SHA256), and removes files that are gone or no longer allowed; if a root holds no file at all (a disk that is not mounted), its index is kept
 
 **Project Doc Search (/project_docs):**
 

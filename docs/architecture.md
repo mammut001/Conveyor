@@ -756,6 +756,9 @@ scripts/
 - 拒绝二进制文件（.png、.pdf、.zip 等）
 - 拒绝超大文件（超过 FILE_SEARCH_MAX_FILE_BYTES）
 - 无路径遍历（使用 resolve() 验证）
+- 链接：读取时，链接的名字和它指向的文件都要允许（`may_read`）；搜索和知识库索引跳过链接，它指向的文件会以自己的名字被找到（`searchable_files`）
+- 项目文件夹里的 `MEMORY.md` 如果是链接，就当作没有这个文件（`read_text_no_link`）
+- 不搜索安装或生成的文件夹：.git、node_modules、site-packages、`__pycache__`
 - 所有输出经过 redact_text() + truncate() 处理
 
 **知识库（kb.index / kb.search）：**
@@ -769,8 +772,8 @@ scripts/
 索引存储：
 - `indexed_files` 表：path, root, size, mtime, sha256, ext, updated_at
 - `file_chunks` 表：file_id, chunk_index, text, text_hash
-- 使用 SQLite FTS5（如果可用），否则 LIKE 回退
-- 增量索引：仅索引新/修改的文件（基于 SHA256）
+- 使用 SQLite FTS5（如果可用）；`/kb_search` 还会直接在原文里找（中文句子没有空格，FTS5 找不到其中的词），`/project_docs` 这时改为搜索现在的文件
+- 增量索引：仅索引新/修改的文件（基于 SHA256），并移除已删除或不再允许的文件；如果某个根目录里一个文件都没有（例如磁盘没挂载），它的索引先保留
 
 **项目文档搜索（/project_docs）：**
 
