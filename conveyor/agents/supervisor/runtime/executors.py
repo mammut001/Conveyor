@@ -561,17 +561,18 @@ class PiExecutor:
                 log.warning("Pi code-search tools missing (%s): grep/find will fail and roles will read whole files", ", ".join(missing))
                 PiExecutor._warned = True
 
-        def _argv_with(level: str) -> Any:
-            # Per-call builder: the thinking level lives in this closure, not
-            # on the shared instance, so concurrent runs never see each other's.
-            return lambda r, cwd: self._argv(r, cwd, thinking=level)
+        from runner.pi_events import MAX_PI_STREAM_LINE
 
-        result = await spawn._spawn_cli(
-            self.settings, role=role, prompt=prompt,
-            worktree_path=worktree_path, timeout_seconds=timeout_seconds,
-            argv_builder=_argv_with(self.get_thinking_level(role)), executors="pi",
-            parser=_parse_pi_stream, task_id=task_id, context=context,
-            stdout_line_filter=_pi_stdout_line_filter)
+        async def attempt(prompt: str, thinking: str) -> ExecutionResult:
+            return await spawn._spawn_cli(
+                self.settings, role=role, prompt=prompt,
+                worktree_path=worktree_path, timeout_seconds=timeout_seconds,
+                # The thinking level is not kept on the shared instance: concurrent runs differ in it.
+                argv_builder=lambda r, cwd: self._argv(r, cwd, thinking=thinking), executors="pi",
+                parser=_parse_pi_stream, task_id=task_id, context=context,
+                stdout_line_filter=_pi_stdout_line_filter, line_byte_limit=MAX_PI_STREAM_LINE)
+
+        result = await attempt(prompt, self.get_thinking_level(role))
 
         meta = result.evidence.get("meta", {})
         first_error = " ".join(str(x) for x in (result.error, meta.get("error")) if x).strip()
@@ -585,12 +586,7 @@ class PiExecutor:
                 await asyncio.sleep(delay)
 
             new_prompt = prompt + "\n\nThe previous attempt was interrupted by a temporary model-service error. The worktree may already contain some of your changes: check `git status`/the files first, keep what is correct, and continue."
-            retry_result = await spawn._spawn_cli(
-                self.settings, role=role, prompt=new_prompt,
-                worktree_path=worktree_path, timeout_seconds=timeout_seconds,
-                argv_builder=_argv_with(self.get_thinking_level(role)), executors="pi",
-                parser=_parse_pi_stream, task_id=task_id, context=context,
-                stdout_line_filter=_pi_stdout_line_filter)
+            retry_result = await attempt(new_prompt, self.get_thinking_level(role))
 
             if not retry_result.success:
                 short = (result.error or first_error or "未知错误").strip().rstrip("。.")[:80]
@@ -613,12 +609,7 @@ class PiExecutor:
 
         if not result.success and meta.get("stop_reason") == "length":
             new_prompt = prompt + "\n\nKeep the answer short: at most 400 words, no long code listings unless required."
-            result = await spawn._spawn_cli(
-                self.settings, role=role, prompt=new_prompt,
-                worktree_path=worktree_path, timeout_seconds=timeout_seconds,
-                argv_builder=_argv_with("minimal"), executors="pi",
-                parser=_parse_pi_stream, task_id=task_id, context=context,
-                stdout_line_filter=_pi_stdout_line_filter)
+            result = await attempt(new_prompt, "minimal")
             if not result.success:
                 ev = dict(result.evidence or {})
                 retry_meta = dict(ev.get("meta") or {}) if isinstance(ev.get("meta"), dict) else {}

@@ -10,8 +10,9 @@ from typing import Any
 
 from conveyor.core.redaction import redact_text, truncate
 
-# Room for one event.
-MAX_PI_STREAM_LINE = 1_000_000
+# Room for one event. The last one (agent_end) repeats every message of the run, with the results
+# of all tools.
+MAX_PI_STREAM_LINE = 32_000_000
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,35 @@ class PiOutcome:
     def complete(self) -> bool:
         """The last run ended once, with an answer and without an error."""
         return self.ends == 1 and bool(self.text.strip()) and not self.error
+
+
+def shortened(event: dict[str, Any]) -> dict[str, Any] | None:
+    """An event for a reader that keeps them all: what PiOutcome needs, and a trace of the rest.
+
+    Pi writes every message several times, with the results of the tools. None: nothing to keep.
+    """
+    kind = event.get("type")
+    if kind in _REPEATS:
+        return None
+    if kind == "agent_end":
+        last = _last_message(event)
+        return {**event, "messages": [_words_of(last)] if last else []}
+    if kind == "message_end" and isinstance(event.get("message"), dict):
+        message = event["message"]
+        return {**event, "message": _words_of(message)} if message.get("role") == "assistant" else None
+    if kind == "tool_execution_end":
+        return {key: value for key, value in event.items() if key != "result"}
+    return event
+
+
+def _words_of(message: dict[str, Any]) -> dict[str, Any]:
+    """What the model said and how that ended, without its reasoning and what tools got or gave."""
+    kept = {key: message[key] for key in ("role", "stopReason", "errorMessage", "usage") if key in message}
+    if message.get("role") == "assistant" and isinstance(message.get("content"), list):
+        kept["content"] = [
+            block for block in message["content"] if isinstance(block, dict) and block.get("type") == "text"
+        ]
+    return kept
 
 
 def parse_pi_event(event: dict[str, Any]) -> PiEvent:
@@ -189,6 +219,10 @@ def _error(event: dict[str, Any]) -> PiEvent:
     return _failed(event.get("message") or event.get("error") or "Pi execution failed")
 
 
+# Events that hold nothing that does not come again in another one.
+_REPEATS = frozenset({
+    "message_start", "message_update", "tool_execution_update", "turn_start", "turn_end",
+})
 _PARSERS = {
     "tool_execution_start": _tool_started,
     "tool_execution_end": _tool_ended,

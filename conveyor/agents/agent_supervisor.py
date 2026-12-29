@@ -299,7 +299,6 @@ from conveyor.agents.supervisor.runtime.store import (
 )
 from conveyor.agents.supervisor.runtime.stream_parsers import (
     _AGY_ERROR_FINISH_REASONS,
-    _PI_STREAM_DROP_TYPES,
     _extract_agy_error_text,
     _parse_agy_stream,
     _parse_claude_stream,

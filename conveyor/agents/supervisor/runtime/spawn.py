@@ -218,7 +218,8 @@ async def _spawn_cli(
     pass_stdin: bool = True,
     stdin_bytes: bytes | None = None,
     allow_empty_output: bool = False,
-    stdout_line_filter: Callable[[bytes], bool] | None = None,
+    stdout_line_filter: Callable[[bytes], bytes] | None = None,
+    line_byte_limit: int | None = None,
     raw_byte_limit: int | None = None,
 ) -> ExecutionResult:
     """Genuine subprocess execution: explicit argv, allowlist child env, own
@@ -412,7 +413,7 @@ async def _spawn_cli(
                 start_new_session=True,
             )
             if stdout_line_filter is not None:
-                kwargs["limit"] = min(byte_cap, raw_cap) if raw_cap is not None else byte_cap
+                kwargs["limit"] = min(line_byte_limit or byte_cap, raw_cap or byte_cap)
             if pass_fds_tuple:
                 kwargs["pass_fds"] = pass_fds_tuple
 
@@ -479,6 +480,7 @@ async def _spawn_cli(
                 limit_info=limit_info,
                 stream_name="stdout",
                 line_filter=stdout_line_filter,
+                line_byte_limit=line_byte_limit,
                 raw_byte_limit=raw_cap,
             )
         )

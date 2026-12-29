@@ -24,7 +24,7 @@ from runner.pi_agent import (
     pi_api_key_env,
 )
 from conveyor.core.redaction import redact_text
-from runner.pi_events import log_record, parse_pi_event, usage_from_event
+from runner.pi_events import MAX_PI_STREAM_LINE, log_record, parse_pi_event, usage_from_event
 from runner.providers import create_agent_backend, create_runtime_runner
 from runner.stream_signals import THINKING_INDICATOR
 from runner.types import Job, JobMode, JobState, RedactedProseBuffer, StreamedProse
@@ -790,6 +790,21 @@ class PiBackendTests(unittest.TestCase):
             pulses = [u for u in updates if re.fullmatch(r"\U0001f527 bash: sleep 30 \(\d+s\)\.\.\.", u)]
             self.assertGreaterEqual(len(pulses), 2)
             self.assertLessEqual(len(pulses), 12)
+
+    def test_the_last_event_of_a_long_job_repeats_everything_and_still_fits(self) -> None:
+        read = {"role": "toolResult", "content": [{"type": "text", "text": "x" * 50_000}]}
+        end = {"type": "agent_end", "messages": [*[read] * 100, *self._AGENT_END["messages"]]}
+        for room, error in ((MAX_PI_STREAM_LINE, ""), (1_000_000, "Pi output event exceeded the safe size limit.")):
+            with self.subTest(room=room), tempfile.TemporaryDirectory() as raw:
+                tmp = Path(raw)
+                settings = _make_settings(tmp)
+                backend = PiBackend(settings)
+                backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-long", [end]))
+                job = self._tool_pulse_job(tmp, settings)
+                with patch("runner.pi_agent.MAX_PI_STREAM_LINE", room):
+                    _run_pi(backend, job)
+                self.assertEqual((job.error, job.return_code == 0), (error, not error))
+                self.assertEqual(job.final_message_path.exists(), not error)
 
     def test_run_codex_attempt_no_pulse_for_fast_tool_call(self) -> None:
         """A tool call that completes immediately must not pulse."""

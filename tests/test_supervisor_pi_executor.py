@@ -277,6 +277,24 @@ class PiParserTests(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertTrue(meta["is_error"])
 
+    def test_a_shortened_stream_reads_the_same(self) -> None:
+        def said(role, *content, **more):
+            return {"role": role, "content": list(content), **more}
+        words = said("assistant", {"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "I read it"},
+                     {"type": "toolCall", "arguments": {"path": "x" * 9_000}}, stopReason="toolUse",
+                     usage={"input": 3, "output": 2, "cacheRead": 1})
+        found = said("toolResult", {"type": "text", "text": "y" * 9_000})
+        last = said("assistant", {"type": "text", "text": "done"}, stopReason="stop")
+        cut = said("assistant", {"type": "text", "text": "half"}, stopReason="length")
+        lines = [{"type": "message_end", "message": words}, {"type": "message_end", "message": found},
+                 {"type": "turn_end", "message": words, "toolResults": [found]},
+                 {"type": "tool_execution_end", "toolCallId": "c", "isError": False, "result": found}]
+        for end in ([words, found, last], [words, found, cut], [words, found], [], "x", ["x"]):
+            raw = [json.dumps(event).encode() + b"\n" for event in [*lines, {"type": "agent_end", "messages": end}]]
+            kept = b"".join(map(ags._pi_stdout_line_filter, raw))
+            self.assertLess(len(kept), 900)
+            self.assertEqual(ags._parse_pi_stream(kept.decode()), ags._parse_pi_stream(b"".join(raw).decode()))
+
     def test_duplicate_terminal_events_do_not_claim_success(self) -> None:
         end = {"type": "agent_end", "messages": [{"role": "assistant", "content": [{"type": "text", "text": "done"}]}]}
         text, meta = ags._parse_pi_stream("\n".join((json.dumps(end), json.dumps(end))))
@@ -558,6 +576,42 @@ while written < target:
         self.assertIn("retained output byte limit", result.error)
         self.assertIn(str(ags.OUTPUT_BYTE_LIMIT), result.error)
 
+    def test_a_long_run_fits_although_pi_repeats_its_messages(self) -> None:
+        fake_pi = _write_fake_pi(self.tmp / "fake-pi-long-run", r'''#!__PY__
+import json, sys
+sys.stdin.read()
+def out(kind, **fields): print(json.dumps({"type": kind, **fields}))
+said = []
+def say(message):
+    said.append(message)
+    out("message_start", message=message)
+    out("message_end", message=message)
+out("agent_start")
+for number in range(100):  # 5 MB of files read, 25 MB on the wire
+    call = f"call-{number}"
+    say({"role": "assistant", "stopReason": "toolUse", "usage": {"input": 1, "output": 1, "cacheRead": 0},
+         "content": [{"type": "text", "text": f"file {number}"}, {"type": "toolCall", "id": call, "name": "read"}]})
+    result = {"content": [{"type": "text", "text": "x" * 50_000}]}
+    out("tool_execution_start", toolCallId=call, toolName="read", args={"path": f"{number}.py"})
+    out("tool_execution_end", toolCallId=call, toolName="read", isError=False, result=result)
+    say({"role": "toolResult", "toolCallId": call, **result})
+    out("turn_end", message=said[-2], toolResults=[said[-1]])
+say({"role": "assistant", "stopReason": "stop", "usage": {"input": 1, "output": 1, "cacheRead": 0},
+     "content": [{"type": "text", "text": "read\u2028everything"}]})
+sys.stdout.flush()
+sys.stdout.buffer.write(json.dumps({"type": "agent_end", "messages": said}, ensure_ascii=False).encode() + b"\n")
+''')
+        task = ags.create_task(self.settings, goal="analyze", repo_path=str(self.repo),
+                               worktree_path=str(self.wt), base_sha=self.head)
+        ags.dispatch_task(self.settings, task["id"], worktree_path=str(self.wt))
+        with patch.dict(os.environ, _clean_env(CONVEYOR_PI_BIN=str(fake_pi)), clear=True):
+            result = asyncio.run(PiExecutor(self.settings).run(
+                role=ANALYST, prompt="analyze", worktree_path=str(self.wt),
+                timeout_seconds=60, task_id=task["id"]))
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(result.output, "read\u2028everything")
+        self.assertEqual(result.evidence["meta"]["usage"]["output_tokens"], 101)
+
     def test_single_five_mib_line_fails_with_limit(self) -> None:
         fake_pi = _write_fake_pi(self.tmp / "fake-pi-5mib-line", r'''#!__PY__
 import json, sys
@@ -572,13 +626,14 @@ except BrokenPipeError:
         task = ags.create_task(self.settings, goal="analyze", repo_path=str(self.repo),
                                worktree_path=str(self.wt), base_sha=self.head)
         ags.dispatch_task(self.settings, task["id"], worktree_path=str(self.wt))
-        with patch.dict(os.environ, _clean_env(CONVEYOR_PI_BIN=str(fake_pi)), clear=True):
+        with patch("runner.pi_events.MAX_PI_STREAM_LINE", 4_000_000), \
+                patch.dict(os.environ, _clean_env(CONVEYOR_PI_BIN=str(fake_pi)), clear=True):
             result = asyncio.run(PiExecutor(self.settings).run(
                 role=ANALYST, prompt="analyze", worktree_path=str(self.wt),
                 timeout_seconds=30, task_id=task["id"]))
         self.assertFalse(result.success)
         self.assertIn("exceeded output byte limit", result.error)
-        self.assertIn(str(ags.OUTPUT_BYTE_LIMIT), result.error)
+        self.assertIn("4000000", result.error)
 
     def test_raw_cap_kills_flood_of_filtered_lines(self) -> None:
         fake_pi = _write_fake_pi(self.tmp / "fake-pi-raw-flood", r'''#!__PY__

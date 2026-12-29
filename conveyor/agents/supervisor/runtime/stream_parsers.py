@@ -286,27 +286,27 @@ def _parse_ndjson_result(stdout: str) -> tuple[str, dict[str, Any]]:
     }
 
 
-_PI_STREAM_DROP_TYPES = frozenset({"message_update", "tool_execution_update"})
+def _pi_stdout_line_filter(raw_line: bytes) -> bytes:
+    """What to keep of a line of pi, for ``_parse_pi_stream`` and for diagnostics.
 
-
-def _pi_stdout_line_filter(raw_line: bytes) -> bool:
-    """Keep Pi stdout lines needed by ``_parse_pi_stream`` and diagnostics.
-
-    Drops per-token/per-chunk streaming events (``message_update``,
-    ``tool_execution_update``) that are not consumed by ``_parse_pi_stream``.
-    Non-JSON lines and all other event types (including ``message_end``,
-    ``agent_end``, ``tool_execution_start``/``end``, and ``error``) are kept.
+    Lines that are not JSON are kept as they are: they may say why pi failed.
     """
+    from runner.pi_events import shortened
     stripped = raw_line.strip()
     if not stripped.startswith(b"{"):
-        return True
+        return raw_line
     try:
-        obj = json.loads(stripped)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return True
-    if not isinstance(obj, dict):
-        return True
-    return obj.get("type") not in _PI_STREAM_DROP_TYPES
+        event = json.loads(stripped)
+    except ValueError:
+        return raw_line
+    kept = shortened(event)
+    if kept is event:
+        return raw_line
+    if kept is None:
+        return b""
+    # As pi writes it, so that a person can read it in the evidence.
+    text = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+    return text.encode("utf-8", errors="replace") + b"\n"
 
 
 def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
@@ -324,7 +324,7 @@ def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     if not isinstance(stdout, str):
         return "", {"is_error": True, "subtype": "missing_result", "error": "missing pi output"}
     outcome = PiOutcome()
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):  # not splitlines(): an answer may hold U+2028, which ends a line there
         line = line.strip()
         if not line.startswith("{"):
             continue

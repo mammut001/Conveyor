@@ -53,14 +53,15 @@ async def _read_stream_bounded(
     limit_event: asyncio.Event,
     limit_info: dict[str, Any],
     stream_name: str,
-    line_filter: Callable[[bytes], bool] | None = None,
+    line_filter: Callable[[bytes], bytes] | None = None,
+    line_byte_limit: int | None = None,
     raw_byte_limit: int | None = None,
 ) -> tuple[bytes, int]:
     """Incrementally read a stream and enforce a strict byte cap while running.
 
-    When ``line_filter`` is provided, reads NDJSON line by line (with a per-line
-    ceiling matching the active byte limit), retains only lines for which
-    ``line_filter(line)`` returns True under ``byte_limit``, and enforces an
+    When ``line_filter`` is provided, reads NDJSON line by line (each at most
+    ``line_byte_limit`` long, by default ``byte_limit``), retains what
+    ``line_filter(line)`` returns under ``byte_limit``, and enforces an
     optional ``raw_byte_limit`` safety cap on total raw bytes read.
     """
     if stream is None:
@@ -89,7 +90,10 @@ async def _read_stream_bounded(
         return bytes(buf), total_read
 
     retained_read = 0
-    line_limit = byte_limit if raw_byte_limit is None else min(byte_limit, raw_byte_limit)
+    line_limit = byte_limit if line_byte_limit is None else line_byte_limit
+    line_limit_kind = "line"
+    if raw_byte_limit is not None and raw_byte_limit < line_limit:
+        line_limit, line_limit_kind = raw_byte_limit, "raw"
     while True:
         try:
             line = await stream.readline()
@@ -99,7 +103,7 @@ async def _read_stream_bounded(
                 limit_event,
                 stream_name=stream_name,
                 byte_count=total_read + line_limit + 1,
-                limit_kind="raw" if raw_byte_limit is not None and raw_byte_limit < byte_limit else "line",
+                limit_kind=line_limit_kind,
                 limit_bytes=line_limit,
             )
             break
@@ -112,7 +116,7 @@ async def _read_stream_bounded(
                 limit_event,
                 stream_name=stream_name,
                 byte_count=total_read,
-                limit_kind="raw" if raw_byte_limit is not None and raw_byte_limit < byte_limit else "line",
+                limit_kind=line_limit_kind,
                 limit_bytes=line_limit,
             )
             break
@@ -126,11 +130,11 @@ async def _read_stream_bounded(
                 limit_bytes=raw_byte_limit,
             )
             break
-        if line_filter(line):
-            retained_read += len(line)
+        if kept := line_filter(line):
+            retained_read += len(kept)
             remaining_cap = byte_limit - len(buf)
             if remaining_cap > 0:
-                buf.extend(line[:remaining_cap])
+                buf.extend(kept[:remaining_cap])
             if retained_read > byte_limit:
                 _record_stream_limit(
                     limit_info,
