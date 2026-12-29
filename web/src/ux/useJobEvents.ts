@@ -1,4 +1,5 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { send, type ApiCall } from '../http/request'
 import { shouldRefreshForEvent } from '../approvalFreshness'
 import { mergeJobEvents, type JobEvent as EventItem } from '../jobEvents'
 
@@ -14,7 +15,7 @@ export function useJobEvents({
   setRealtimeState,
   setError,
 }: {
-  api: <T>(path: string, init?: RequestInit) => Promise<T>
+  api: ApiCall
   authenticated: boolean
   refresh: () => Promise<void>
   refreshTranscript: () => Promise<void>
@@ -54,9 +55,7 @@ export function useJobEvents({
       const connection = new AbortController()
       controller = connection
       try {
-        const response = await fetch(`/api/events/stream?job_id=${encodeURIComponent(selectedJobId)}&after=${lastSequence.current}`, {
-          headers: { Authorization: `Bearer ${token}` }, signal: connection.signal,
-        })
+        const response = await send(token, `/api/events/stream?job_id=${encodeURIComponent(selectedJobId)}&after=${lastSequence.current}`, { signal: connection.signal })
         if (!response.ok || !response.body) throw new Error('Realtime unavailable')
         if (stopped) return
         setRealtimeState('live')

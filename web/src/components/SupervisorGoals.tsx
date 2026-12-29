@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import type {
   RoleOverrideEntry,
   RoleOverrides,
@@ -64,7 +65,7 @@ export default function SupervisorGoals({
   onCreateWorktree,
   onSelectWorktree,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   worktree: SupervisorWorktree
   visible: boolean
@@ -274,7 +275,7 @@ export default function SupervisorGoals({
     try {
       const res = await apiCall<GoalDetail>(
         `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/stop`,
-        { method: 'POST', body: JSON.stringify({}) },
+        { json: {} },
       )
       setDetail(res)
       pinGoal(res.id)
@@ -301,10 +302,7 @@ export default function SupervisorGoals({
       try {
         const res = await apiCall<GoalDetail>(
           `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/reply`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ message, achieved }),
-          },
+          { json: { message, achieved } },
         )
         setDetail(res)
         if (isActiveGoalState(res.state)) {

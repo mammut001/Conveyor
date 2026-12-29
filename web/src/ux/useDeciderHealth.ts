@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { send } from '../http/request'
 
 export function useDeciderHealth({
   authenticated,
@@ -16,7 +17,7 @@ export function useDeciderHealth({
     if (!authenticated || settingsOpen) return
     let active = true
     const load = () => {
-      void fetch('/api/config/intent-decider', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      void send(token, '/api/config/intent-decider', { cache: 'no-store' })
         .then(res => res.ok ? res.json().catch(() => null) : null)
         .then((data: { provider?: string; health?: { unhealthy?: boolean; last_error_kind?: string | null; consecutive_failures?: number } } | null) => {
           if (!active) return

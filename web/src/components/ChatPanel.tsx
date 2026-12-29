@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { replyProblem, send } from '../http/request';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
@@ -220,14 +221,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     // The panel says which conversation it is showing, so the 会话 sidebar can highlight it.
     onSessionChangeRef.current?.(sid);
     try {
-      const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sid)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, `/api/chat/history?session_id=${encodeURIComponent(sid)}`);
       if (version !== historyVersionRef.current) return null;
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || '', res.status);
-      }
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
       const data = await res.json();
       if (version !== historyVersionRef.current) return null;
       if (Array.isArray(data.messages)) {
@@ -367,19 +363,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     setApprovalsInProgress(prev => ({ ...prev, [approvalId]: true }));
     setError(null);
     try {
-      const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({}),
-      });
+      const res = await send(token, `/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, { json: {} });
       // 404 = token already decided elsewhere or expired.
-      if (!res.ok && res.status !== 404) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || '', res.status);
-      }
+      if (!res.ok && res.status !== 404) throw new ChatRequestError((await replyProblem(res)).text, res.status);
       const data = res.ok ? await res.json() : { status: 'expired', result: '' };
       if (data.status === 'lane_busy') {
         // Nothing ran and the approval is still pending: keep the card and both buttons.
@@ -497,26 +483,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
 
     try {
-      const res = await fetch(
-        voice ? `/api/chat/voice?session_id=${encodeURIComponent(sessionId)}` : '/api/chat',
-        {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': voice ? voice.type : 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: voice || JSON.stringify({
-            message: text,
-            session_id: sessionId || undefined,
-          }),
-        },
-      );
+      const res = voice
+        ? await send(token, `/api/chat/voice?session_id=${encodeURIComponent(sessionId)}`, {
+          method: 'POST', signal: controller.signal, headers: { 'Content-Type': voice.type }, body: voice,
+        })
+        : await send(token, '/api/chat', {
+          signal: controller.signal, json: { message: text, session_id: sessionId || undefined },
+        });
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new ChatRequestError(data.error || '', res.status);
-      }
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
       if (!res.body) {
         throw new ChatRequestError('Response body stream not available');
       }
@@ -794,18 +769,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     stoppingJobIdRef.current = jobId;
     setStoppingJobId(jobId);
     try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || body.message || '', res.status);
-      }
+      const res = await send(token, `/api/jobs/${encodeURIComponent(jobId)}/cancel`, { json: {} });
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
     } catch (err) {
       if (stopJobIdRef.current === jobId && sessionIdRef.current === startedSession) {
         const human = describeChatError(err, {
@@ -858,17 +823,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!btn.id || card.used || actionsInProgress[card.id]) return;
     setActionsInProgress(prev => ({ ...prev, [card.id]: true }));
     try {
-      const res = await fetch('/api/chat/actions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ action_id: btn.id }),
-      });
-      const data = await res.json().catch(() => ({}));
+      const res = await send(token, '/api/chat/actions', { json: { action_id: btn.id } });
       if (!res.ok) {
-        const msg = typeof data.error === 'string' && data.error ? data.error : '操作失败，请稍后再试';
+        const msg = (await replyProblem(res)).text || '操作失败，请稍后再试';
         if (res.status === 409) {
           setMessages(prev => prev.map(m => (
             m.actionCard?.id === card.id
@@ -881,6 +838,7 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         return;
       }
 
+      const data = await res.json().catch(() => ({}));
       const updatedCard: ActionCard = data.card || {
         ...card,
         used: true,

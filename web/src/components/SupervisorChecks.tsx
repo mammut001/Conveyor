@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import type { SupervisorRepo } from '../supervisor/types'
 
 // ---------------------------------------------------------------------------
@@ -66,7 +67,7 @@ export default function SupervisorChecks({
   onSummaryChange,
   onSaved,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   onSummaryChange?: (summary: SupervisorChecksSummary) => void
   onSaved?: () => void
@@ -144,10 +145,7 @@ export default function SupervisorChecks({
     setSaveError('')
     setSaved(false)
     try {
-      const res = await apiCall<SupervisorChecksState>(validationPath, {
-        method: 'POST',
-        body: JSON.stringify({ selected: draft }),
-      })
+      const res = await apiCall<SupervisorChecksState>(validationPath, { json: { selected: draft } })
       setState(res)
       setDraft(Array.isArray(res.selected) ? res.selected : [])
       setSaved(true)

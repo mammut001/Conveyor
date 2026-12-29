@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, FormEvent, SetStateAction } from 'react';
+import { request, send } from '../http/request';
 import {
-  cronClock, formatUpcoming, friendlyError, mapCronServerError, presetFor, responseError, SCHEDULE_PRESETS,
+  cronClock, formatUpcoming, friendlyError, mapCronServerError, presetFor, SCHEDULE_PRESETS,
   splitCron, validateCron, withClock,
 } from '../ux/knowledgeKit';
 import type { FriendlyError } from '../ux/knowledgeKit';
@@ -39,7 +40,7 @@ export function useRoutineForm({ token, agentId, serverTimezone, setNotice, fetc
   useEffect(() => {
     if (!formOpen || channels || !token) return;
     let active = true;
-    fetch('/api/system/status', { headers: { Authorization: `Bearer ${token}` } })
+    send(token, '/api/system/status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active) return;
@@ -101,22 +102,15 @@ export function useRoutineForm({ token, agentId, serverTimezone, setNotice, fetc
     if (deliverFs) deliver.push('feishu');
 
     try {
-      const res = await fetch('/api/routines', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const created = await request<Partial<Routine> | null>(token, '/api/routines', {
+        json: {
           ...(agentId ? { agent: agentId } : {}),
           name: trimmedName,
           schedule: splitCron(schedule).join(' '),
           prompt: trimmedPrompt,
           deliver,
-        }),
+        },
       });
-      if (!res.ok) throw await responseError(res);
-      const created = await res.json().catch(() => null) as Routine | null;
       setNotice({ text: `已创建定时任务“${created?.name || trimmedName}”${created?.next_run_at ? `，下次运行：${formatUpcoming(created.next_run_at)}` : ''}。` });
       resetForm();
       setFormOpen(false);

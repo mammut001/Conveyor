@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { errorText, send } from '../http/request'
 import { BAD_SHAPE_MESSAGE, techDetail, useLoadingTimeout } from '../ux/knowledgeKit'
 
 type Grant = { id: string; kind: 'path'|'actions'|'query'; host: string; port: number; path: string; query_field: string|null; expires_at: number; approver: string; action_types: string[] }
@@ -97,11 +98,6 @@ function describeKillError(code: string): Problem {
   return { message: '切换失败，请稍后重试。', detail: code }
 }
 
-async function errorCode(response: Response) {
-  const body = await response.json().catch(() => null) as { error?: unknown } | null
-  return typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`
-}
-
 const hostLabel = (g: Grant) => g.host + (g.port === 443 ? '' : ':' + g.port)
 
 /** Let long paths wrap after each "/" instead of in the middle of a word. */
@@ -139,18 +135,17 @@ export function BrowserApprovalsPanel({ token }: { token: string }) {
   const killDialog = useRef<HTMLDialogElement>(null)
   const killCancel = useRef<HTMLButtonElement>(null)
   const revokeButtons = useRef(new Map<string, HTMLButtonElement>())
-  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
 
   useLoadingTimeout(!loaded, () => { setProblem({ message: '加载太久了，请重试。' }); setLoaded(true) })
 
   const reload = useCallback(async () => {
     const [a, b] = await Promise.all([
-      fetch('/api/browser/approvals', { headers, cache:'no-store' }).catch(() => null),
-      fetch('/api/browser/egress?limit=' + limit, { headers, cache:'no-store' }).catch(() => null),
+      send(token, '/api/browser/approvals', { cache: 'no-store' }).catch(() => null),
+      send(token, '/api/browser/egress?limit=' + limit, { cache: 'no-store' }).catch(() => null),
     ])
     try {
       if (!a) setProblem({ message: '无法连接服务器，网站授权暂时读取不到。' })
-      else if (!a.ok) setProblem({ message: '无法读取网站授权，请稍后重试。', detail: await errorCode(a) })
+      else if (!a.ok) setProblem({ message: '无法读取网站授权，请稍后重试。', detail: await errorText(a) })
       else {
         const approvals = await a.json().catch(() => null)
         if (!approvals || typeof approvals !== 'object' || !Array.isArray(approvals.approvals)) setProblem({ message: BAD_SHAPE_MESSAGE })
@@ -162,7 +157,7 @@ export function BrowserApprovalsPanel({ token }: { token: string }) {
         }
       }
       if (!b) setJournalProblem({ message: '无法连接服务器，访问记录暂时读取不到。' })
-      else if (!b.ok) setJournalProblem({ message: '无法读取访问记录，请稍后重试。', detail: await errorCode(b) })
+      else if (!b.ok) setJournalProblem({ message: '无法读取访问记录，请稍后重试。', detail: await errorText(b) })
       else {
         const log = await b.json().catch(() => null)
         if (!log || typeof log !== 'object' || !Array.isArray(log.requests)) setJournalProblem({ message: BAD_SHAPE_MESSAGE })
@@ -203,10 +198,8 @@ export function BrowserApprovalsPanel({ token }: { token: string }) {
     setNotice('')
     setActionProblem(null)
     try {
-      const res = await fetch('/api/browser/kill', {
-        method:'POST', headers, body:JSON.stringify({enabled}),
-      })
-      if (!res.ok) setActionProblem(describeKillError(await errorCode(res)))
+      const res = await send(token, '/api/browser/kill', { json: { enabled } })
+      if (!res.ok) setActionProblem(describeKillError(await errorText(res)))
       else setNotice(enabled ? '已紧急关闭外部浏览，助手现在不能访问任何外部网站。' : '已恢复外部浏览，已批准的网站重新生效。')
       setConfirmKill(false)
       await reload()
@@ -226,10 +219,8 @@ export function BrowserApprovalsPanel({ token }: { token: string }) {
     setNotice('')
     setActionProblem(null)
     try {
-      const res = await fetch('/api/browser/approvals/' + encodeURIComponent(g.id), {
-        method:'DELETE', headers,
-      })
-      if (!res.ok) setActionProblem({ message: '撤销失败，这项批准可能已经到期或被撤销。', detail: await errorCode(res) })
+      const res = await send(token, '/api/browser/approvals/' + encodeURIComponent(g.id), { method: 'DELETE' })
+      if (!res.ok) setActionProblem({ message: '撤销失败，这项批准可能已经到期或被撤销。', detail: await errorText(res) })
       else setNotice(`已撤销 ${hostLabel(g)}${g.path} 的授权。`)
       setConfirmRevoke('')
       await reload()

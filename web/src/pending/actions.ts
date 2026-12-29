@@ -1,4 +1,5 @@
 /** Shared approve / reject / mark-read calls. The 待处理 list and the older panels use these. */
+import { problemIn, send } from '../http/request'
 
 export type ApprovalDecideInput = {
   id: string
@@ -13,22 +14,17 @@ export type ApprovalDecideInput = {
 export type Posted = {
   ok: boolean
   status: number
-  data: { error?: string; status?: string; result?: string; executed?: boolean }
+  data: { status?: string; result?: string; executed?: boolean }
 }
 
 async function postJson(token: string, path: string, body: unknown): Promise<Posted> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body ?? {}),
-  })
+  const res = await send(token, path, { json: body ?? {} })
   const data = await res.json().catch(() => ({}))
   return { ok: res.ok, status: res.status, data: data && typeof data === 'object' ? data as Posted['data'] : {} }
 }
 
-export function postError(posted: Posted, fallback: string): Error {
-  const raw = typeof posted.data?.error === 'string' && posted.data.error ? posted.data.error : `HTTP ${posted.status}`
-  return new Error(raw || fallback)
+export function postError(posted: Posted): Error {
+  return new Error(problemIn(posted.data).text || `HTTP ${posted.status}`)
 }
 
 /** Body for approving an approval-inbox item as it stands (no draft edit). */

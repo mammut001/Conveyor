@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { problemIn, send } from '../http/request';
 import { formatDateTime } from '../ux/knowledgeKit';
 
 // 「搜索过去的对话」 on the 记忆 page: full-text search over earlier conversations
@@ -105,14 +106,11 @@ export function SessionSearch({ token, onOpenSession }: SessionSearchProps) {
     const params = new URLSearchParams({ q, limit: String(SEARCH_LIMIT) });
     void (async () => {
       try {
-        const res = await fetch(`/api/memory/sessions/search?${params.toString()}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        const body = await res.json().catch(() => null) as { results?: unknown; error?: unknown } | null;
+        const res = await send(token, `/api/memory/sessions/search?${params.toString()}`, { signal: controller.signal });
+        const body = await res.json().catch(() => null) as { results?: unknown } | null;
         if (gen !== fetchGen.current) return;
         if (!res.ok) {
-          const raw = body && typeof body.error === 'string' ? body.error.trim() : '';
+          const raw = problemIn(body).text.trim();
           const message = raw && HAS_CJK.test(raw) ? raw
             : res.status === 401 ? '登录已失效，请重新解锁控制台'
               : res.status >= 500 ? '服务器出错了，请稍后重试'

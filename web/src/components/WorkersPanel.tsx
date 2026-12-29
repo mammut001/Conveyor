@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import '../ux/workers.css'
 
+import { problemIn, send } from '../http/request'
 import {
   describeServerError,
   guideText,
@@ -66,14 +67,7 @@ export function WorkersPanel({ token }: { token: string }) {
   }, [])
 
   const call = useCallback(async (path: string, method = 'GET', body?: unknown) => {
-    const headers: Record<string, string> = { Authorization: 'Bearer ' + token }
-    if (body !== undefined) headers['Content-Type'] = 'application/json'
-    const response = await fetch(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache: method === 'GET' ? 'no-store' : undefined,
-    })
+    const response = await send(token, path, { method, json: body, cache: method === 'GET' ? 'no-store' : undefined })
     if (!response.ok) return { ok: false as const, status: response.status, data: null, err: await readError(response) }
     const data = await response.json().catch(() => null) as unknown
     return { ok: true as const, status: response.status, data, err: {} as ServerError }
@@ -268,13 +262,9 @@ export function WorkersPanel({ token }: { token: string }) {
     setInstallingId(worker.id)
     setActionProblem(null)
     try {
-      const response = await fetch(`/api/workers/${encodeURIComponent(worker.id)}/install`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: true }),
-      })
+      const response = await send(token, `/api/workers/${encodeURIComponent(worker.id)}/install`, { json: { confirm: true } })
       const data = await response.json().catch(() => null) as { ok?: boolean; output?: string; error?: string; code?: string } | null
-      const output = data?.output || data?.error || (response.ok ? '安装完成。' : `HTTP ${response.status}`)
+      const output = data?.output || problemIn(data).text || (response.ok ? '安装完成。' : `HTTP ${response.status}`)
       setInstallOutput(prev => ({
         ...prev,
         [worker.id]: { ok: Boolean(data?.ok), output },

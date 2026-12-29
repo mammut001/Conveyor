@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import { reconcileSelection } from './landing'
 import { saveContext } from './storage'
 import type { SupervisorRepo, SupervisorWorktree } from './types'
@@ -17,7 +18,7 @@ export function useRepositoryActions({
   goalInputRef,
   refreshRepositories,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repositories: SupervisorRepo[]
   setRepositories: Dispatch<SetStateAction<SupervisorRepo[]>>
   selectedRepoId: string
@@ -49,8 +50,7 @@ export function useRepositoryActions({
     setRegisterError('')
     try {
       const created = await apiCall<SupervisorRepo>('/api/supervisor/repositories', {
-        method: 'POST',
-        body: JSON.stringify({ path, ...(name ? { name } : {}) }),
+        json: { path, ...(name ? { name } : {}) },
       })
       setRepositories(prev => {
         const exists = prev.some(r => r.id === created.id)
@@ -75,9 +75,8 @@ export function useRepositoryActions({
       const created = await apiCall<{ repository: SupervisorRepo; worktree: SupervisorWorktree }>(
         '/api/supervisor/projects',
         {
-          method: 'POST',
           headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({ name }),
+          json: { name },
         },
       )
       const repo = created.repository
@@ -114,11 +113,10 @@ export function useRepositoryActions({
       const createdWt = await apiCall<SupervisorWorktree>(
         `/api/supervisor/repositories/${encodeURIComponent(repoId)}/worktrees`,
         {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             ...(branch ? { branch } : {}),
             ...(baseRef ? { base_ref: baseRef } : {}),
-          }),
+          },
         },
       )
       setRepositories(prev =>
@@ -153,9 +151,8 @@ export function useRepositoryActions({
       const restored = await apiCall<SupervisorWorktree>(
         `/api/supervisor/worktrees/${encodeURIComponent(worktreeId)}/restore`,
         {
-          method: 'POST',
           headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({}),
+          json: {},
         },
       )
       setRepositories(prev =>
@@ -185,9 +182,8 @@ export function useRepositoryActions({
       const updated = await apiCall<SupervisorRepo>(
         `/api/supervisor/repositories/${encodeURIComponent(repoId)}/archive`,
         {
-          method: 'POST',
           headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({}),
+          json: {},
         },
       )
       setRepositories(prev => {
@@ -228,9 +224,8 @@ export function useRepositoryActions({
       const updated = await apiCall<SupervisorRepo>(
         `/api/supervisor/repositories/${encodeURIComponent(repoId)}/unarchive`,
         {
-          method: 'POST',
           headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({}),
+          json: {},
         },
       )
       setRepositories(prev => {

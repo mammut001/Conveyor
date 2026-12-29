@@ -1,4 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react'
+import type { ApiCall } from '../http/request'
 import type { WorkerCheck } from '../components/WorkersPanel'
 import { ROLE_META, supCoordinatorLabel } from './labels'
 import type {
@@ -25,7 +26,7 @@ export function SupervisorRoleBar({
   onOpenWorkers?: () => void
   disabled?: boolean
   /** Runs POST /api/workers/pi/check for the inline 测试一下 link (optional). */
-  apiCall?: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall?: ApiCall
   /** Live workers payload from App.tsx; when present the Pi/pool badge reflects Pi's last 测试. */
   workersData?: SupervisorWorkersData
 }) {
@@ -51,7 +52,7 @@ export function SupervisorRoleBar({
     try {
       const res = await apiCall<{ check?: WorkerCheck; workers?: Array<{ id: string; last_check?: WorkerCheck | null }> }>(
         '/api/workers/pi/check',
-        { method: 'POST', body: JSON.stringify({}) },
+        { json: {} },
       )
       const next = res?.check ?? res?.workers?.find(w => w.id === 'pi')?.last_check ?? null
       setPiCheckOverride(next ?? null)

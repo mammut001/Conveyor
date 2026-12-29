@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { channelLabel, ErrorNote, formatDateTime, formatWhen, friendlyError, responseError, readJson, BadShapeError, useLoadingTimeout, type FriendlyError } from '../ux/knowledgeKit';
+import { request, requestError, send } from '../http/request';
+import { channelLabel, ErrorNote, formatDateTime, formatWhen, friendlyError, readJson, BadShapeError, useLoadingTimeout, type FriendlyError } from '../ux/knowledgeKit';
 import { NotesEditor } from './NotesEditor';
 import { SessionSearch } from './SessionSearch';
 
@@ -83,15 +84,13 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
       if (kind !== 'all') params.set('kind', kind);
       if (activeQuery.trim()) params.set('q', activeQuery.trim());
       if (agentId) params.set('agent', agentId);
-      const res = await fetch(`/api/memory?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, `/api/memory?${params.toString()}`);
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         return;
       }
-      if (!res.ok) throw await responseError(res);
+      if (!res.ok) throw await requestError(res);
       const body = await readJson(res) as Partial<MemoryList> | null;
       if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.items)) throw new BadShapeError('memory');
       const rawCounts = body.counts && typeof body.counts === 'object' ? body.counts : null;
@@ -143,15 +142,11 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
     setFormBusy(true);
     setFormError(null);
     try {
-      const res = await fetch('/api/memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ text, ...(agentId ? { agent: agentId } : {}), ...(hasFacts ? { tier: newTier } : {}) }),
+      const reply = await request<{ ok?: boolean; error?: string }>(token, '/api/memory', {
+        json: { text, ...(agentId ? { agent: agentId } : {}), ...(hasFacts ? { tier: newTier } : {}) },
       });
-      if (!res.ok) throw await responseError(res);
-      const respData = await res.json().catch(() => ({}));
-      if (respData.ok === false) {
-        setFormError(friendlyError(respData.error || '', '没能记住这句话，请换个说法再试'));
+      if (reply.ok === false) {
+        setFormError(friendlyError(reply.error || '', '没能记住这句话，请换个说法再试'));
         return;
       }
       setNewText('');
@@ -167,11 +162,8 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
   const handleDelete = async (id: number) => {
     setDeleting(true);
     try {
-      const res = await fetch(`/api/memory/${id}${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok && res.status !== 404) throw await responseError(res);
+      const res = await send(token, `/api/memory/${id}${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw await requestError(res);
       setConfirmId(null);
       await load();
     } catch (err) {
@@ -184,12 +176,7 @@ export function MemoryPanel({ token, agentId = '', agentName = '', onOpenSession
   const handleEdit = async (id: number) => {
     setFormBusy(true);
     try {
-      const res = await fetch(`/api/memory/${id}${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ text: editingText }),
-      });
-      if (!res.ok) throw await responseError(res);
+      await request(token, `/api/memory/${id}${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`, { method: 'PUT', json: { text: editingText } });
       setEditingId(null);
       await load();
     } catch (err) {

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { request, requestError, send } from '../http/request';
 import { applyInboxDecision, isStale } from '../approvalFreshness';
 import { markInboxAllRead, markInboxRead, postError, postInboxApproval } from '../pending/actions';
 import {
-  ErrorNote, friendlyError, responseError,
+  ErrorNote, friendlyError,
   type FriendlyError, pickArray, readJson, useLoadingTimeout,
 } from '../ux/knowledgeKit';
 import { HookSecretCard } from '../inbox/HookSecretCard';
@@ -81,15 +82,13 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     if (disabledRef.current || !token) return;
     const gen = ++fetchGen.current;
     try {
-      const res = await fetch('/api/inbox?limit=50', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/inbox?limit=50');
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         return;
       }
-      if (!res.ok) throw await responseError(res);
+      if (!res.ok) throw await requestError(res);
       const data = await readJson(res);
       const list = pickArray<InboxItem>(data, 'items');
       if (isStale(gen, fetchGen.current)) return;
@@ -107,15 +106,13 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const fetchRoutines = useCallback(async () => {
     if (disabledRef.current || !token) return;
     try {
-      const res = await fetch('/api/routines', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/routines');
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         return;
       }
-      if (!res.ok) throw await responseError(res);
+      if (!res.ok) throw await requestError(res);
       const data = await readJson(res);
       const list = pickArray<Routine>(data, 'routines');
       setRoutinesList(list);
@@ -234,7 +231,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const handleMarkRead = async (runId: number) => {
     try {
       const posted = await markInboxRead(token, runId);
-      if (!posted.ok) throw postError(posted, '没能标成已读');
+      if (!posted.ok) throw postError(posted);
       // Drop an in-flight poll, then paint read before the refetch returns.
       fetchGen.current += 1;
       setItems((prev) =>
@@ -253,7 +250,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const handleMarkAllRead = async () => {
     try {
       const posted = await markInboxAllRead(token);
-      if (!posted.ok) throw postError(posted, '没能全部标为已读');
+      if (!posted.ok) throw postError(posted);
       // Drop an in-flight poll, then paint read before the refetch returns.
       fetchGen.current += 1;
       setItems((prev) =>
@@ -273,7 +270,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setApprovalsInProgress((prev) => ({ ...prev, [approvalId]: approve ? 'approve' : 'reject' }));
     try {
       const posted = await postInboxApproval(token, approvalId, approve);
-      if (!posted.ok && posted.status !== 404) throw postError(posted, approve ? '批准没有成功，请重试' : '拒绝没有成功，请重试');
+      if (!posted.ok && posted.status !== 404) throw postError(posted);
       const status = !posted.ok ? 'expired' : approve ? 'approved' : 'denied';
       // Drop an in-flight poll, then paint the decision before the refetch returns.
       fetchGen.current += 1;
@@ -291,12 +288,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     const action = r.enabled ? 'pause' : 'resume';
     setRoutineBusy({ id: r.id, action: 'toggle' });
     try {
-      const res = await fetch(`/api/routines/${r.id}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
-      if (!res.ok) throw await responseError(res);
+      await request(token, `/api/routines/${r.id}/${action}`, { json: {} });
       await fetchRoutines();
     } catch (err) {
       setError(friendlyError(err, r.enabled ? '暂停失败，请重试' : '恢复失败，请重试'));
@@ -309,12 +301,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setRoutineBusy({ id: r.id, action: 'run' });
     setNotice(null);
     try {
-      const res = await fetch(`/api/routines/${r.id}/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
-      if (!res.ok) throw await responseError(res);
+      await request(token, `/api/routines/${r.id}/run`, { json: {} });
       setNotice({ text: `“${r.name}”已运行完，结果已放进收件箱。`, showInbox: true });
       await fetchInbox();
       await fetchRoutines();
@@ -328,11 +315,7 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
   const handleDeleteRoutine = async (r: Routine) => {
     setRoutineBusy({ id: r.id, action: 'delete' });
     try {
-      const res = await fetch(`/api/routines/${r.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw await responseError(res);
+      await request(token, `/api/routines/${r.id}`, { method: 'DELETE' });
       setConfirmDeleteId(null);
       setNotice({ text: `已删除定时任务“${r.name}”。` });
       await fetchRoutines();
@@ -347,15 +330,8 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setHookBusyId(routine.id);
     setError(null);
     try {
-      const res = await fetch(`/api/routines/${routine.id}/hook`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: '{}',
-      });
-      if (!res.ok) throw await responseError(res);
+      const res = await send(token, `/api/routines/${routine.id}/hook`, { json: {} });
+      if (!res.ok) throw await requestError(res);
       const data = await res.json();
       setCreatedHookInfo({
         routineId: routine.id,
@@ -377,11 +353,8 @@ export function InboxPanel({ token, onUnreadChange, onApprovalDecided, webhooksE
     setHookBusyId(routineId);
     setError(null);
     try {
-      const res = await fetch(`/api/routines/${routineId}/hook`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok && res.status !== 404) throw await responseError(res);
+      const res = await send(token, `/api/routines/${routineId}/hook`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw await requestError(res);
       if (createdHookInfo?.routineId === routineId) {
         setCreatedHookInfo(null);
       }

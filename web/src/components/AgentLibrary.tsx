@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { requestError, send } from '../http/request'
 import { formatDateTime, formatUpcoming, formatWhen, friendlyError, BadShapeError, useLoadingTimeout, jobStateLabel, scheduleLabel, type FriendlyError } from '../ux/knowledgeKit'
 
 type LibraryData = {
@@ -26,7 +27,7 @@ function Shot({ agentId, id, token, createdAt }: { agentId: string; id: string; 
   const [url, setUrl] = useState('')
   useEffect(() => {
     let active = true; let local = ''
-    fetch(`/api/agents/${encodeURIComponent(agentId)}/screenshots/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } })
+    send(token, `/api/agents/${encodeURIComponent(agentId)}/screenshots/${encodeURIComponent(id)}`)
       .then(response => response.ok ? response.blob() : Promise.reject())
       .then(blob => { if (active) { local = URL.createObjectURL(blob); setUrl(local) } })
       .catch(() => {})
@@ -54,12 +55,9 @@ export function AgentLibrary({ agentId, token }: { agentId: string; token: strin
   useEffect(() => {
     let active = true
     const load = () => {
-      fetch(`/api/agents/${encodeURIComponent(agentId)}/library`, { headers: { Authorization: `Bearer ${token}` } })
+      send(token, `/api/agents/${encodeURIComponent(agentId)}/library`)
         .then(async response => {
-          if (!response.ok) {
-            const body = await response.json().catch(() => ({} as { error?: string }))
-            throw new Error(typeof body?.error === 'string' && body.error ? body.error : `HTTP ${response.status}`)
-          }
+          if (!response.ok) throw await requestError(response)
           const body = await response.json().catch(() => null) as Partial<LibraryData> | null
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadShapeError('library')
           return {

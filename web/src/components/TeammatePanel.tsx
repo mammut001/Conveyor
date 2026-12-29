@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { errorText, send } from '../http/request';
 import { BAD_SHAPE_MESSAGE, techDetail, useLoadingTimeout } from '../ux/knowledgeKit';
 
 export type SentryAlert = {
@@ -118,8 +119,7 @@ function inlineCode(text: string): ReactNode[] {
 }
 
 async function failure(res: Response, message: string): Promise<Problem> {
-  const body = await res.json().catch(() => null) as { error?: unknown } | null;
-  return { message, detail: typeof body?.error === 'string' ? body.error : `HTTP ${res.status}` };
+  return { message, detail: await errorText(res) };
 }
 
 function AlertItem({ alert, muted, busy, onMute, onSendToChat }: {
@@ -202,9 +202,7 @@ export function TeammatePanel({ token, onSendToChat }: TeammatePanelProps) {
     if (!token) return;
     try {
       setLoading(true);
-      const res = await fetch('/api/teammate/status', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/teammate/status');
       if (!res.ok) {
         setProblem(await failure(res, '无法读取值守状态，请稍后重试。'));
         return;
@@ -238,14 +236,7 @@ export function TeammatePanel({ token, onSendToChat }: TeammatePanelProps) {
     try {
       setPatrolling(true);
       setNotice('');
-      const res = await fetch('/api/teammate/patrol', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ force: true }),
-      });
+      const res = await send(token, '/api/teammate/patrol', { json: { force: true } });
       if (!res.ok) {
         setProblem(await failure(res, '巡检没有完成，请稍后重试。'));
         return;
@@ -266,14 +257,7 @@ export function TeammatePanel({ token, onSendToChat }: TeammatePanelProps) {
     try {
       setActionBusy(true);
       setNotice('');
-      const res = await fetch('/api/teammate/action', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ action, value }),
-      });
+      const res = await send(token, '/api/teammate/action', { json: { action, value } });
       if (!res.ok) {
         setProblem(await failure(res, '操作没有完成，请稍后重试。'));
         return;

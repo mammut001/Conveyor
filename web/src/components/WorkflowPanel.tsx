@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { replyBody } from '../replyBody'
+import { request, RequestError } from '../http/request'
 
 type StepKind = 'work' | 'browser' | 'documents' | 'human' | 'submission'
 type Step = { ordinal: number; kind: StepKind; label: string; state: string; attempts: number }
@@ -65,8 +65,7 @@ function savePending<T>(key: string, pending: T | null): void {
 }
 
 function authoritativeHttpError(err: unknown): boolean {
-  const status = (err as Error & { status?: number } | null)?.status
-  return typeof status === 'number' && status >= 400 && status < 500
+  return err instanceof RequestError && err.status >= 400 && err.status < 500
 }
 
 const workflowStates: Record<string, string> = {
@@ -130,24 +129,13 @@ export function WorkflowPanel({ token, focusId }: Props) {
   }
 
 
-  const request = useCallback(async <T,>(path: string, method: 'GET' | 'POST' = 'GET', body?: object): Promise<T> => {
-    const response = await fetch(path, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    })
-    const json = await replyBody(response, method) as { error?: string }
-    if (!response.ok) {
-      const err = new Error(json.error || `Workflow request failed (${response.status})`) as Error & { status?: number }
-      err.status = response.status
-      throw err
-    }
-    return json as unknown as T
-  }, [token])
+  const call = useCallback(<T,>(path: string, json?: object): Promise<T> => request<T>(
+    token, path, { json, fallback: status => `Workflow request failed (${status})` },
+  ), [token])
 
   const refresh = useCallback(async () => {
     try {
-      const data = await request<{ items: Workflow[] }>('/api/workflows')
+      const data = await call<{ items: Workflow[] }>('/api/workflows')
       setDisabled(false)
       setItems(data.items)
       setSelectedId(prev => {
@@ -155,7 +143,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
         return data.items.some(item => item.id === preferred) ? preferred : data.items[0]?.id || ''
       })
     } catch (err) {
-      if ((err as Error & { status?: number } | null)?.status === 409) {
+      if (err instanceof RequestError && err.status === 409) {
         setDisabled(true)
         setError('')
         setItems([])
@@ -166,7 +154,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
     } finally {
       setLoading(false)
     }
-  }, [request, focusId])
+  }, [call, focusId])
 
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (focusId) setSelectedId(focusId) }, [focusId])
@@ -190,7 +178,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
       ? saved : { fingerprint: identity, requestId: requestId() }
     rememberCreate(pending)
     try {
-      const item = await request<Workflow>('/api/workflows', 'POST', {
+      const item = await call<Workflow>('/api/workflows', {
         title: planTitle, steps, request_id: pending.requestId,
       })
       // Once an authoritative success arrives, new intentional creates may use a fresh ID.
@@ -229,7 +217,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
     setBusy(true)
     setError('')
     try {
-      await request<Workflow>(`/api/workflows/${encodeURIComponent(pending.workflowId)}/action`, 'POST', {
+      await call<Workflow>(`/api/workflows/${encodeURIComponent(pending.workflowId)}/action`, {
         action: pending.action, expected_revision: pending.expectedRevision, request_id: pending.requestId,
       })
       rememberAction(null)

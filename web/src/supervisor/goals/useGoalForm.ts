@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
+import type { ApiCall } from '../../http/request'
 import type { SupervisorChecksSummary } from '../../components/SupervisorChecks'
 import { readGoalDraft, writeGoalDraft } from '../../components/supDrafts'
 import type { RoleOverrides, SupervisorRepo, SupervisorRoleKey, SupervisorWorktree } from '../types'
@@ -74,7 +75,7 @@ export function useGoalStart({
   setFormRequested,
   refresh,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   worktree: SupervisorWorktree
   readOnly: boolean
@@ -131,10 +132,7 @@ export function useGoalStart({
       setCreateError('')
       setCreateErrorCode('')
       try {
-        await apiCall<Goal>('/api/supervisor/goals', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        })
+        await apiCall<Goal>('/api/supervisor/goals', { json: payload })
         setOutcome('')
         setFormRequested(false)
         await refresh()

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import { shellErrorText } from './shellNav'
 import type { Job } from './consoleModel'
 
@@ -18,7 +19,7 @@ export function useTaskComposer({
   refresh,
   refreshTranscript,
 }: {
-  api: <T>(path: string, init?: RequestInit) => Promise<T>
+  api: ApiCall
   busy: boolean
   setBusy: Dispatch<SetStateAction<boolean>>
   setError: Dispatch<SetStateAction<string>>
@@ -54,7 +55,7 @@ export function useTaskComposer({
     setBusy(true); setError(''); setSubmitError(null)
     try {
       const result = await api<{ job_id: string; session_id?: string }>('/api/tasks', {
-        method: 'POST', body: JSON.stringify({ prompt: body, mode, session_id: selectedSessionId || undefined, execution_only: executionOnlySend }),
+        json: { prompt: body, mode, session_id: selectedSessionId || undefined, execution_only: executionOnlySend },
       })
       lastSubmitted.current = result.job_id ? { jobId: result.job_id, prompt: body, mode } : null
       setPrompt('')

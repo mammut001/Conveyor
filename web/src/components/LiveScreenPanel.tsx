@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { replyBody } from '../replyBody'
+import { replyProblem, request, send } from '../http/request'
 import { pausedByLabel, screenMessage } from '../taskText'
 
 type ScreenStatus = {
@@ -62,17 +62,10 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
 
   // Every call names the agent, so each agent's panel talks to its own desktop.
   const agentQuery = agentId ? `agent=${encodeURIComponent(agentId)}` : ''
-  const request = useCallback(async <T,>(path: string, body?: Record<string, unknown>): Promise<T> => {
-    const url = body === undefined && agentQuery ? `${path}?${agentQuery}` : path
-    const response = await fetch(url, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: body === undefined ? undefined : JSON.stringify(agentId ? { ...body, agent: agentId } : body),
-    })
-    const data = await replyBody(response, body === undefined ? 'GET' : 'POST')
-    if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${response.status})`)
-    return data as T
-  }, [token, agentId, agentQuery])
+  const call = useCallback(<T,>(path: string, body?: Record<string, unknown>): Promise<T> => request<T>(
+    token, body === undefined && agentQuery ? `${path}?${agentQuery}` : path,
+    { json: body && agentId ? { ...body, agent: agentId } : body, fallback: status => `Request failed (${status})` },
+  ), [token, agentId, agentQuery])
 
   const paint = useCallback(() => {
     const bitmap = bitmapRef.current
@@ -112,14 +105,14 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
   useEffect(() => {
     let active = true
     const load = () => {
-      request<ScreenStatus>('/api/screen/status')
+      call<ScreenStatus>('/api/screen/status')
         .then(value => { if (active) setStatus(value) })
         .catch(() => {})
     }
     load()
     const timer = window.setInterval(load, 4000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [request])
+  }, [call])
 
   // Frames: long-poll continuously while open, lazily for the thumbnail.
   const available = Boolean(status?.enabled && status.available)
@@ -133,9 +126,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
       while (active) {
         if (document.hidden) { await sleep(1000); continue }
         try {
-          const response = await fetch(`/api/screen/frame?since=${seq}${agentQuery ? `&${agentQuery}` : ''}`, {
-            headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
-          })
+          const response = await send(token, `/api/screen/frame?since=${seq}${agentQuery ? `&${agentQuery}` : ''}`, { signal: controller.signal })
           if (response.status === 200) {
             seq = Number(response.headers.get('X-Frame-Seq')) || seq + 1
             const bitmap = await createImageBitmap(await response.blob())
@@ -154,8 +145,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
             setHasFrame(true)
             setError('')
           } else if (response.status !== 204) {
-            const data = await response.json().catch(() => ({}))
-            setError(screenMessage(typeof data.error === 'string' ? data.error : ''))
+            setError(screenMessage((await replyProblem(response)).text))
             await sleep(3000)
           }
         } catch {
@@ -180,19 +170,19 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
       while (queueRef.current.length && controllingRef.current) {
         const events = queueRef.current.splice(0, 48)
         try {
-          await request('/api/screen/input', { events })
+          await call('/api/screen/input', { events })
         } catch (reason) {
           queueRef.current = []
           setError(screenMessage(reason instanceof Error ? reason.message : '', '输入没有送达主机'))
-          request<ScreenStatus>('/api/screen/status').then(setStatus).catch(() => {})
+          call<ScreenStatus>('/api/screen/status').then(setStatus).catch(() => {})
         }
       }
     } finally {
       sendingRef.current = false
     }
-  }, [request])
+  }, [call])
 
-  const send = useCallback((event: InputEvent) => {
+  const sendInput = useCallback((event: InputEvent) => {
     if (!controllingRef.current) return
     const queue = queueRef.current
     // Only the newest pointer position matters between two sends.
@@ -206,7 +196,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     try {
       queueRef.current = []
       armedRef.current = false
-      setStatus(await request<ScreenStatus>('/api/screen/control', { action }))
+      setStatus(await call<ScreenStatus>('/api/screen/control', { action }))
       setError('')
       if (action === 'take') window.setTimeout(() => viewRef.current?.focus(), 0)
     } catch (reason) {
@@ -214,7 +204,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     } finally {
       setBusy(false)
     }
-  }, [request])
+  }, [call])
 
   const close = useCallback(() => {
     if (controllingRef.current) void setControl('release')
@@ -225,10 +215,8 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
   useEffect(() => {
     const release = () => {
       if (!controllingRef.current) return
-      void fetch('/api/screen/control', {
-        method: 'POST', keepalive: true,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(agentId ? { action: 'release', agent: agentId } : { action: 'release' }),
+      void send(token, '/api/screen/control', {
+        keepalive: true, json: agentId ? { action: 'release', agent: agentId } : { action: 'release' },
       })
     }
     window.addEventListener('pagehide', release)
@@ -237,7 +225,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
 
   // An agent's own desktop starts empty: bring its browser up the first time
   // the screen is opened. Asking again while one is running does nothing.
-  const openBrowser = useCallback(() => { request('/api/screen/launch', {}).catch(() => {}) }, [request])
+  const openBrowser = useCallback(() => { call('/api/screen/launch', {}).catch(() => {}) }, [call])
   const dedicated = Boolean(status?.dedicated)
   useEffect(() => { if (expanded && dedicated) openBrowser() }, [expanded, dedicated, openBrowser])
 
@@ -266,7 +254,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
 
   const sendText = (text: string) => {
     for (let index = 0; index < text.length; index += MAX_TEXT_CHARS) {
-      send({ t: 'text', text: text.slice(index, index + MAX_TEXT_CHARS) })
+      sendInput({ t: 'text', text: text.slice(index, index + MAX_TEXT_CHARS) })
     }
   }
 
@@ -326,14 +314,14 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
                 event.currentTarget.focus()
                 event.currentTarget.setPointerCapture(event.pointerId)
                 const at = point(event)
-                if (at) send({ t: 'down', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
+                if (at) sendInput({ t: 'down', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
               }}
               onPointerUp={event => {
                 // `armedRef`: the click that takes control must not also land on the host.
                 if (!controlling || !armedRef.current) return
                 event.preventDefault()
                 const at = point(event)
-                if (at) send({ t: 'up', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
+                if (at) sendInput({ t: 'up', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
               }}
               onPointerMove={event => {
                 if (!controlling) return
@@ -341,7 +329,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
                 if (now - lastMoveRef.current < MOVE_INTERVAL_MS) return
                 lastMoveRef.current = now
                 const at = point(event)
-                if (at) send({ t: 'move', ...at })
+                if (at) sendInput({ t: 'move', ...at })
               }}
               onWheel={event => {
                 if (!controlling) return
@@ -351,15 +339,15 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
                 const delta = vertical ? event.deltaY : event.deltaX
                 if (!delta) return
                 const dir = vertical ? (delta > 0 ? 'down' : 'up') : (delta > 0 ? 'right' : 'left')
-                send({ t: 'scroll', ...at, dir, n: Math.min(5, Math.max(1, Math.round(Math.abs(delta) / 100))) })
+                sendInput({ t: 'scroll', ...at, dir, n: Math.min(5, Math.max(1, Math.round(Math.abs(delta) / 100))) })
               }}
               onKeyDown={event => {
                 if (!controlling || MODIFIER_KEYS.has(event.key)) return
                 event.preventDefault()
                 const chord = event.ctrlKey || event.altKey || event.metaKey
-                if (event.key.length === 1 && !chord) { send({ t: 'text', text: event.key }); return }
+                if (event.key.length === 1 && !chord) { sendInput({ t: 'text', text: event.key }); return }
                 const mods = [event.ctrlKey && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', event.metaKey && 'meta'].filter(Boolean) as string[]
-                send({ t: 'key', key: event.key, mods })
+                sendInput({ t: 'key', key: event.key, mods })
               }}
               onPaste={event => {
                 if (!controlling) return
@@ -371,7 +359,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
           </div>
           <footer className="screen-viewer-footer live-screen-footer">
             {controlling
-              ? <form onSubmit={event => { event.preventDefault(); if (typed) sendText(typed); send({ t: 'key', key: 'Enter', mods: [] }); setTyped('') }}>
+              ? <form onSubmit={event => { event.preventDefault(); if (typed) sendText(typed); sendInput({ t: 'key', key: 'Enter', mods: [] }); setTyped('') }}>
                   <input value={typed} onChange={event => setTyped(event.target.value)} placeholder="在这里输入文字，发送后自动回车（手机上更方便）" aria-label="发送到主机的文字" autoComplete="off" autoCapitalize="off" spellCheck={false} />
                   <button type="submit">发送</button>
                 </form>

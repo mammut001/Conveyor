@@ -1,4 +1,5 @@
 import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { send } from '../http/request'
 import { rowsFromBrowser } from '../pending/rows'
 import type { SystemStatus } from './consoleModel'
 import type { ShellView } from './shellNav'
@@ -42,7 +43,7 @@ export function useBadgePolls({
     let stopped = false
     const load = () => {
       if (document.visibilityState !== 'visible' || !token || isLockedRef.current) return
-      void fetch('/api/inbox?limit=1', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
+      void send(token, '/api/inbox?limit=1', { signal: pollAbortRef.current.signal })
         .then(response => response.ok ? response.json() : null)
         .then(data => { if (!stopped && data && Number.isFinite(Number(data.unread))) setInboxUnread(Number(data.unread)) })
         .catch(() => {})
@@ -62,7 +63,7 @@ export function useBadgePolls({
     let stopped = false
     const load = () => {
       if (document.visibilityState !== 'visible' || isLockedRef.current) return
-      void fetch('/api/browser/approvals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
+      void send(token, '/api/browser/approvals', { signal: pollAbortRef.current.signal })
         .then(response => response.ok ? response.json() : null)
         .then(data => {
           if (stopped || !data || !Array.isArray(data.approvals)) return
@@ -94,7 +95,7 @@ export function useBadgePolls({
     const load = () => {
       if (stopped || document.visibilityState !== 'visible' || isLockedRef.current) return
       const gen = ++generation
-      void fetch('/api/supervisor/goals', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
+      void send(token, '/api/supervisor/goals', { signal: pollAbortRef.current.signal })
         .then(response => response.ok ? response.json() : null)
         .then(data => {
           if (stopped || gen !== generation || !data || !Array.isArray(data.goals)) return
@@ -129,7 +130,7 @@ export function useBadgePolls({
     }
     if (codeOpen || isLockedRef.current) return
     let cancelled = false
-    void fetch('/api/supervisor/repositories', { headers: { Authorization: `Bearer ${token}` }, signal: pollAbortRef.current.signal })
+    void send(token, '/api/supervisor/repositories', { signal: pollAbortRef.current.signal })
       .then(response => response.ok ? response.json() : null)
       .then(data => {
         if (cancelled || !data || !Array.isArray(data.repositories)) return

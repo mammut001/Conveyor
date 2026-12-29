@@ -1,4 +1,6 @@
 /** Authenticated, opt-in private PWA lifecycle. No bearer token reaches the worker. */
+import { send } from './http/request'
+
 export type PushConfig = { enabled: boolean; public_key: string }
 const WORKER_URL = '/sw.js'
 const prefix = 'conveyor-static-pwa-'
@@ -24,7 +26,7 @@ export async function enablePush(token: string): Promise<boolean> {
   if (!('PushManager' in window) || !('Notification' in window)) return false
   const registration = await setupWorker()
   if (!registration) return false
-  const res = await fetch('/api/push/config', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+  const res = await send(token, '/api/push/config', { cache: 'no-store' })
   if (!res.ok) return false
   const config = await res.json() as PushConfig
   if (!config.enabled || !config.public_key) return false
@@ -33,10 +35,7 @@ export async function enablePush(token: string): Promise<boolean> {
   if (!subscription) subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true, applicationServerKey: byteArray(config.public_key),
   })
-  const response = await fetch('/api/push/subscribe', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ subscription: subscription.toJSON() }), cache: 'no-store',
-  })
+  const response = await send(token, '/api/push/subscribe', { json: { subscription: subscription.toJSON() }, cache: 'no-store' })
   if (!response.ok) return false
   // A 200 that is not JSON is still a failure.
   await response.json()
@@ -55,9 +54,8 @@ export async function leavePwa(token: string) {
         const enc = new TextEncoder().encode(endpoint)
         const digest = await crypto.subtle.digest('SHA-256', enc)
         const id = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
-        if (token) await fetch('/api/push/subscribe', {
-          method: 'DELETE', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id }), cache: 'no-store', keepalive: true,
+        if (token) await send(token, '/api/push/subscribe', {
+          method: 'DELETE', json: { id }, cache: 'no-store', keepalive: true,
         }).catch(() => undefined)
         await subscription.unsubscribe().catch(() => false)
       }

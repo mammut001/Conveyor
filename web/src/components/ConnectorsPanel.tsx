@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { requestError, send } from '../http/request';
 import { formatWhen, friendlyError } from '../ux/knowledgeKit';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -51,19 +52,14 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     const gen = ++fetchGen.current;
     try {
       setLoading(true);
-      const res = await fetch('/api/mcp/servers', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/mcp/servers');
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         setLoading(false);
         return;
       }
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      if (!res.ok) throw await requestError(res);
       const data = (await res.json()) as ServersResponse;
       if (gen !== fetchGen.current) return;
       setServers(data.items || []);
@@ -87,14 +83,7 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     setRefreshing((prev) => ({ ...prev, [serverName]: true }));
     setActionError((prev) => ({ ...prev, [serverName]: '' }));
     try {
-      const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}/refresh`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
-      });
+      const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}/refresh`, { json: {} });
 
       const body = await res.json().catch(() => ({}));
       if (res.status === 200 || res.status === 502) {
@@ -130,14 +119,7 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     setToggling((prev) => ({ ...prev, [serverName]: true }));
     setActionError((prev) => ({ ...prev, [serverName]: '' }));
     try {
-      const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}`, {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ enabled: !currentEnabled }),
-      });
+      const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}`, { method: 'PUT', json: { enabled: !currentEnabled } });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setActionError((prev) => ({

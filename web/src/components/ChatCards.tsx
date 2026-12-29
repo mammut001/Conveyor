@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { replyBody } from '../replyBody'
+import { request } from '../http/request'
 import { DiffStat } from './TaskParts'
 import './chatCards.css'
 
@@ -73,15 +73,9 @@ export function ChangeCardView({ card, token, onDecided, onContinue }: {
     setDiffOpen(true)
     if (diff || diffError) return
     try {
-      const response = await fetch(`/api/jobs/${encodeURIComponent(card.job_id)}/diff`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      const body = await replyBody(response)
-      if (!response.ok) {
-        setDiffError('差异没读出来。')
-        setDetail(String(body.error || body.message || ''))
-        return
-      }
+      const body = await request<{ diff?: string; stats?: { additions?: number; deletions?: number } }>(
+        token, `/api/jobs/${encodeURIComponent(card.job_id)}/diff`,
+      )
       const additions = Number(body.stats?.additions || 0)
       const deletions = Number(body.stats?.deletions || 0)
       if (additions || deletions) setStats({ additions, deletions })
@@ -97,17 +91,7 @@ export function ChangeCardView({ card, token, onDecided, onContinue }: {
     setBusy(true)
     setDetail('')
     try {
-      const response = await fetch(`/api/jobs/${encodeURIComponent(card.job_id)}/${action}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: '{}',
-      })
-      const body = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        setOutcome(action === 'apply' ? '没能提交应用。' : '没能提交丢弃。')
-        setDetail(String(body.error || body.message || ''))
-        return
-      }
+      await request(token, `/api/jobs/${encodeURIComponent(card.job_id)}/${action}`, { json: {} })
       setDecision('pending')
       setOutcome(action === 'apply'
         ? '等你确认：在待处理里批准后才会写进项目。'
@@ -168,20 +152,10 @@ export function DelegationCardView({ card, token }: { card: DelegationCard; toke
     setStopping(true)
     setError(null)
     try {
-      const response = await fetch('/api/agent-screens/cancel', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({ agent_id: card.agent_id, task_id: card.id }),
+      const body = await request<{ cancelled?: boolean }>(token, '/api/agent-screens/cancel', {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        json: { agent_id: card.agent_id, task_id: card.id },
       })
-      const body = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        setError({ text: '没能停止这次委派，请再试一次。', detail: String(body.error || `HTTP ${response.status}`) })
-        return
-      }
       // false means it already finished or was stopped elsewhere; the next refresh shows which.
       if (body.cancelled) setStatus('dead')
     } catch (reason) {

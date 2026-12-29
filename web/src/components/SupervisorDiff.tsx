@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import { ChangedFileList, DiffBody, DiffStat, type FileStat } from './TaskParts'
 import { splitDiffByFile } from '../taskText'
 
@@ -47,7 +48,7 @@ const DIFF_COLLAPSE_FILE_COUNT = 3
  * `goal:<id>` 缓存，来回切换不再重复请求。
  */
 export function useSupervisorDiff(
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>,
+  apiCall: ApiCall,
   kind: 'task' | 'goal',
   id: string,
   active: boolean,

@@ -166,13 +166,6 @@ export function friendlyError(reason: unknown, fallback: string): FriendlyError 
   return { message, detail, raw };
 }
 
-/** Read `{error}` from a failed response, falling back to "HTTP <status>". */
-export async function responseError(res: Response): Promise<Error> {
-  const body = await res.json().catch(() => ({} as { error?: unknown }));
-  const text = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`;
-  return new Error(text);
-}
-
 export function ErrorNote({ error, onDismiss, onRetry, className = '' }: {
   error: FriendlyError; onDismiss?: () => void; onRetry?: () => void; className?: string;
 }) {

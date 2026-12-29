@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import { runtimeOwnerFromJob, terminalJobState, type TranscriptMessage } from '../runtime'
 import { streamedText, type JobEvent as EventItem } from '../jobEvents'
 import { changesDiffFrom, emptyChangesDiff, groupToolCalls, type ChangesDiff, type ChangesOutcome, type DiffResponse } from '../taskText'
@@ -22,7 +23,7 @@ export function useRunView({
   sessionDetailError,
   agentSessionRef,
 }: {
-  api: <T>(path: string, init?: RequestInit) => Promise<T>
+  api: ApiCall
   authenticated: boolean
   sessions: Session[]
   jobs: Job[]

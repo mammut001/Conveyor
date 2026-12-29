@@ -1,4 +1,5 @@
 import type { FormEvent, RefObject } from 'react'
+import type { ApiCall } from '../http/request'
 import { handoffNotice } from '../components/taskDraftHandoff'
 import { SupervisorRoleBar } from './RoleBar'
 import type {
@@ -44,7 +45,7 @@ export function DispatchCard({
   effectiveRoles: RoleOverrides
   handleRoleChange: (role: SupervisorRoleKey, patch: Partial<RoleOverrideEntry>) => void
   onOpenWorkers?: () => void
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   workersData?: SupervisorWorkersData
   unavailableRoleReasons: string[]
   dispatchError: string

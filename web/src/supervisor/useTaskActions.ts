@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import {
   computeFingerprint,
   generateRequestId,
@@ -68,7 +69,7 @@ export function useTaskActions({
   capabilities,
   setRetryPrepNote,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   contextKey: string
   selectedRepo: SupervisorRepo | null
   selectedWorktree: SupervisorWorktree | null
@@ -136,15 +137,14 @@ export function useTaskActions({
       let taskId = pending.taskId
       if (!taskId) {
         const created = await apiCall<SupervisorTask>('/api/supervisor/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             goal,
             repo_id: selectedRepo.id,
             worktree_id: selectedWorktree.id,
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             ...(sessionId ? { session_id: sessionId } : {}),
             request_id: pending.requestId,
-          }),
+          },
         })
         taskId = created.id
         pending = { ...pending, taskId }
@@ -155,11 +155,10 @@ export function useTaskActions({
       const dispatched = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(taskId)}/dispatch`,
         {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             roles: rolesPayload,
-          }),
+          },
         },
       )
 
@@ -227,8 +226,7 @@ export function useTaskActions({
       const updated = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(task.id)}/cancel`,
         {
-          method: 'POST',
-          body: JSON.stringify({ reason: '用户手动请求取消任务' }),
+          json: { reason: '用户手动请求取消任务' },
         },
       )
       setDataByContext(prev => {
@@ -269,11 +267,10 @@ export function useTaskActions({
       const dispatched = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(selectedTask.id)}/dispatch`,
         {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             roles: rolesPayload,
-          }),
+          },
         },
       )
       if (contextKey) {
@@ -323,8 +320,7 @@ export function useTaskActions({
     setDeployError('')
     try {
       const created = await apiCall<SupervisorDeployment>('/api/supervisor/deployments', {
-        method: 'POST',
-        body: JSON.stringify({ task_id: selectedTask.id }),
+        json: { task_id: selectedTask.id },
       })
       setDataByContext(prev => {
         const cur = prev[contextKey]

@@ -1,4 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { requestError, send } from '../http/request'
 import { formatWhen, friendlyError } from '../ux/knowledgeKit'
 import {
   approvalAsIsBody, markInboxRead, postApprovalInbox, postError, postInboxApproval,
@@ -80,18 +81,10 @@ function decideOutcome(
   return { outcome: '已批准' }
 }
 
-function authHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` }
-}
-
 async function readList(token: string, path: string, key: string): Promise<unknown[]> {
-  const res = await fetch(path, { headers: authHeaders(token), cache: 'no-store' })
+  const res = await send(token, path, { cache: 'no-store' })
   if (res.status === 409) return []
-  if (!res.ok) {
-    const body = await res.json().catch(() => null) as { error?: unknown } | null
-    const raw = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`
-    throw new Error(raw)
-  }
+  if (!res.ok) throw await requestError(res)
   const data = await res.json().catch(() => null)
   if (!data || typeof data !== 'object') throw new Error('bad shape')
   const list = (data as Record<string, unknown>)[key]
@@ -252,7 +245,7 @@ export function PendingPanel({
       }
       if (kind === 'open' && row.inboxId != null) {
         const posted = await markInboxRead(token, row.inboxId)
-        if (!posted.ok) throw postError(posted, '没能标成已读')
+        if (!posted.ok) throw postError(posted)
         finish(row, '已读')
       } else if (kind === 'open' && row.source === 'browser') {
         finish(row, '已查看')
@@ -266,10 +259,10 @@ export function PendingPanel({
           const built = approvalAsIsBody(raw)
           if ('error' in built) throw new Error(built.error)
           posted = await postApprovalInbox(token, row.approvalId, 'approve', built.body)
-          if (!posted.ok) throw postError(posted, '批准没有成功')
+          if (!posted.ok) throw postError(posted)
         } else {
           posted = await postApprovalInbox(token, row.approvalId, 'reject', {})
-          if (!posted.ok) throw postError(posted, '拒绝没有成功')
+          if (!posted.ok) throw postError(posted)
         }
         const status = typeof posted.data.status === 'string' ? posted.data.status : ''
         const result = typeof posted.data.result === 'string' ? posted.data.result : ''
@@ -283,7 +276,7 @@ export function PendingPanel({
         finish(row, decided.outcome)
       } else if ((kind === 'approve' || kind === 'reject') && row.approvalId) {
         const posted = await postInboxApproval(token, row.approvalId, kind === 'approve')
-        if (!posted.ok && posted.status !== 404) throw postError(posted, kind === 'approve' ? '批准没有成功' : '拒绝没有成功')
+        if (!posted.ok && posted.status !== 404) throw postError(posted)
         if (!posted.ok) {
           finish(row, '已过期')
         } else {

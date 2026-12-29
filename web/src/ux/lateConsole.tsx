@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
+import { send } from '../http/request'
 import { formatTime, stateLabel } from './consoleModel'
 import type { ComputerStatus } from './consoleModel'
 
@@ -131,7 +132,7 @@ export function AuthenticatedImage({ artifact, token }: { artifact: ComputerStat
   useEffect(() => {
     let active = true; let localUrl = ''
     setUrl('')
-    void fetch(`/api/artifacts/${encodeURIComponent(artifact.artifact_id)}`, { headers: { Authorization: `Bearer ${token}` } })
+    void send(token, `/api/artifacts/${encodeURIComponent(artifact.artifact_id)}`)
       .then(response => response.ok ? response.blob() : Promise.reject())
       .then(blob => { if (active) { localUrl = URL.createObjectURL(blob); setUrl(localUrl) } })
       .catch(() => {})

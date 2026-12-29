@@ -1,4 +1,5 @@
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react';
+import { send } from '../http/request';
 import type { ChatMessage, HistoryMessage } from './types';
 import { cardSignature, cardSignatureOf, mapHistoryMessages } from './history';
 
@@ -33,9 +34,7 @@ export function useBackgroundSync({
       if (!alive || sendingRef.current) return;
       const versionAtStart = historyVersionRef.current;
       try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await send(token, `/api/chat/history?session_id=${encodeURIComponent(sessionId)}`);
         if (!alive || !res.ok || versionAtStart !== historyVersionRef.current || sendingRef.current) return;
         const data = await res.json();
         if (!alive || !Array.isArray(data.messages) || versionAtStart !== historyVersionRef.current) return;

@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { request, RequestError } from '../http/request';
 import { formatDateTime, formatWhen } from '../ux/knowledgeKit';
 
 // The agent's own notes (/api/memory/notes), shared by 记忆 (scope "global") and the
@@ -44,20 +45,9 @@ const CODE_MESSAGES: Record<string, string> = {
   storage_unavailable: '笔记暂时读写不了，请稍后再试',
 };
 
-class NotesRequestError extends Error {
-  status: number;
-  code: string;
-  constructor(message: string, status: number, code: string) {
-    super(message);
-    this.name = 'NotesRequestError';
-    this.status = status;
-    this.code = code;
-  }
-}
-
 /** A Chinese sentence for a failed request; raw English never reaches the owner. */
 export function notesErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof NotesRequestError) {
+  if (err instanceof RequestError) {
     if (err.message && HAS_CJK.test(err.message)) return err.message;
     if (err.code && CODE_MESSAGES[err.code]) return CODE_MESSAGES[err.code];
     if (err.status === 401) return '登录已失效，请重新解锁控制台';
@@ -66,20 +56,6 @@ export function notesErrorMessage(err: unknown, fallback: string): string {
   }
   if (err instanceof TypeError) return '网络连接失败，请检查网络后重试';
   return fallback;
-}
-
-async function notesRequest<T>(token: string, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(init?.headers || {}) },
-  });
-  const body = await res.json().catch(() => null) as Record<string, unknown> | null;
-  if (!res.ok) {
-    const error = body && typeof body.error === 'string' ? body.error : '';
-    const code = body && typeof body.code === 'string' ? body.code : '';
-    throw new NotesRequestError(error, res.status, code);
-  }
-  return body as T;
 }
 
 function noteSourceLabel(source: string): string {
@@ -135,9 +111,9 @@ export function NotesEditor({ token, scope, label, explain, placeholder = '例�
     if (!token) return;
     const gen = ++fetchGen.current;
     try {
-      const body = await notesRequest<Record<string, unknown>>(token, `/api/memory/notes?scope=${encodeURIComponent(scope)}`);
+      const body = await request<Record<string, unknown>>(token, `/api/memory/notes?scope=${encodeURIComponent(scope)}`);
       if (gen !== fetchGen.current) return;
-      if (!body || typeof body !== 'object' || !Array.isArray(body.notes)) throw new NotesRequestError('', 200, 'bad_shape');
+      if (!body || typeof body !== 'object' || !Array.isArray(body.notes)) throw new RequestError('', 200, 'bad_shape');
       const notes = (body.notes as unknown[]).filter((note): note is AgentNote =>
         !!note && typeof note === 'object' && typeof (note as AgentNote).text === 'string' && typeof (note as AgentNote).id === 'number');
       const used = Number(body.used_chars);
@@ -151,8 +127,8 @@ export function NotesEditor({ token, scope, label, explain, placeholder = '例�
       countRef.current?.(notes.length);
     } catch (err) {
       if (gen !== fetchGen.current) return;
-      if (err instanceof NotesRequestError && err.status === 409) { setDisabled(true); return; }
-      if (err instanceof NotesRequestError && err.status === 404 && !err.code) { setMissing(true); return; }
+      if (err instanceof RequestError && err.status === 409) { setDisabled(true); return; }
+      if (err instanceof RequestError && err.status === 404 && !err.code) { setMissing(true); return; }
       setLoadError(notesErrorMessage(err, '没能读取笔记，请稍后重试'));
     }
   }, [token, scope]);
@@ -185,7 +161,7 @@ export function NotesEditor({ token, scope, label, explain, placeholder = '例�
     setAddError('');
     setSavedNote('');
     try {
-      await notesRequest(token, '/api/memory/notes', { method: 'POST', body: JSON.stringify({ scope, text }) });
+      await request(token, '/api/memory/notes', { json: { scope, text } });
       setNewText('');
       setSavedNote('已记下。');
       await load();
@@ -202,7 +178,7 @@ export function NotesEditor({ token, scope, label, explain, placeholder = '例�
     setEditBusy(true);
     setEditError('');
     try {
-      await notesRequest(token, `/api/memory/notes/${id}`, { method: 'PUT', body: JSON.stringify({ text }) });
+      await request(token, `/api/memory/notes/${id}`, { method: 'PUT', json: { text } });
       setEditingId(null);
       await load();
     } catch (err) {
@@ -216,9 +192,9 @@ export function NotesEditor({ token, scope, label, explain, placeholder = '例�
     setDeleting(true);
     setDeleteError('');
     try {
-      await notesRequest(token, `/api/memory/notes/${id}`, { method: 'DELETE' }).catch((err) => {
+      await request(token, `/api/memory/notes/${id}`, { method: 'DELETE' }).catch((err) => {
         // Already gone counts as deleted.
-        if (err instanceof NotesRequestError && err.status === 404) return null;
+        if (err instanceof RequestError && err.status === 404) return null;
         throw err;
       });
       setConfirmId(null);
