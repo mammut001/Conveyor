@@ -1,10 +1,13 @@
 """Authenticated conversation picker; transport identity remains Web-only."""
+from __future__ import annotations
+
 from datetime import datetime, timezone
 from http import HTTPStatus
 from urllib.parse import urlparse
 
 from channel.types import InboundMessage
 from conveyor.agents import agent_conversations as conversations
+from conveyor.agents.agent_conversations import conversation_status
 from conveyor.core.transcript_store import get_transcript_store
 
 
@@ -30,16 +33,6 @@ def _public(settings, row):
     return {'id': row['id'], 'title': row['title'], 'origin_channel': row['origin_channel'],
             'session_id': session_id, 'created_at': created,
             'last_activity': (last or {}).get('created_at') or created}
-
-
-def conversation_status(session, waiting, session_id):
-    """Same words as an agent row: waiting, working, or idle. Per this conversation."""
-    latest = (session or {}).get('latest_job') or {}
-    if session_id in waiting:
-        return 'waiting'
-    if latest.get('state') in ('running', 'queued'):
-        return 'working'
-    return 'idle'
 
 
 def _preview(control, settings, session_id):
@@ -94,6 +87,7 @@ def list_recent(handler):
                 'preview': preview,
                 'status': conversation_status(sessions.get(session_id), waiting, session_id),
                 'last_failed': last_failed,
+                'is_root': conversations.is_root(row),
             })
             rows.append(public)
     rows.sort(key=lambda item: (item.get('last_activity') or '', item.get('id') or ''), reverse=True)
@@ -109,13 +103,58 @@ def get(handler, query):
         handler._json(HTTPStatus.NOT_FOUND, {'error': 'conversation unavailable'})
 
 
-def post(handler, body):
+def _origin_denied(handler):
     origin = handler.headers.get('Origin', '')
     host = handler.headers.get('Host', '')
-    if (handler.headers.get('Sec-Fetch-Site', '') in ('cross-site', 'same-site')
+    return (handler.headers.get('Sec-Fetch-Site', '') in ('cross-site', 'same-site')
             or (origin and urlparse(origin).hostname != host.split(':')[0])
             or handler.headers.get('X-Requested-With') != 'XMLHttpRequest'
-            or 'application/json' not in handler.headers.get('Content-Type', '').lower()):
+            or 'application/json' not in handler.headers.get('Content-Type', '').lower())
+
+
+def _grouped_items(body):
+    items = body.get('items') if isinstance(body, dict) else None
+    if not isinstance(items, list) or len(items) > 200:
+        raise ValueError('invalid request')
+    order = []
+    grouped = {}
+    for item in items:
+        agent_id = item.get('agent_id') if isinstance(item, dict) else None
+        cid = item.get('id') if isinstance(item, dict) else None
+        if not isinstance(agent_id, str) or not isinstance(cid, str) or not agent_id or not cid:
+            raise ValueError('invalid request')
+        if agent_id not in grouped:
+            order.append(agent_id)
+            grouped[agent_id] = []
+        grouped[agent_id].append(cid)
+    return [(agent_id, grouped[agent_id]) for agent_id in order]
+
+
+def _mutate(handler, body, action, key):
+    if _origin_denied(handler):
+        handler._json(HTTPStatus.FORBIDDEN, {'error': 'origin or request denied'})
+        return
+    try:
+        groups = _grouped_items(body)
+    except ValueError:
+        handler._json(HTTPStatus.BAD_REQUEST, {'error': 'invalid request'})
+        return
+    done = []
+    skipped = []
+    for agent_id, ids in groups:
+        try:
+            settings, _msg = _entry(handler, agent_id)
+        except (ValueError, PermissionError, LookupError):
+            skipped.extend({'id': cid, 'reason': 'not_found'} for cid in ids)
+            continue
+        result = action(settings, agent_id, ids)
+        done.extend(result[key])
+        skipped.extend(result['skipped'])
+    handler._json(HTTPStatus.OK, {key: done, 'skipped': skipped})
+
+
+def post(handler, body):
+    if _origin_denied(handler):
         handler._json(HTTPStatus.FORBIDDEN, {'error': 'origin or request denied'})
         return
     try:
@@ -126,3 +165,11 @@ def post(handler, body):
         handler._json(HTTPStatus.CREATED, {'conversation': _public(settings, row)})
     except (ValueError, PermissionError, LookupError):
         handler._json(HTTPStatus.NOT_FOUND, {'error': 'conversation unavailable'})
+
+
+def archive(handler, body):
+    _mutate(handler, body, conversations.archive, 'archived')
+
+
+def unarchive(handler, body):
+    _mutate(handler, body, conversations.unarchive, 'unarchived')

@@ -575,10 +575,13 @@ test('phone (390): compact bar, bottom nav, drawers, pinned message box, no side
   const agentsDrawer = page.getByRole('dialog', { name: '助手' })
   await expect(agentsDrawer).toBeVisible()
   await expect(agentsDrawer.getByText('Finance', { exact: true })).toBeVisible()
-  // One header row: the title once, 新建 and the close button beside it.
+  // One header row: the title once, 新建对话 and the close button beside it.
+  // 新建助手 is the last item in that menu, so the narrow drawer does not show two “新建” buttons.
   await expect(agentsDrawer.getByText('对话', { exact: true })).toHaveCount(1)
   const drawerHeading = agentsDrawer.locator('.panel-heading')
-  await expect(drawerHeading.getByRole('button', { name: '新建助手' })).toBeVisible()
+  await drawerHeading.getByRole('button', { name: '新建对话' }).click()
+  await expect(drawerHeading.getByRole('menuitem', { name: '新建助手' })).toBeVisible()
+  await drawerHeading.getByRole('button', { name: '新建对话' }).click()
   await expect(drawerHeading.getByRole('button', { name: '关闭' })).toBeVisible()
   await page.waitForTimeout(300)
   expect(await noSidewaysScroll(page)).toBe(true)
