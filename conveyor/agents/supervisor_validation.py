@@ -11,9 +11,9 @@ Security rule (kept intact): the browser never supplies argv. It only selects
 IDs of server-detected candidates; the argv is always the server-derived value
 captured from the candidate at selection time.
 
-This module never imports ``supervisor_service`` at module import time (that
-module imports ``agent_supervisor``, which lazily imports this module). All
-``supervisor_service`` access is done with a lazy import inside the functions.
+The task runtime asks this module for the checks of a repository, so it uses
+the service package's own modules and never the ``supervisor_service`` facade,
+which sits on top of that runtime.
 """
 from __future__ import annotations
 
@@ -21,8 +21,13 @@ import json
 import os
 import re
 import shutil
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
+
+from conveyor.agents.supervisor.service import common as service_common
+from conveyor.agents.supervisor.service import git_paths
+from conveyor.agents.supervisor.service import store as service_store
 
 # Cap every repo file read at 512 KB; tolerate unreadable/garbage files silently.
 _MAX_READ_BYTES = 512 * 1024
@@ -306,9 +311,7 @@ def _ensure_schema(conn: Any) -> None:
 def _load_stored(
     settings: Any, repo_id: str
 ) -> tuple[list[str], list[tuple[str, tuple[str, ...]]]] | None:
-    from conveyor.agents import supervisor_service as svc
-
-    conn = svc._connect(settings)
+    conn = service_store._connect(settings)
     try:
         _ensure_schema(conn)
         row = conn.execute(
@@ -328,15 +331,13 @@ def _store(
     selected: list[str],
     specs: list[tuple[str, tuple[str, ...]]],
 ) -> None:
-    from conveyor.agents import supervisor_service as svc
-
-    now = svc._utc_now()
+    now = service_common._utc_now()
     selected_json = json.dumps(selected, ensure_ascii=False)
     specs_json = json.dumps(
         [{"name": name, "argv": list(argv)} for name, argv in specs],
         ensure_ascii=False,
     )
-    conn = svc._connect(settings)
+    conn = service_store._connect(settings)
     try:
         _ensure_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -380,12 +381,10 @@ def load_repo_validation_specs(
     if not repo_path:
         return []
     try:
-        from conveyor.agents import supervisor_service as svc
-
-        canon = svc._canonical_internal_path(str(repo_path))
+        canon = git_paths._canonical_internal_path(str(repo_path))
         if not canon:
             return []
-        conn = svc._connect(settings)
+        conn = service_store._connect(settings)
         try:
             _ensure_schema(conn)
             row = conn.execute(
@@ -411,11 +410,9 @@ def get_repo_validation(settings: Any, repo_id: str) -> dict[str, Any]:
     IDs), ``source`` ("env"|"repo"|"none"), ``env_commands`` (names from env),
     ``effective`` (the specs that would actually run).
     """
-    from conveyor.agents import supervisor_service as svc
-
-    svc.require_enabled(settings)
-    rid = svc._validate_id_token(repo_id, "repo_id")
-    repo_row = svc._get_repo_row(settings, rid)  # 404 when missing
+    service_common.require_enabled(settings)
+    rid = git_paths._validate_id_token(repo_id, "repo_id")
+    repo_row = service_store._get_repo_row(settings, rid)  # 404 when missing
     canon = str(repo_row["canonical_path"])
 
     candidates = detect_candidates(canon)
@@ -456,16 +453,14 @@ def set_repo_validation(
     Unknown ID -> ``SupervisorServiceError`` 400 code ``unknown_check``.
     An empty list clears the selection.
     """
-    from conveyor.agents import supervisor_service as svc
-
-    svc.require_enabled(settings)
-    rid = svc._validate_id_token(repo_id, "repo_id")
-    repo_row = svc._get_repo_row(settings, rid)  # 404 when missing
+    service_common.require_enabled(settings)
+    rid = git_paths._validate_id_token(repo_id, "repo_id")
+    repo_row = service_store._get_repo_row(settings, rid)  # 404 when missing
     canon = str(repo_row["canonical_path"])
 
     if not isinstance(selected_ids, list):
-        raise svc.SupervisorServiceError(
-            svc.HTTPStatus.BAD_REQUEST,
+        raise service_common.SupervisorServiceError(
+            HTTPStatus.BAD_REQUEST,
             "请选要运行的检查项目（列表）",
             code="invalid_input",
         )
@@ -477,15 +472,15 @@ def set_repo_validation(
     seen: set[str] = set()
     for raw in selected_ids:
         if not isinstance(raw, str):
-            raise svc.SupervisorServiceError(
-                svc.HTTPStatus.BAD_REQUEST,
+            raise service_common.SupervisorServiceError(
+                HTTPStatus.BAD_REQUEST,
                 "检查项目的编号需要是文字",
                 code="unknown_check",
             )
         cid = raw.strip()
         if cid not in by_id:
-            raise svc.SupervisorServiceError(
-                svc.HTTPStatus.BAD_REQUEST,
+            raise service_common.SupervisorServiceError(
+                HTTPStatus.BAD_REQUEST,
                 f"没有这个检查项目：{cid}",
                 code="unknown_check",
             )

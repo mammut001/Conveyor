@@ -11,6 +11,9 @@ from typing import Any, Callable
 from .common import (
     SupervisorServiceError,
 )
+from .git_paths import (
+    _validate_id_token,
+)
 
 log = logging.getLogger("conveyor.supervisor_service")
 
@@ -113,3 +116,43 @@ def _migrate_web_schema(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError as exc:
             if "duplicate column" not in str(exc).lower():
                 raise
+
+
+# ---------------------------------------------------------------------------
+# Row lookups shared by the modules above
+# ---------------------------------------------------------------------------
+
+def _get_repo_row(settings: Any, repo_id: str) -> dict[str, Any]:
+    rid = _validate_id_token(repo_id, "repo_id")
+    conn = _connect(settings)
+    try:
+        row = conn.execute(
+            "SELECT * FROM supervisor_repositories WHERE id = ?",
+            (rid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise SupervisorServiceError(
+            HTTPStatus.NOT_FOUND,
+            f"找不到这个仓库（{rid}）",
+            code="repository_not_found",
+        )
+    return dict(row)
+
+
+def _lookup_scope_ids_by_paths(settings: Any) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """Return `(repo_path -> repo_id, wt_path -> (repo_id, wt_id))` for safe task view enrichment."""
+    conn = _connect(settings)
+    try:
+        repos = {
+            str(r["canonical_path"]): str(r["id"])
+            for r in conn.execute("SELECT id, canonical_path FROM supervisor_repositories").fetchall()
+        }
+        wts = {
+            str(w["canonical_path"]): (str(w["repo_id"]), str(w["id"]))
+            for w in conn.execute("SELECT id, repo_id, canonical_path FROM supervisor_worktrees").fetchall()
+        }
+        return repos, wts
+    finally:
+        conn.close()

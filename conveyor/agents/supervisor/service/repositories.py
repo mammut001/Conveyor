@@ -9,6 +9,7 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from conveyor.agents import agent_supervisor as ags
+from conveyor.agents import supervisor_validation
 
 from .common import (
     MAX_NAME_CHARS,
@@ -20,11 +21,11 @@ from .common import (
 from .git_paths import (
     _canonical_internal_path,
     _detect_default_branch,
-    _validate_id_token,
     validate_git_repository_root,
 )
 from .store import (
     _connect,
+    _get_repo_row,
 )
 from .worktrees import (
     _active_tasks_by_worktree,
@@ -58,12 +59,9 @@ def _format_repository(
 def _repo_validation_source(settings: Any, repo_id: str) -> str:
     """Per-repository validation source: 'env' | 'repo' | 'none'.
 
-    Lets the UI warn about missing checks without an extra call. Lazy import
-    keeps supervisor_validation (which lazily imports this module) cycle-free.
+    Lets the UI warn about missing checks without an extra call.
     """
     try:
-        from conveyor.agents import supervisor_validation
-
         return supervisor_validation.compute_validation_source(settings, repo_id)
     except Exception:
         return "none"
@@ -286,20 +284,3 @@ def unarchive_repository(settings: Any, repo_id: str) -> dict[str, Any]:
     return _format_repository(settings, dict(updated))
 
 
-def _get_repo_row(settings: Any, repo_id: str) -> dict[str, Any]:
-    rid = _validate_id_token(repo_id, "repo_id")
-    conn = _connect(settings)
-    try:
-        row = conn.execute(
-            "SELECT * FROM supervisor_repositories WHERE id = ?",
-            (rid,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise SupervisorServiceError(
-            HTTPStatus.NOT_FOUND,
-            f"找不到这个仓库（{rid}）",
-            code="repository_not_found",
-        )
-    return dict(row)

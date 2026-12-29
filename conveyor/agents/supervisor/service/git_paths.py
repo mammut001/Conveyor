@@ -7,9 +7,9 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
 
-from conveyor.agents import agent_supervisor as ags
 from conveyor.core.subprocess_env import utility_env
 
+from ..runtime import worktree as runtime_worktree
 from .common import (
     MAX_BRANCH_CHARS,
     MAX_PATH_CHARS,
@@ -180,7 +180,7 @@ def validate_git_repository_root(settings: Any, raw_path: Any) -> str:
                 "这是 Git 的工作目录，请注册它所属的主仓库文件夹",
                 code="worktree_not_repo_root",
             )
-    if not ags.repo_is_git_dir(canon):
+    if not runtime_worktree.repo_is_git_dir(canon):
         raise SupervisorServiceError(
             HTTPStatus.BAD_REQUEST,
             "这个仓库没有通过检查",
