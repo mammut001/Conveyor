@@ -13,6 +13,7 @@ SENSITIVE_SETTING_FIELDS = frozenset({
     "google_client_secret_path",  
     "github_token",
     "web_search_api_key",
+    "chat_api_key",
     "conveyor_desktop_agent_token",
     "conveyor_web_token",
 })
