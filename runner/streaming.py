@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
-from runner.stream_signals import ThinkingIndicator, ToolPulse
+from runner.stream_signals import ThinkingIndicator, ToolPulse, is_status_line
 
 
 def _is_reasoning_event(self, event: dict) -> bool:
@@ -206,7 +206,7 @@ async def _read_jsonl_stdout(
                 and event_text != last_sent_text
                 and self._should_send_event_progress(event_text, event_obj)
                 and progress_mode != "quiet"
-                and (prose_allowed or not self._is_prose_event_text(event_text))
+                and (prose_allowed or is_status_line(event_text))
                 and now - last_sent >= self.settings.telegram_progress_seconds
                 and growing_ok
             ):
@@ -323,27 +323,6 @@ def _event_summary(self, raw_line: str) -> str:
 # classification the streaming layer needs: tool calls, the
 # thinking indicator, and tool pulses are already a different
 # code path that does not go through this gate.
-def _is_prose_event_text(self, event_text: str) -> bool:
-    """True when the event_text we are about to forward is a chunk
-    of agent prose (top-level message / summary / text / delta or
-    ``agent_message`` text) rather than a tool indicator, thinking
-    indicator, or tool pulse.
-
-    Used by the ``CONVEYOR_PROGRESS_MODE`` filter in
-    ``_read_jsonl_stdout`` to drop prose in compact/quiet modes.
-    A leading ``🔧`` means a tool indicator; ``💭`` means the
-    thinking indicator; any other text from ``_event_summary`` is
-    prose.
-    """
-    if not event_text:
-        return False
-    if event_text.startswith("🔧") or event_text.startswith("\U0001f527"):
-        return False
-    if event_text.startswith("💭") or event_text.startswith("\U0001f4ad"):
-        return False
-    return True
-
-
 def _progress_mode_allows_prose(mode: str) -> bool:
     return mode == "verbose"
 

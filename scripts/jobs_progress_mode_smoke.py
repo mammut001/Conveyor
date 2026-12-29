@@ -47,11 +47,11 @@ from conveyor.core.config import (  # noqa: E402
 from handlers.jobs import (  # noqa: E402
     COMPACT_FALLBACK_TEXT,
     PLACEHOLDER_TEXT,
-    _is_prose_progress_text,
     _normalize_mode,
     handle_codex_job,
 )
 from runner import JobMode  # noqa: E402
+from runner.stream_signals import is_status_line  # noqa: E402
 from scripts.harness_common import CheckResult, print_results  # noqa: E402
 
 
@@ -197,17 +197,17 @@ def _test_normalize_mode() -> CheckResult:
 
 
 def _test_prose_classifier() -> CheckResult:
-    name = "handlers.jobs: _is_prose_progress_text: tool / thought are not prose"
+    name = "runner.stream_signals: is_status_line: tool, thought and waiting are not prose"
     cases = [
-        ("我这就帮你查一下。", True),
-        ("⏳ 收到", True),
-        ("🔧 curl...", False),
-        ("💭 thinking...", False),
-        ("🔧 curl (3s)...", False),
+        ("我这就帮你查一下。", False),
+        ("⏳ 模型服务现在限流", True),
+        ("🔧 curl...", True),
+        ("💭 thinking...", True),
+        ("🔧 curl (3s)...", True),
         ("", False),
     ]
     for text, want in cases:
-        got = _is_prose_progress_text(text)
+        got = is_status_line(text)
         if got != want:
             return CheckResult(name, False, f"{text!r} -> {got}, want {want}")
     return CheckResult(name, True, f"6 cases matched")

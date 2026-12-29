@@ -61,7 +61,6 @@ from runner.operators.run import validate, start, running_job_id, cancel, _run_j
 from runner.provider_guard import guarded_run_codex_attempt
 from runner.prefetch import _tool_registry_text, _operator_profile_text, _prefetch_memory, today_memory_text, list_journal, _now_local_str
 from runner.streaming import (
-    _is_prose_event_text,
     _is_reasoning_event,
     _is_tool_call_start_event,
     _is_tool_call_complete_event,
@@ -133,7 +132,6 @@ for _name, _func in [
     ("_is_reasoning_event", _is_reasoning_event),
     ("_is_tool_call_start_event", _is_tool_call_start_event),
     ("_is_tool_call_complete_event", _is_tool_call_complete_event),
-    ("_is_prose_event_text", _is_prose_event_text),
     ("_progress_mode_allows_prose", _progress_mode_allows_prose),
     ("_read_jsonl_stdout", _read_jsonl_stdout),
     ("_read_stderr", _read_stderr),

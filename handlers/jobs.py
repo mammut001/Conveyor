@@ -46,7 +46,6 @@ from handlers.job_progress import (
     COMPACT_FALLBACK_TEXT,
     PLACEHOLDER_TEXT,
     JobProgress,
-    _is_prose_progress_text,
     _normalize_mode,
 )
 from runner import CodexRunner, JobMode, JobState

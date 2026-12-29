@@ -1393,6 +1393,74 @@ print(json.dumps({{"type":"agent_end", "messages":[{{"role":"assistant", "stopRe
             self.assertTrue(job.error)
             self.assertFalse(job.final_message_path.exists())
 
+    _RETRIED = [
+        {"type": "agent_start"},
+        {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",
+                                            "errorMessage": "429 Too Many Requests",
+                                            "usage": {"input": 10, "output": 0, "cacheRead": 0}}},
+        {"type": "agent_end", "willRetry": True, "messages": [
+            {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 Too Many Requests"}]},
+        {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000,
+         "errorMessage": "429 Too Many Requests"},
+        {"type": "agent_start"},
+    ]
+
+    def _attempt(self, events: list[dict]) -> tuple[Job, list[str], str | None]:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-runs", events))
+            job = self._thinking_job(tmp, settings)
+            lines: list[str] = []
+
+            async def on_progress(line: str) -> None:
+                lines.append(line)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            final = job.final_message_path
+            return job, lines, final.read_text(encoding="utf-8") if final.exists() else None
+
+    def test_a_run_that_pi_repeats_itself_is_judged_by_its_last_try(self) -> None:
+        answer = {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "完成"}]}
+        job, lines, final = self._attempt([
+            *self._RETRIED,
+            {"type": "message_end", "message": {**answer, "usage": {"input": 20, "output": 5, "cacheRead": 0}}},
+            {"type": "auto_retry_end", "success": True, "attempt": 1},
+            {"type": "agent_end", "willRetry": False, "messages": [answer]},
+            {"type": "agent_settled"},
+        ])
+        self.assertEqual((job.error, final), ("", "完成"))
+        self.assertIn("⏳ 模型服务暂时出错，2 秒后自动重试（第 1 次，最多 3 次）", lines)
+        # The tokens of the failed try were used too.
+        self.assertEqual(job.usage, {"input_tokens": 30, "cached_input_tokens": 0, "output_tokens": 5})
+
+    def test_a_conversation_that_pi_shortens_and_continues_is_judged_by_its_end(self) -> None:
+        answer = {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "完成"}]}
+        job, lines, final = self._attempt([
+            {"type": "agent_start"},
+            {"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error",
+                                                "errorMessage": "context length exceeded"}]},
+            {"type": "compaction_start", "reason": "overflow"},
+            {"type": "compaction_end", "reason": "overflow", "aborted": False, "willRetry": True},
+            {"type": "agent_start"},
+            {"type": "agent_end", "messages": [answer]},
+        ])
+        self.assertEqual((job.error, final), ("", "完成"))
+        self.assertIn("⏳ 对话太长，正在压缩前面的内容...", lines)
+
+    def test_a_last_try_without_an_answer_is_a_failure(self) -> None:
+        failed = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503 overloaded"}
+        for rest, want in (
+            ([], "Pi 未返回完整的最终结果"),
+            ([{"type": "agent_end", "messages": [failed]}, {"type": "auto_retry_end", "success": False}], "503 overloaded"),
+        ):
+            with self.subTest(want=want):
+                job, _lines, final = self._attempt([*self._RETRIED, *rest])
+                self.assertIn(want, job.error)
+                self.assertIsNone(final)
+
     def test_provider_error_with_exit_zero_writes_no_placeholder_final(self) -> None:
         # Real pi 0.73 exits 0 when the provider answers 404 for an unknown model.
         with tempfile.TemporaryDirectory() as raw:

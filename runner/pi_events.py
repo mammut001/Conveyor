@@ -30,18 +30,28 @@ class PiEvent:
 
 
 class PiOutcome:
-    """How a pi process ended: its answer or its error, and the tokens it used."""
+    """How a pi process ended: its answer or its error, and the tokens it used.
+
+    Pi starts again by itself after a temporary error of the provider and after it has shortened
+    a conversation that grew too long. Every start is announced (``agent_start``), and only what
+    came after the last one counts.
+    """
 
     def __init__(self) -> None:
+        self.usage: dict[str, int] = {}
+        self._start()
+
+    def _start(self) -> None:
         self.text = ""
         self.error = ""
         self.stop_reason: str | None = None
-        self.usage: dict[str, int] = {}
         self.ends = 0
 
     def add(self, event: dict[str, Any], parsed: PiEvent) -> None:
         for key, value in (usage_from_event(event) or {}).items():
             self.usage[key] = self.usage.get(key, 0) + value
+        if event.get("type") == "agent_start":
+            self._start()
         self.error = self.error or parsed.error
         if event.get("type") == "agent_end":
             self.ends += 1
@@ -52,7 +62,7 @@ class PiOutcome:
 
     @property
     def complete(self) -> bool:
-        """Pi said once that it is done, gave an answer, and reported no error."""
+        """The last run ended once, with an answer and without an error."""
         return self.ends == 1 and bool(self.text.strip()) and not self.error
 
 
@@ -160,6 +170,21 @@ def _agent_end(event: dict[str, Any]) -> PiEvent:
     return PiEvent(result=clean, kind="assistant.completed", payload={"text": clean})
 
 
+def _retry_waits(event: dict[str, Any]) -> PiEvent:
+    delay, attempt, most = (event.get(key) for key in ("delayMs", "attempt", "maxAttempts"))
+    when = f"{delay / 1000:g} 秒后" if isinstance(delay, (int, float)) else "稍后"
+    count = f"（第 {attempt} 次，最多 {most} 次）" if attempt and most else ""
+    return _status(f"模型服务暂时出错，{when}自动重试{count}")
+
+
+def _compaction_started(event: dict[str, Any]) -> PiEvent:
+    return _status("对话太长，正在压缩前面的内容...")
+
+
+def _status(text: str) -> PiEvent:
+    return PiEvent(progress=f"⏳ {text}", kind="system.status", payload={"text": text})
+
+
 def _error(event: dict[str, Any]) -> PiEvent:
     return _failed(event.get("message") or event.get("error") or "Pi execution failed")
 
@@ -170,6 +195,8 @@ _PARSERS = {
     "message_update": _message_update,
     "message_end": _message_end,
     "agent_end": _agent_end,
+    "auto_retry_start": _retry_waits,
+    "compaction_start": _compaction_started,
     "error": _error,
 }
 

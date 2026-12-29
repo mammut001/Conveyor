@@ -11,6 +11,14 @@ THINKING_THRESHOLD_SECONDS = 1.0
 TOOL_PULSE_THRESHOLD_SECONDS = 4.0
 TOOL_PULSE_INTERVAL_SECONDS = 4.0
 
+# A line that starts with one of these says what the job is doing. Every other line is the agent's
+# own text, which only the "verbose" progress mode shows.
+STATUS_MARKS = ("🔧", "💭", "⏳")
+
+
+def is_status_line(line: str) -> bool:
+    return line.startswith(STATUS_MARKS)
+
 
 class ThinkingIndicator:
     """THINKING_INDICATOR, once for each stretch of reasoning that lasts a while."""

@@ -283,6 +283,22 @@ class PiParserTests(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertTrue(meta["is_error"])
 
+    def test_a_run_that_pi_repeats_itself_is_judged_by_its_last_try(self) -> None:
+        def end(**message):
+            return {"type": "agent_end", "messages": [{"role": "assistant", "content": [], **message}]}
+        failed = end(stopReason="error", errorMessage="503 overloaded")
+        done = end(stopReason="stop", content=[{"type": "text", "text": "done"}])
+        start, wait = {"type": "agent_start"}, {"type": "auto_retry_start", "attempt": 1}
+        for events, want in (
+            ([start, failed, wait, start, done], ("done", "")),
+            ([start, failed, wait, start, failed], ("", "503 overloaded")),
+            ([start, failed, wait, start], ("", "missing unambiguous final pi result")),
+            ([start, done, start, failed], ("", "503 overloaded")),
+        ):
+            text, meta = ags._parse_pi_stream("\n".join(map(json.dumps, events)))
+            self.assertEqual((text, meta["error"]), want)
+            self.assertEqual(meta["is_error"], not text)
+
     def test_reviewer_verdict_is_parseable_like_command_code(self) -> None:
         sha, fp = "a" * 40, "b" * 64
         verdict = {

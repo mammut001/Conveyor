@@ -5,6 +5,7 @@ import logging
 
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.redaction import truncate
+from runner.stream_signals import is_status_line
 from runner.types import StreamedProse
 
 logger = logging.getLogger(__name__)
@@ -16,29 +17,6 @@ PLACEHOLDER_TEXT = "⏳ 收到，处理中..."
 # per job keeps the chat clean instead of dropping a fresh bubble
 # on every progress callback.
 COMPACT_FALLBACK_TEXT = "仍在处理..."
-
-_TOOL_INDICATOR_PREFIX = ("🔧", "\U0001f527")
-_THOUGHT_INDICATOR_PREFIX = ("💭", "\U0001f4ad")
-_TOOL_PULSE_PREFIX = ("🔧", "\U0001f527")
-
-
-def _is_prose_progress_text(text: str) -> bool:
-    """True when ``text`` is a chunk of agent prose (top-level
-    message / summary / text / delta or ``agent_message`` text) rather
-    than a tool indicator, thinking indicator, or tool pulse.
-
-    Mirrors the prefix check in ``runner/streaming.py``; kept here so
-    handlers can defend the final-answer path even if a direct
-    ``port.edit_progress`` call bypasses the streaming filter.
-    """
-    if not text:
-        return False
-    if text.startswith(_TOOL_INDICATOR_PREFIX) or text.startswith(_TOOL_PULSE_PREFIX):
-        return False
-    if text.startswith(_THOUGHT_INDICATOR_PREFIX):
-        return False
-    return True
-
 
 def _normalize_mode(mode: str | None) -> str:
     if mode in ("verbose", "compact", "quiet"):
@@ -91,7 +69,7 @@ class JobProgress:
             return
         if (
             self.mode == "compact"
-            and _is_prose_progress_text(outgoing)
+            and not is_status_line(outgoing)
             and not (self.msg.channel == "web" and outgoing.endswith(" ▍"))
         ):
             self.last_seen = outgoing

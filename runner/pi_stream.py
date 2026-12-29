@@ -104,8 +104,6 @@ class PiStream:
         elif parsed.kind or parsed.result:
             # Pi mixes empty events into its reasoning; those do not interrupt it.
             self._thinking.interrupted()
-        if event.get("type") == "agent_end" and self.outcome.ends and not self.outcome.error:
-            self.outcome.error = "Pi 返回了多个结束事件，无法确认最终结果。"
         self.outcome.add(event, parsed)
         if self.outcome.usage:
             self._job.usage = self.outcome.usage
@@ -163,7 +161,7 @@ class PiStream:
 
     async def _show_and_store(self, parsed: PiEvent) -> None:
         last_word = self._finish_prose()  # what was written before this event is stored before it
-        if parsed.kind == "tool.started":
+        if parsed.progress:
             self._shown = ""
             await self._progress(truncate(redact_text(parsed.progress), 1200))
         elif parsed.kind == "assistant.completed" and last_word:

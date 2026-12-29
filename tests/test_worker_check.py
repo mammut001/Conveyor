@@ -195,6 +195,16 @@ class CheckWorkerTests(unittest.TestCase):
         pi_entry = next(w for w in payload["workers"] if w["id"] == "pi")
         self.assertEqual(pi_entry["last_check"]["kind"], "ok")
 
+    def test_an_error_that_pi_overcame_by_itself_is_no_failure(self) -> None:
+        failed = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503 overloaded"}
+        fake = _write_fake_pi(self.root, "pi", [
+            {"type": "agent_start"}, {"type": "agent_end", "messages": [failed]},
+            {"type": "auto_retry_start", "attempt": 1}, {"type": "agent_start"}, _assistant_event("好的"),
+        ])
+        with patch.dict(os.environ, _clean_pi_env(fake), clear=True):
+            result = asyncio.run(worker_check.check_worker(self.settings, "pi"))
+        self.assertTrue(result["ok"], result)
+
     def test_auth_error_event_is_reported_in_chinese(self) -> None:
         fake = _write_fake_pi(
             self.root,
