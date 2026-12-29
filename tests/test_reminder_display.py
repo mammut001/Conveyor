@@ -40,6 +40,33 @@ class ReminderRepliesTests(unittest.TestCase):
             self.assertIn("2027年1月1日 周五 09:00 · 测试", listed.text)
             self.assertNotIn("T14:00", listed.text)
 
+    def test_list_says_in_words_what_is_still_active(self) -> None:
+        from personal_tools.store import PersonalToolsStore
+        from tests.test_web_reminders_api import _settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = replace(_settings(Path(tmp)), user_timezone="UTC")
+            store = PersonalToolsStore(settings)
+            due = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+            cancelled = store.create_reminder("42", "交水费", due)
+            store.cancel_reminder("42", cancelled.id)
+            done = store.create_reminder("42", "喝水", due)
+            store.mark_reminder_done(done.id, due.isoformat())
+
+            listed = asyncio.run(reminders.reminders_list(settings, "", operator_id="42")).text
+            self.assertTrue(listed.startswith("现在没有待提醒的提醒。"), listed)
+            self.assertIn("已结束，不会再提醒 (2):", listed)
+            self.assertIn(f"❌ 已取消 #{cancelled.id} ", listed)
+            self.assertIn(f"✅ 已提醒 #{done.id} ", listed)
+
+            waiting = store.create_reminder("42", "开会", due)
+            listed = asyncio.run(reminders.reminders_list(settings, "", operator_id="42")).text
+            active, ended = listed.split("已结束，不会再提醒 (2):")
+            self.assertTrue(active.startswith("待提醒 (1):"), listed)
+            self.assertIn(f"⏳ 待提醒 #{waiting.id} ", active)
+            self.assertNotIn("交水费", active)
+            self.assertNotIn("开会", ended)
+
     def test_unfiltered_list_shows_pending_then_recent_finished(self) -> None:
         from datetime import timedelta
 

@@ -33,7 +33,7 @@ def _format_due(value, tz_name: str | None, *, now: datetime | None = None) -> s
 
 
 def _format_reminder(row, tz_name: str | None = None) -> str:
-    flag = {"pending": "⏳", "cancelled": "❌", "done": "✅"}.get(row.status, "?")
+    flag = {"pending": "⏳ 待提醒", "cancelled": "❌ 已取消", "done": "✅ 已提醒"}.get(row.status, f"? {row.status}")
     delivery = ""
     if row.channel and row.chat_id:
         delivery = f" → {row.channel}"
@@ -79,7 +79,15 @@ async def reminders_list(settings: Settings, arg: str, *, operator_id: str, **_k
     rows = store.list_reminders(operator_id, limit=limit)
     if not rows:
         return ToolResult(True, "没有提醒。用 /remind 创建。")
-    lines = [f"提醒列表 ({len(rows)}):", *(_format_reminder(r, settings.user_timezone) for r in rows)]
+    # The chat reads this text too: without the state in words it told the owner
+    # that cancelled reminders were overdue and never sent.
+    waiting = [r for r in rows if r.status == "pending"]
+    ended = [r for r in rows if r.status != "pending"]
+    lines = [f"待提醒 ({len(waiting)}):" if waiting else "现在没有待提醒的提醒。"]
+    lines += [_format_reminder(r, settings.user_timezone) for r in waiting]
+    if ended:
+        lines += ["", f"已结束，不会再提醒 ({len(ended)}):"]
+        lines += [_format_reminder(r, settings.user_timezone) for r in ended]
     return ToolResult(True, "\n".join(lines))
 
 
