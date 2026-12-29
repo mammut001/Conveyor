@@ -825,7 +825,6 @@ Config vars:
 | `WEB_FETCH_ENABLED` | true | Enable Web Fetch |
 | `WEB_FETCH_TIMEOUT_SECONDS` | 10 | Timeout |
 | `WEB_FETCH_MAX_BYTES` | 2000000 | Max bytes |
-| `WEB_FETCH_MAX_REDIRECTS` | 3 | Max redirects |
 | `WEB_USER_AGENT` | ConveyorBot/0.1 | User-Agent |
 | `WEB_SEARCH_BACKEND` | disabled | Search backend |
 | `WEB_SEARCH_API_KEY` | — | Search API key |

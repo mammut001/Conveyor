@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
-from conveyor.core.config import Settings, SENSITIVE_FIELDS
+from conveyor.core.config import Settings
 from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 

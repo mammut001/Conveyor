@@ -715,7 +715,6 @@ Research 流程：
 | `WEB_FETCH_ENABLED` | true | 启用 Web Fetch |
 | `WEB_FETCH_TIMEOUT_SECONDS` | 10 | 超时秒数 |
 | `WEB_FETCH_MAX_BYTES` | 2000000 | 最大字节数 |
-| `WEB_FETCH_MAX_REDIRECTS` | 3 | 最大重定向 |
 | `WEB_USER_AGENT` | ConveyorBot/0.1 | User-Agent |
 | `WEB_SEARCH_BACKEND` | disabled | 搜索后端 |
 | `WEB_SEARCH_API_KEY` | — | 搜索 API key |

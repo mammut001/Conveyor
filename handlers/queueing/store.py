@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from conveyor.core.env_fields import read_text
 from handlers.queueing.models import QueueJobState, QueuedJob
 
 if TYPE_CHECKING:
@@ -26,7 +26,7 @@ class QueueStoreMixin:
                 from conveyor.core.config import load_settings
                 root = Path(load_settings().codex_memory_root)
             except Exception:
-                root = Path(os.getenv("CODEX_MEMORY_ROOT", "~/.codex")).expanduser().resolve()
+                root = Path(read_text("CODEX_MEMORY_ROOT", default="~/.codex")).expanduser().resolve()
         return root / "state" / "job_queue.sqlite3"
 
     def _get_conn(self) -> sqlite3.Connection:
