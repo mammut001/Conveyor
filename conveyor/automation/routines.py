@@ -28,13 +28,13 @@ from conveyor.automation.routines_approvals import (
     restore_routine_approvals,
     update_routine_approval_arg,
 )
-from conveyor.automation.routines_cron import (
+from conveyor.core.routines_cron import (
     _parse_cron_field,
     next_fire,
     parse_cron,
     validate_cron,
 )
-from conveyor.automation.routines_hooks import (
+from conveyor.core.routines_hooks import (
     create_or_rotate_hook,
     delete_hook,
     delivery_seen,
@@ -44,7 +44,7 @@ from conveyor.automation.routines_hooks import (
     record_hook_fired,
     verify_signature,
 )
-from conveyor.automation.routines_runs import (
+from conveyor.core.routines_runs import (
     MAX_CONSECUTIVE_FAILURES,
     MAX_RUNS_PER_ROUTINE,
     list_inbox,
@@ -53,7 +53,7 @@ from conveyor.automation.routines_runs import (
     record_run,
     unread_inbox_count,
 )
-from conveyor.automation.routines_store import (
+from conveyor.core.routines_store import (
     ALLOWED_DELIVERY,
     APPROVAL_RUN_STATUS,
     DB_FILENAME,

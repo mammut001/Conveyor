@@ -35,6 +35,9 @@ from handlers.chat_tool_policy import (  # noqa: F401
     build_tool_schemas,
 )
 
+if TYPE_CHECKING:
+    from conveyor.agents.subagents import ChildTools
+
 logger = logging.getLogger(__name__)
 
 # Appended once the tool step budget runs out, right before the final no-tools call.

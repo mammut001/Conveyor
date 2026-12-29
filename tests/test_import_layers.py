@@ -46,6 +46,18 @@ MOVED_MODULES = {
     "conveyor.automation.routines_cron": "conveyor.core.routines_cron",
     "conveyor.automation.routines_store": "conveyor.core.routines_store",
     "conveyor.automation.routines_runs": "conveyor.core.routines_runs",
+    "runner.pi_models": "conveyor.core.pi_models",
+    "runner.pi_provider": "conveyor.core.pi_provider",
+    "conveyor.agents.workers": "conveyor.core.workers",
+    "conveyor.agents.workers_catalog": "conveyor.core.workers_catalog",
+    "conveyor.agents.workers_probe": "conveyor.core.workers_probe",
+    "conveyor.agents.workers_state": "conveyor.core.workers_state",
+    "conveyor.agents.worker_usage": "conveyor.core.worker_usage",
+    "conveyor.agents.goal_loop": "conveyor.automation.goal_loop",
+    "handlers.session": "conveyor.agents.chat_session",
+    "conveyor.channels.voice_web": "conveyor.web.voice_web",
+    "scripts.job_metadata": "conveyor.core.job_metadata",
+    "conveyor.automation.routines_hooks": "conveyor.core.routines_hooks",
 }
 
 

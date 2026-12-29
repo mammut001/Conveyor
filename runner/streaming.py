@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 
 def _is_reasoning_event(self, event: dict) -> bool:

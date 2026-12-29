@@ -199,7 +199,7 @@ def handle_get(handler: Any, parts: list[str]) -> bool:
     if not getattr(settings, "workers_enabled", False):
         handler._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         return True
-    from conveyor.agents import workers
+    from conveyor.core import workers
     if len(parts) == 2:
         payload = workers.get_workers_payload(settings)
         handler._json(HTTPStatus.OK, payload)
@@ -243,7 +243,7 @@ def handle_post(handler: Any, parts: list[str], body: Any) -> bool:
     if not getattr(settings, "workers_enabled", False):
         handler._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         return True
-    from conveyor.agents import workers
+    from conveyor.core import workers
     if len(parts) == 3 and parts[2] == "detect":
         _post_detect(handler, settings, workers)
         return True

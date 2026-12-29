@@ -7,7 +7,7 @@ import shutil
 import sys
 from typing import Any
 
-# Matches CATALOG in conveyor/agents/workers_catalog.py, executors in
+# Matches CATALOG in conveyor/core/workers_catalog.py, executors in
 # conveyor/agents/supervisor/runtime/executors.py, and cursor-agent.
 HIDDEN_CLIS = frozenset({
     "agy",

@@ -17,6 +17,7 @@ from conveyor.core.approval_relay_db import is_relay_enabled
 
 logger = logging.getLogger("conveyor.approval_relay")
 
+
 def lane_busy_text(settings: Any, tool_name: str) -> str:
     """Busy text when approving tool_name now would find the Pi lane taken, else ''."""
     if tool_name != "pi.destructive_task":

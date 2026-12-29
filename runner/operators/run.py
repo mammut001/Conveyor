@@ -30,7 +30,7 @@ from runner.file_lock import file_lock, async_gate
 from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, JobState, ProgressCallback, sandbox_network_enabled
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 logger = logging.getLogger("conveyor.worktree")
 
@@ -361,7 +361,7 @@ def job_child_env(self, job: Job, *, claude: bool = False) -> dict[str, str]:
         env = self._child_env()
     if job.worktree_path is not None:
         env["CODEX_WORKSPACE_ROOT"] = str(job.worktree_path)
-    from conveyor.browser.egress_proxy import proxy_env
+    from conveyor.core.egress_proxy import proxy_env
     return proxy_env(env, self.settings)
 
 

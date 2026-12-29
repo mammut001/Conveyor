@@ -192,7 +192,7 @@ async def goal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/goal <objective> | status | stop — unattended iterate-and-verify loop (goal_loop)."""
     if not await _guard(update):
         return
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
     message = update.effective_message
     command = goal_loop.parse_goal_command(message.text if message else "")
     if command is None:
@@ -206,7 +206,7 @@ async def goal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def _telegram_goal_driver(inbound: InboundMessage, bot):
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
     from channel.telegram import TelegramChatOutbound
 
     def port_factory(_prompt: str):
@@ -219,7 +219,7 @@ def _telegram_goal_driver(inbound: InboundMessage, bot):
 
 
 def _resume_telegram_goals(application: Application) -> None:
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
 
     def driver_for(state):
         ctx = state.ctx or {}

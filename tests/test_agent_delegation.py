@@ -8,6 +8,8 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -108,6 +110,25 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
                 self.enqueue()
         self.assertEqual([r for r in self.rows() if r["kind"] == "task"], [])
         self.assertTrue(self.enqueue().startswith("agent task queued: "))
+
+    def test_every_entry_point_installs_the_tool_policy(self):
+        """Delegation needs handlers.tools; each surface must have loaded it by its first turn."""
+        entries = {
+            "bots": "import handlers.dispatch",
+            # The import run_web_chat starts with.
+            "web": "import conveyor.web.web_chat; import handlers.tools.runner",
+            # The import a delegated turn starts with.
+            "delegated turn": "import agent_coordination.agent_delegation_turn; import handlers.chat_tools",
+        }
+        root = Path(__file__).resolve().parents[1]
+        for name, code in entries.items():
+            with self.subTest(entry=name):
+                proc = subprocess.run(
+                    [sys.executable, "-c", code + "; from agent_coordination import agent_delegation as d; "
+                     "assert all(map(callable, d._installed_policy()))"],
+                    cwd=root, env=dict(os.environ, PYTHONPATH=str(root)),
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
     async def test_migration_preserves_legacy_mail_and_parent_links(self):
         with patch.dict(os.environ, {"CONVEYOR_AGENT_DELEGATION": "0"}):

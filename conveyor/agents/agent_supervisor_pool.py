@@ -13,7 +13,7 @@ import time
 from typing import Any, Callable
 
 from conveyor.agents import agent_supervisor as ags
-from conveyor.agents import workers
+from conveyor.core import workers
 from conveyor.agents.agent_supervisor import ExecutionResult, RoleConfig
 
 logger = logging.getLogger("conveyor.agent_supervisor_pool")

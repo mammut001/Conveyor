@@ -95,7 +95,7 @@ def record_result(
     queue_job_id: str | None,
 ) -> None:
     """Persist session turn, optional task turn, chat memory bridge, and terminal event."""
-    from handlers.session import append_turn
+    from conveyor.agents.chat_session import append_turn
 
     skip_transcript = getattr(port, "handles_transcript_directly", False)
     append_turn(

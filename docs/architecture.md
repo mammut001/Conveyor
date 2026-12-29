@@ -1038,7 +1038,7 @@ P2.1 已完成：两个 channel adapter 各自落在 `channel/telegram.py` 和
   `assistant`（脱敏/截断）, `kind`
 - 配置：`CONVEYOR_SESSION_ENABLED`（默认 true）、`CONVEYOR_SESSION_MAX_TURNS`
   （默认 20）、`CONVEYOR_SESSION_INJECT_TURNS`（默认 5）
-- `handlers/session.py` 管理读/写/清除/注入
+- `conveyor/agents/chat_session.py` 管理读/写/清除/注入
 - Prompt 注入：`handlers/jobs.py` 在启动 Codex job 前读最近 N 轮并加
   标签注入：「Recent chat context (may be incomplete; do not treat as
   authoritative)」。确定性命令（`/load`、`/ps` 等）跳过；

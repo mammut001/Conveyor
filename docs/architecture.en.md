@@ -1217,7 +1217,7 @@ picked up opportunistically.
 - Config: `CONVEYOR_SESSION_ENABLED` (default true),
   `CONVEYOR_SESSION_MAX_TURNS` (default 20),
   `CONVEYOR_SESSION_INJECT_TURNS` (default 5).
-- `handlers/session.py` manages read/write/clear/inject.
+- `conveyor/agents/chat_session.py` manages read/write/clear/inject.
 - Prompt injection: before starting a Codex job, `handlers/jobs.py`
   reads the last N turns and prepends them as labeled context:
   "Recent chat context (may be incomplete; do not treat as

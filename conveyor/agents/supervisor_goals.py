@@ -43,8 +43,8 @@ from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import agent_supervisor_pool as worker_pool
 from conveyor.agents import supervisor_diff as diff_mod
 from conveyor.agents import supervisor_service as svc
-from conveyor.agents import workers
-from conveyor.agents import worker_usage
+from conveyor.core import workers
+from conveyor.core import worker_usage
 from conveyor.agents.goal_notify import NOTIFY_STATES as GOAL_NOTIFY_STATES
 from conveyor.agents.goal_notify import goal_status_label, notify_goal_change, notify_goal_digest
 from conveyor.core.redaction import redact_text, truncate

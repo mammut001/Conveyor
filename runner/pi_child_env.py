@@ -5,11 +5,11 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from runner.pi_models import (
+from conveyor.core.pi_models import (
     PI_PROVIDER_KEY_ENV,
     PiProviderConfigError,
 )
-from runner.pi_provider import (
+from conveyor.core.pi_provider import (
     PiProviderSelection,
 )
 

@@ -52,7 +52,7 @@ def _post_provider(handler: Any, body: Any) -> None:
     result = handler.server.control.update_provider_config(body)
     # 模型设置换了：上次「可以用」不再描述新设置，作废重测。
     try:
-        from conveyor.agents import workers as workers_mod
+        from conveyor.core import workers as workers_mod
         workers_mod.clear_worker_checks(handler.server.control.settings)
     except Exception:
         logger.warning("Failed clearing worker checks after provider update", exc_info=True)
@@ -68,7 +68,7 @@ def _post_provider_activate(handler: Any, body: Any) -> None:
         return
     # Choosing another provider makes the last worker check describe the wrong setup: clear it.
     try:
-        from conveyor.agents import workers as workers_mod
+        from conveyor.core import workers as workers_mod
         workers_mod.clear_worker_checks(handler.server.control.settings)
     except Exception:
         logger.warning("Failed clearing worker checks after provider activation", exc_info=True)

@@ -96,7 +96,8 @@ def _post_chat(handler: Any, body: Any) -> None:
     else:
         from conveyor.automation.overnight_chat import route as nightly_route
         nightly_control = os.getenv('CONVEYOR_NIGHTLY_CONTROL') == '1' and nightly_route(message) is not None
-        from conveyor.agents import chat_intents, goal_loop
+        from conveyor.agents import chat_intents
+        from conveyor.automation import goal_loop
         chat_intent_hit = chat_intents.has_pending_or_detected_intent(
             settings, durable_session_id, message,
         )

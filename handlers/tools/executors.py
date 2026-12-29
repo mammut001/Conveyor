@@ -421,7 +421,7 @@ async def exec_pi_destructive_task(
         try:
             from conveyor.agents.agents import instructions_for_chat, profile_block, workspace_for_chat
             from channel.types import InboundMessage
-            from handlers.session import build_context_prompt
+            from conveyor.agents.chat_session import build_context_prompt
             ws = workspace_for_chat(settings, channel, chat_id)
             if ws is not None:
                 start_options["workspace_root"] = ws
@@ -468,7 +468,7 @@ async def exec_pi_destructive_task(
             )
     if msg_obj is not None:
         try:
-            from handlers.session import append_turn
+            from conveyor.agents.chat_session import append_turn
             # Web writes its own transcript rows (decide_tool_approval / WebChatPort);
             # other channels rely on the mirror.
             append_turn(

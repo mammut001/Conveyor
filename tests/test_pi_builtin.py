@@ -10,10 +10,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from conveyor.core import provider_config
+from conveyor.core import pi_binary, provider_config
 from conveyor.agents import workers
 from conveyor.core.config import Settings
-from runner import pi_agent
 from runner.pi_agent import (
     PI_BUILTIN_PROVIDERS,
     PI_BUILTIN_PROVIDER_SNAPSHOT,
@@ -91,7 +90,7 @@ class PiBinaryResolutionTests(unittest.TestCase):
             vendored.write_text("#!/bin/sh\n")
             settings = type("S", (), {"pi_bin": "/from/settings/pi"})()
             blank = type("S", (), {})()
-            with patch.object(pi_agent, "vendored_pi_bin", return_value=vendored):
+            with patch.object(pi_binary, "vendored_pi_bin", return_value=vendored):
                 with patch.dict(os.environ, {"CONVEYOR_PI_BIN": "/from/env/pi"}):
                     self.assertEqual(resolve_pi_bin(settings), "/from/env/pi")
                 env = {k: v for k, v in os.environ.items() if k != "CONVEYOR_PI_BIN"}
@@ -99,7 +98,7 @@ class PiBinaryResolutionTests(unittest.TestCase):
                     self.assertEqual(resolve_pi_bin(settings), "/from/settings/pi")
                     self.assertEqual(resolve_pi_bin(blank), str(vendored))
                     self.assertEqual(resolve_pi_bin(None), str(vendored))
-            with patch.object(pi_agent, "vendored_pi_bin", return_value=tmp / "missing"):
+            with patch.object(pi_binary, "vendored_pi_bin", return_value=tmp / "missing"):
                 with patch.dict(os.environ, env, clear=True):
                     self.assertEqual(resolve_pi_bin(blank), "pi")
 
@@ -456,7 +455,7 @@ class PiCatalogTests(unittest.TestCase):
             vendored = Path(raw) / "pi"
             vendored.write_text("#!/bin/sh\necho 1.5.0\n")
             vendored.chmod(0o755)
-            with patch.object(pi_agent, "vendored_pi_bin", return_value=vendored), \
+            with patch.object(pi_binary, "vendored_pi_bin", return_value=vendored), \
                  patch.dict(os.environ, {"CONVEYOR_PI_BIN": ""}):
                 result = workers.detect_worker(workers.get_catalog_worker("pi"))
             self.assertTrue(result["installed"])

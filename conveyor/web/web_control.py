@@ -368,7 +368,7 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
         }
 
     def workers_payload(self, force_detect: bool = False) -> dict[str, Any]:
-        from conveyor.agents import workers
+        from conveyor.core import workers
         return workers.get_workers_payload(self.settings, force_detect=force_detect)
 
     # ---- agents -----------------------------------------------------------

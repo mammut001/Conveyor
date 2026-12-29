@@ -70,7 +70,7 @@ def _parse(text: str) -> tuple[str, Any, bool] | None:
 
 
 def _last_turn_mentions_reminder(settings: Settings, msg: InboundMessage) -> bool:
-    from handlers.session import get_recent_turns
+    from conveyor.agents.chat_session import get_recent_turns
     turns = get_recent_turns(settings, msg, n=1)
     return bool(turns) and any(_NOUN in str(turns[-1].get(k) or "") for k in ("user", "assistant"))
 
@@ -121,7 +121,7 @@ def _is_owner(settings: Settings, msg: InboundMessage) -> bool:
 
 
 def _remember(settings: Settings, msg: InboundMessage, text: str, *, user_text: str, kind: str) -> None:
-    from handlers.session import append_turn
+    from conveyor.agents.chat_session import append_turn
     # Web writes its own transcript rows (run_web_chat), so only other channels mirror here.
     append_turn(settings, msg, user_text, text, kind=kind, mirror_transcript=msg.channel != "web")
 

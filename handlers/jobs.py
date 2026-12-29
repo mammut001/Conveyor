@@ -327,7 +327,7 @@ async def _execute_codex_job(
     # and "the current job" means this conversation's.
     from conveyor.agents.agent_lanes import runner_for_chat
     runner = runner_for_chat(runner, getattr(runner, "settings", None), msg.channel, msg.chat_id)
-    from handlers.session import build_context_prompt
+    from conveyor.agents.chat_session import build_context_prompt
     from conveyor.agents.agents import instructions_for_chat, profile_block, workspace_for_chat
     ctx_prompt = (
         profile_block(*instructions_for_chat(runner.settings, msg.channel, msg.chat_id))

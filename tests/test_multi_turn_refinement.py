@@ -232,6 +232,37 @@ class MultiTurnRefinementTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_queue_row_records_the_worktree_the_runner_created(self):
+        """The row is what tells a restarted process which folder a job owns."""
+        import json
+        queue = JobQueue()
+        queue.configure(self.settings, self.runner, recover=False)
+        msg = InboundMessage(
+            channel="web", operator_id="operator", chat_id="bound-chat",
+            message_id="m1", text="first", chat_type="p2p",
+        )
+
+        async def prepare():
+            _, _, queued = await queue.enqueue("fix", "first", msg, FakePort(), self.runner)
+            await queue.dequeue(require_idle=True)
+            return queued
+
+        queued = asyncio.run(prepare())
+        runtime = self._job("runtime-bound")
+        queue.bind_runtime_job(queued.id, runtime)
+
+        def recorded():
+            conn = queue._get_conn()
+            try:
+                row = conn.execute("SELECT metadata_json FROM queued_jobs WHERE id = ?", (queued.id,)).fetchone()
+                return json.loads(row[0]).get("worktree_path")
+            finally:
+                conn.close()
+
+        self.assertIsNone(recorded())
+        path = asyncio.run(self.runner._create_worktree(runtime))
+        self.assertEqual(recorded(), str(path))
+
     def test_stale_queued_refinement_fails_closed_instead_of_creating_new_worktree(self):
         queue = JobQueue()
         queue.configure(self.settings, self.runner, recover=False)

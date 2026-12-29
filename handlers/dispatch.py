@@ -216,7 +216,7 @@ async def dispatch(
         quick = await answer_if_busy(msg, settings, runner, msg.text)
         if quick is not None:
             await port.reply(msg, quick)
-            from handlers.session import append_turn
+            from conveyor.agents.chat_session import append_turn
             append_turn(
                 settings, msg, msg.text, quick, kind="chat",
                 mirror_transcript=not getattr(port, "handles_transcript_directly", False),

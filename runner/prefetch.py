@@ -26,7 +26,7 @@ DAILY_WORKTREE_FORMAT = "%Y-%m-%d"
 from runner.types import Job, JobMode
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 def _tool_registry_text(self, job: Job) -> str:
     sandbox = getattr(job, "sandbox", None) or getattr(getattr(job, "mode", None), "sandbox", None) or JobMode.RUN.sandbox
     return (

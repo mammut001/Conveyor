@@ -117,7 +117,7 @@ async def _executor_can_run(settings: "Settings | None") -> bool:
     if settings is None:
         return False
     try:
-        from conveyor.agents import workers
+        from conveyor.core import workers
 
         payload = await workers.async_get_workers_payload(settings, stale_ok=True)
     except Exception:
@@ -349,7 +349,7 @@ async def ask_chat(
     # An early return leaves it running (it never raises) and warms the cache.
     deep_task: asyncio.Task[str] | None = None
     if settings is not None and is_time_sensitive(question) and not evidence:
-        from conveyor.agents import workers
+        from conveyor.core import workers
         if not workers.detections_cached():
             deep_task = asyncio.ensure_future(deep_hint(msg.channel, settings))
             _pending_hints.add(deep_task)
@@ -389,7 +389,7 @@ async def ask_chat(
                 memory_note = f"{loop_res.text.strip()}\n{memory_note}"
             remember(key, user_turn, memory_note, settings.chat_history_turns, settings=settings)
             try:
-                from handlers.session import append_turn
+                from conveyor.agents.chat_session import append_turn
                 skip_transcript = getattr(port, "handles_transcript_directly", False)
                 append_turn(
                     settings,
@@ -510,7 +510,7 @@ async def ask_chat(
         user_turn += f"\n[{len(images)} image(s) attached]"
     remember(key, user_turn, checked.body, settings.chat_history_turns, settings=settings)
     try:
-        from handlers.session import append_turn
+        from conveyor.agents.chat_session import append_turn
         skip_transcript = getattr(port, "handles_transcript_directly", False)
         append_turn(
             settings,
@@ -617,7 +617,7 @@ async def handle_chat_clear(
                                                    msg.operator_id, ctx.agent_id)
         if conversation:
             from conveyor.core.transcript_store import get_transcript_store
-            from handlers.session import clear_session
+            from conveyor.agents.chat_session import clear_session
             clear_session(settings, msg)
             get_transcript_store(settings).append(
                 agent_conversations.transcript_id(conversation), "assistant",

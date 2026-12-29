@@ -8,7 +8,7 @@ from typing import Any
 
 
 def enabled(settings: Any = None) -> bool:
-    from conveyor.browser.egress_proxy import enabled as proxy_enabled
+    from conveyor.core.egress_proxy import enabled as proxy_enabled
     # Background children must share durable parent taint even when the optional
     # egress proxy itself is not installed/enabled.
     return proxy_enabled(settings) or bool(getattr(settings, "background_subagents_enabled", False))

@@ -52,7 +52,7 @@ flowchart LR
 - 候选顺序取页面上的拖动优先级；超过用量阈值（默认 95%）的执行者排到后面。运行中不会因阈值而切换。
 - 只有额度类失败才会换下一个执行者。失败的执行者进入冷却，时长取解析到的重置时间，否则为 45 分钟。其他失败直接结束，不轮换。
 - 实现角色如果已经改动了工作树，不会在另一个执行者上重跑。
-- 用量由 `conveyor/agents/worker_usage.py` 读取。Claude 使用本机凭据；Antigravity 需要本机正在运行的 Antigravity 语言服务进程。
+- 用量由 `conveyor/core/worker_usage.py` 读取。Claude 使用本机凭据；Antigravity 需要本机正在运行的 Antigravity 语言服务进程。
 - 冷却状态与聊天使用的执行者池共享（`runner/pooled.py`）。
 
 ## 现存 Web 与历史任务路径

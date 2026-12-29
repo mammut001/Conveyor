@@ -24,6 +24,7 @@ from conveyor.core.outbound_policy import (
 )
 from conveyor.core.redaction import redact_text
 
+
 def enabled(settings: Any) -> bool:
     return bool(getattr(settings, "draft_cards_enabled", False))
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from conveyor.automation.routines_store import _connect, _run_status_for_decision, init_db
+from conveyor.core.routines_store import _connect, _run_status_for_decision, init_db
 from conveyor.core.redaction import truncate
 
 logger = logging.getLogger("conveyor.routines")

@@ -85,24 +85,6 @@ def workspace_for_chat(settings: Any, channel: str, chat_id: str) -> Path | None
     return Path(agent["workspace_path"])
 
 
-def workspace_roots(settings: Any) -> set[Path]:
-    """Every agent's project folder (resolved). The runner only ever applies
-    changes into the configured workspace or one of these."""
-    if not enabled(settings):
-        return set()
-    roots: set[Path] = set()
-    try:
-        for agent in AgentStore(settings).list():
-            if agent.get("workspace_path"):
-                try:
-                    roots.add(Path(agent["workspace_path"]).resolve())
-                except OSError:
-                    continue
-    except (OSError, sqlite3.Error):
-        return set()
-    return roots
-
-
 def chat_id_for(agent_id: str) -> str:
     return f"{AGENT_CHAT_PREFIX}{agent_id}"
 

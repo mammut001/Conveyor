@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents import workers
+from conveyor.core import workers
 from conveyor.core.redaction import redact_text
 
 # 只支持内置 Pi：别的执行者没有「模型设置」这一层，测不了。

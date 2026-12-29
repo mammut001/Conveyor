@@ -27,7 +27,7 @@ def start_background_workers(loop: asyncio.AbstractEventLoop, server: Any, setti
     from conveyor.agents import agent_security
     agent_retention_worker = agent_security.start(loop, settings)
     
-    from conveyor.agents import worker_usage
+    from conveyor.core import worker_usage
     usage_refresh = worker_usage.start_background_refresh(loop, settings)
     
     from conveyor.agents import supervisor_service
