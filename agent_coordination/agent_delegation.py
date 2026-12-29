@@ -42,7 +42,7 @@ def enabled(settings) -> bool:
 def spec(settings):
     if not enabled(settings):
         return None
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     return SimpleNamespace(
         summary="Delegate one depth-1 bounded task for operator approval; JSON {to,task,tools_subset:[tool names]}. Never grants approvals.",
         danger=DangerLevel.WRITE)
@@ -51,7 +51,7 @@ def spec(settings):
 def allowed_tools(settings, source, target, requested):
     """Intersect sender, target and global exposure; never trust body grants."""
     from handlers.chat_tools import _get_tool_spec, is_exposed
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     if (not isinstance(requested, list) or len(requested) > MAX_TOOLS or
             any(not isinstance(t, str) or not t or t in FORBIDDEN
                 for t in requested)):

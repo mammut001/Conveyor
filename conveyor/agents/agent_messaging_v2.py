@@ -23,7 +23,7 @@ def spec(settings, name: str):
     """Only expose mailbox tools under the explicit opt-in feature gate."""
     if not enabled(settings) or name not in ("agent.message", "agent.inbox", "agent.reply"):
         return None
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     if name == "agent.message":
         return SimpleNamespace(
             summary="Queue an approved agent-to-agent message (JSON: {to,text,idempotency_key?}). Never auto-execute the recipient's inbox.",

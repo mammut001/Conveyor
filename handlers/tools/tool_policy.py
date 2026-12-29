@@ -16,7 +16,7 @@ def _requires_confirmation(tool_name: str, settings: Settings | None = None) -> 
         return True
     if agent_messaging_v2.enabled(settings) and tool_name in ("agent.message", "agent.reply"):
         return True
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     if tool_name == "agents.parallel":
         return False
     # The desktop task tool has its own gate: blocked keywords refuse the
@@ -42,7 +42,7 @@ def _requires_confirmation(tool_name: str, settings: Settings | None = None) -> 
 
 def _should_audit_no_confirm(tool_name: str) -> bool:
     """True for WRITE_SAFE tools: audit after execution but no confirmation."""
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     spec = get_tool(tool_name)
     if spec is not None:
         return spec.danger == DangerLevel.WRITE_SAFE

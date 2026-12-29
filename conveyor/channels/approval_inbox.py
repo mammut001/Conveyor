@@ -290,7 +290,7 @@ def edit_pending(settings: Any, token: str, draft: dict[str, Any]) -> PendingToo
 
     # Audit event with tool name and redacted previews of old and new arg
     try:
-        from conveyor.core.tool_registry import get_tool
+        from handlers.tools.registry import get_tool
         from personal_tools.registry import personal_tool_danger
         spec = get_tool(updated.tool_name)
         danger = spec.danger.value if spec else personal_tool_danger(updated.tool_name)
@@ -324,7 +324,7 @@ def list_items(settings: Any, control: Any) -> list[dict[str, Any]]:
     except Exception:
         pass
 
-    from conveyor.core.tool_registry import get_tool
+    from handlers.tools.registry import get_tool
     from personal_tools.registry import get_personal_tool, personal_tool_danger
     from conveyor.core.transcript_store import session_identity
 

@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from conveyor.core.config import Settings
-from conveyor.core.tool_registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 from mcp_client.client import execute_call_tool, execute_list_tools, MCPClientError
 from mcp_client.config import (
     clean_target,

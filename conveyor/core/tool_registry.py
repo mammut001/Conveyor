@@ -3,6 +3,9 @@
 Each ToolSpec describes a deterministic capability the bot can invoke
 without Codex. Dangerous tools require explicit operator confirmation
 before execution (see conveyor/core/tool_confirm.py).
+
+This table is empty until the handlers.tools package has been imported. To look
+a tool up, import from handlers.tools.registry, which makes sure of that.
 """
 from __future__ import annotations
 

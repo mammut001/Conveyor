@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import os
 from pathlib import Path
 import subprocess
@@ -25,6 +26,20 @@ ALONE_MODULES = (
     "conveyor.browser.workflow_browser_g3",
     "conveyor.browser.workflow_browser_g3_store",
 )
+
+PRODUCT_PACKAGES = (
+    "agent_coordination", "channel", "conveyor", "handlers", "mcp_client",
+    "nodes", "personal_tools", "runner", "security",
+)
+
+# Old import path -> the module it is now an alias of.
+MOVED_MODULES = {
+    "handlers.tools.registry": "conveyor.core.tool_registry",
+    "handlers.tools.audit": "conveyor.core.tool_audit",
+    "handlers.tools.confirm": "conveyor.core.tool_confirm",
+    "conveyor.agents.agent_events": "conveyor.core.agent_events",
+    "conveyor.channels.voice_transcription": "conveyor.core.voice_transcription",
+}
 
 
 def _imported_modules(path: Path) -> list[tuple[int, str]]:
@@ -74,6 +89,36 @@ class ImportLayerTests(unittest.TestCase):
                     timeout=60,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+
+    def test_tool_lookups_go_through_the_package_that_fills_the_table(self) -> None:
+        """conveyor.core.tool_registry alone is empty in a fresh process."""
+        lookups = {"TOOL_REGISTRY", "get_tool", "requires_confirmation"}
+        violations = []
+        for directory in PRODUCT_PACKAGES:
+            for path in sorted((ROOT / directory).rglob("*.py")):
+                rel = path.relative_to(ROOT).as_posix()
+                if rel.startswith("handlers/tools/"):
+                    continue
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                    if not isinstance(node, ast.ImportFrom):
+                        continue
+                    names = {alias.name for alias in node.names}
+                    if (node.module == "conveyor.core.tool_registry" and names & lookups
+                            or node.module == "conveyor.core" and "tool_registry" in names):
+                        violations.append(f"{rel}:{node.lineno}")
+        self.assertEqual(violations, [])
+
+        code = ("from handlers.tools.registry import TOOL_REGISTRY; "
+                "assert TOOL_REGISTRY, 'built-in tools are missing'")
+        proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
+                              env=dict(os.environ, PYTHONPATH=str(ROOT)),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+
+    def test_moved_modules_keep_their_old_path(self) -> None:
+        for old, new in MOVED_MODULES.items():
+            with self.subTest(module=old):
+                self.assertIs(importlib.import_module(old), importlib.import_module(new))
 
 
 if __name__ == "__main__":

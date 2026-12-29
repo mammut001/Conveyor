@@ -221,7 +221,7 @@ class WebChatPort(OutboundPort):
                     from personal_tools.reminders import cancel_summary
                     summary = cancel_summary(self.settings, pending.operator_id, pending.arg) or ""
                 if not summary:
-                    from conveyor.core.tool_registry import get_tool
+                    from handlers.tools.registry import get_tool
                     spec = get_tool(pending.tool_name)
                     summary = spec.summary if spec else pending.tool_name
 

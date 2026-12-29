@@ -15,7 +15,7 @@ import re
 from handlers.ops import detect_ops_intent
 from handlers.route_result import RouteKind, RouteResult
 from handlers.tools.diagnose import DIAGNOSE_MODES
-from conveyor.core.tool_registry import TOOL_REGISTRY
+from handlers.tools.registry import TOOL_REGISTRY
 
 # Ensure builtin tools are registered before route_intent uses TOOL_REGISTRY.
 import handlers.tools.executors  # noqa: F401

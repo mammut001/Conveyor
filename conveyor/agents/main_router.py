@@ -70,7 +70,7 @@ def spec(settings):
     """Internal confirmation-only action: deliberately absent from model tools."""
     if not enabled(settings):
         return None
-    from conveyor.core.tool_registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     from types import SimpleNamespace
     return SimpleNamespace(
         summary="Route a task to a named Agent after explicit owner approval.",
