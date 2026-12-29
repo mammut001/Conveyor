@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { replyProblem, request, send } from '../http/request'
 import { pausedByLabel, screenMessage } from '../taskText'
+import { ScreenViewer } from '../ux/ScreenViewer'
 
 type ScreenStatus = {
   enabled: boolean
@@ -43,7 +44,11 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [typed, setTyped] = useState('')
+  // Another page or a folded side panel hides this card without removing it. Unknown until measured.
+  const [shown, setShown] = useState<boolean>()
 
+  const cardRef = useRef<HTMLDivElement>(null)
+  const openerRef = useRef<HTMLButtonElement>(null)
   const thumbRef = useRef<HTMLCanvasElement>(null)
   const viewRef = useRef<HTMLCanvasElement>(null)
   const bitmapRef = useRef<ImageBitmap | null>(null)
@@ -101,8 +106,18 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     }
   }, [])
 
+  const enabled = Boolean(status?.enabled)
+  const hidden = shown === false && !expanded
+  useEffect(() => {
+    if (!cardRef.current) return
+    const observer = new ResizeObserver(([card]) => setShown(card.contentRect.width > 0))
+    observer.observe(cardRef.current)
+    return () => observer.disconnect()
+  }, [enabled])
+
   // Status: cheap, and tells us when the lease is lost server-side.
   useEffect(() => {
+    if (hidden) return
     let active = true
     const load = () => {
       call<ScreenStatus>('/api/screen/status')
@@ -112,12 +127,13 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     load()
     const timer = window.setInterval(load, 4000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [call])
+  }, [call, hidden])
 
-  // Frames: long-poll continuously while open, lazily for the thumbnail.
-  const available = Boolean(status?.enabled && status.available)
+  // Frames: long-poll continuously while open, lazily for the thumbnail, and not at all while
+  // hidden: the server captures the screen for as long as someone asks.
+  const watching = Boolean((shown || expanded) && enabled && status?.available)
   useEffect(() => {
-    if (!available) return
+    if (!watching) return
     let active = true
     let seq = 0
     const controller = new AbortController()
@@ -157,7 +173,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     }
     void loop()
     return () => { active = false; controller.abort() }
-  }, [available, token, paint, agentQuery])
+  }, [watching, token, paint, agentQuery])
 
   // A freshly mounted viewer canvas needs the current frame immediately.
   useEffect(() => { if (expanded) paint() }, [expanded, paint])
@@ -229,13 +245,6 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
   const dedicated = Boolean(status?.dedicated)
   useEffect(() => { if (expanded && dedicated) openBrowser() }, [expanded, dedicated, openBrowser])
 
-  useEffect(() => {
-    if (!expanded || controlling) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [expanded, controlling, close])
-
   const point = (event: { clientX: number; clientY: number }) => {
     const canvas = viewRef.current
     const { width, height } = sizeRef.current
@@ -258,7 +267,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     }
   }
 
-  if (!status?.enabled) return null
+  if (!status || !enabled) return null
 
   const canTake = status.available && status.control_enabled && !controlling && !status.blocked_by
 
@@ -269,13 +278,13 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
     : `${owner}实时 · 仅查看`
 
   return (
-    <div className="live-screen-card">
+    <div className="live-screen-card" ref={cardRef}>
       <div className="host-screen-heading">
         <div><strong>实时画面</strong><small>{subtitle}</small></div>
         {controlling && <span className="live-screen-pill">你在操作</span>}
       </div>
       {status.available
-        ? <button type="button" className="live-screen-thumb" onClick={() => setExpanded(true)} aria-label="放大实时画面">
+        ? <button ref={openerRef} type="button" className="live-screen-thumb" onClick={() => setExpanded(true)} aria-label="放大实时画面">
             <canvas ref={thumbRef} aria-hidden="true" />
             {!hasFrame && <span className="live-screen-waiting">连接中…</span>}
             <span className="live-screen-open"><span aria-hidden="true">⤢</span> 放大</span>
@@ -283,91 +292,88 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
         : <div className="screen-empty"><span aria-hidden="true">▣</span><strong>{screenMessage(status.reason)}</strong>{status.reason && <p className="screen-empty-detail">{status.reason}</p>}</div>}
       {error && !expanded && <p className="screen-request-status failed" role="alert">{error}</p>}
 
-      {expanded && <div className="screen-viewer-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !controlling) close() }}>
-        <section className={`screen-viewer live-screen-viewer${controlling ? ' controlling' : ''}`} role="dialog" aria-modal="true" aria-labelledby="live-screen-title">
-          <header className="screen-viewer-header">
-            <div>
-              <p className="eyebrow">{controlling ? '你正在操作 · 助手已暂停' : dedicated ? '助手桌面 · 实时画面' : '主机 · 实时画面'}</p>
-              <h2 id="live-screen-title">{dedicated && agentName ? `${agentName} 的屏幕` : '主机屏幕'}</h2>
-              <p>{sizeRef.current.width ? `${sizeRef.current.width} × ${sizeRef.current.height}` : '连接中…'}{status.blocked_by ? ` · ${pausedByLabel(status.blocked_by)}` : ''}</p>
-            </div>
-            <div className="live-screen-actions">
-              {dedicated && <button type="button" className="live-screen-secondary" onClick={openBrowser}>打开浏览器</button>}
-              {status.control_enabled && (controlling
-                ? <button type="button" className="live-screen-release" disabled={busy} onClick={() => void setControl('release')}>交还给助手</button>
-                : <button type="button" className="live-screen-take" disabled={busy || Boolean(status.blocked_by)} onClick={() => void setControl('take')}>{busy ? '正在接管…' : '接管操作'}</button>)}
-              <button type="button" className="close-button" onClick={close} aria-label="关闭实时画面">×</button>
-            </div>
-          </header>
-          <div className="screen-viewer-image-frame">
-            <canvas
-              ref={viewRef}
-              className={`live-screen-canvas${canTake ? ' takeable' : ''}`}
-              onClick={() => { if (canTake && !busy) void setControl('take') }}
-              tabIndex={controlling ? 0 : -1}
-              aria-label="实时画面"
-              onContextMenu={event => event.preventDefault()}
-              onPointerDown={event => {
-                if (!controlling) return
-                armedRef.current = true
-                event.preventDefault()
-                event.currentTarget.focus()
-                event.currentTarget.setPointerCapture(event.pointerId)
-                const at = point(event)
-                if (at) sendInput({ t: 'down', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
-              }}
-              onPointerUp={event => {
-                // `armedRef`: the click that takes control must not also land on the host.
-                if (!controlling || !armedRef.current) return
-                event.preventDefault()
-                const at = point(event)
-                if (at) sendInput({ t: 'up', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
-              }}
-              onPointerMove={event => {
-                if (!controlling) return
-                const now = performance.now()
-                if (now - lastMoveRef.current < MOVE_INTERVAL_MS) return
-                lastMoveRef.current = now
-                const at = point(event)
-                if (at) sendInput({ t: 'move', ...at })
-              }}
-              onWheel={event => {
-                if (!controlling) return
-                const at = point(event)
-                if (!at) return
-                const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX)
-                const delta = vertical ? event.deltaY : event.deltaX
-                if (!delta) return
-                const dir = vertical ? (delta > 0 ? 'down' : 'up') : (delta > 0 ? 'right' : 'left')
-                sendInput({ t: 'scroll', ...at, dir, n: Math.min(5, Math.max(1, Math.round(Math.abs(delta) / 100))) })
-              }}
-              onKeyDown={event => {
-                if (!controlling || MODIFIER_KEYS.has(event.key)) return
-                event.preventDefault()
-                const chord = event.ctrlKey || event.altKey || event.metaKey
-                if (event.key.length === 1 && !chord) { sendInput({ t: 'text', text: event.key }); return }
-                const mods = [event.ctrlKey && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', event.metaKey && 'meta'].filter(Boolean) as string[]
-                sendInput({ t: 'key', key: event.key, mods })
-              }}
-              onPaste={event => {
-                if (!controlling) return
-                event.preventDefault()
-                sendText(event.clipboardData.getData('text'))
-              }}
-            />
-            {canTake && hasFrame && <span className="live-screen-hint">{busy ? '正在接管…' : '点击画面即可接管操作'}</span>}
-          </div>
-          <footer className="screen-viewer-footer live-screen-footer">
-            {controlling
-              ? <form onSubmit={event => { event.preventDefault(); if (typed) sendText(typed); sendInput({ t: 'key', key: 'Enter', mods: [] }); setTyped('') }}>
-                  <input value={typed} onChange={event => setTyped(event.target.value)} placeholder="在这里输入文字，发送后自动回车（手机上更方便）" aria-label="发送到主机的文字" autoComplete="off" autoCapitalize="off" spellCheck={false} />
-                  <button type="submit">发送</button>
-                </form>
-              : <span>仅查看。接管后可以用鼠标和键盘操作，交还之前助手会一直暂停。</span>}
-            {error ? <span className="live-screen-error" role="alert">{error}</span> : <span>画面和按键都不会被记录。</span>}
-          </footer>
-        </section>
-      </div>}
+      {expanded && <ScreenViewer
+        className={`live-screen-viewer${controlling ? ' controlling' : ''}`}
+        eyebrow={controlling ? '你正在操作 · 助手已暂停' : dedicated ? '助手桌面 · 实时画面' : '主机 · 实时画面'}
+        title={dedicated && agentName ? `${agentName} 的屏幕` : '主机屏幕'}
+        detail={`${sizeRef.current.width ? `${sizeRef.current.width} × ${sizeRef.current.height}` : '连接中…'}${status.blocked_by ? ` · ${pausedByLabel(status.blocked_by)}` : ''}`}
+        actions={<>
+          {dedicated && <button type="button" className="live-screen-secondary" onClick={openBrowser}>打开浏览器</button>}
+          {status.control_enabled && (controlling
+            ? <button type="button" className="live-screen-release" disabled={busy} onClick={() => void setControl('release')}>交还给助手</button>
+            : <button type="button" className="live-screen-take" disabled={busy || Boolean(status.blocked_by)} onClick={() => void setControl('take')}>{busy ? '正在接管…' : '接管操作'}</button>)}
+        </>}
+        closeLabel="关闭实时画面"
+        locked={controlling}
+        openerRef={openerRef}
+        onClose={close}
+        footer={<>
+          {controlling
+            ? <form onSubmit={event => { event.preventDefault(); if (typed) sendText(typed); sendInput({ t: 'key', key: 'Enter', mods: [] }); setTyped('') }}>
+                <input value={typed} onChange={event => setTyped(event.target.value)} placeholder="在这里输入文字，发送后自动回车（手机上更方便）" aria-label="发送到主机的文字" autoComplete="off" autoCapitalize="off" spellCheck={false} />
+                <button type="submit">发送</button>
+              </form>
+            : <span>仅查看。接管后可以用鼠标和键盘操作，交还之前助手会一直暂停。</span>}
+          {error ? <span className="live-screen-error" role="alert">{error}</span> : <span>画面和按键都不会被记录。</span>}
+        </>}
+      >
+        <canvas
+          ref={viewRef}
+          className={`live-screen-canvas${canTake ? ' takeable' : ''}`}
+          onClick={() => { if (canTake && !busy) void setControl('take') }}
+          tabIndex={controlling ? 0 : -1}
+          aria-label="实时画面"
+          onContextMenu={event => event.preventDefault()}
+          onPointerDown={event => {
+            if (!controlling) return
+            armedRef.current = true
+            event.preventDefault()
+            event.currentTarget.focus()
+            event.currentTarget.setPointerCapture(event.pointerId)
+            const at = point(event)
+            if (at) sendInput({ t: 'down', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
+          }}
+          onPointerUp={event => {
+            // `armedRef`: the click that takes control must not also land on the host.
+            if (!controlling || !armedRef.current) return
+            event.preventDefault()
+            const at = point(event)
+            if (at) sendInput({ t: 'up', ...at, b: event.button === 2 ? 3 : event.button === 1 ? 2 : 1 })
+          }}
+          onPointerMove={event => {
+            if (!controlling) return
+            const now = performance.now()
+            if (now - lastMoveRef.current < MOVE_INTERVAL_MS) return
+            lastMoveRef.current = now
+            const at = point(event)
+            if (at) sendInput({ t: 'move', ...at })
+          }}
+          onWheel={event => {
+            if (!controlling) return
+            const at = point(event)
+            if (!at) return
+            const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+            const delta = vertical ? event.deltaY : event.deltaX
+            if (!delta) return
+            const dir = vertical ? (delta > 0 ? 'down' : 'up') : (delta > 0 ? 'right' : 'left')
+            sendInput({ t: 'scroll', ...at, dir, n: Math.min(5, Math.max(1, Math.round(Math.abs(delta) / 100))) })
+          }}
+          onKeyDown={event => {
+            if (!controlling || MODIFIER_KEYS.has(event.key)) return
+            event.preventDefault()
+            const chord = event.ctrlKey || event.altKey || event.metaKey
+            if (event.key.length === 1 && !chord) { sendInput({ t: 'text', text: event.key }); return }
+            const mods = [event.ctrlKey && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', event.metaKey && 'meta'].filter(Boolean) as string[]
+            sendInput({ t: 'key', key: event.key, mods })
+          }}
+          onPaste={event => {
+            if (!controlling) return
+            event.preventDefault()
+            sendText(event.clipboardData.getData('text'))
+          }}
+        />
+        {canTake && hasFrame && <span className="live-screen-hint">{busy ? '正在接管…' : '点击画面即可接管操作'}</span>}
+      </ScreenViewer>}
     </div>
   )
 }
