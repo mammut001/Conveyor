@@ -26,7 +26,7 @@ from handlers.tools.computer_tools import (
     exec_computer_retry,
     exec_computer_stop,
 )
-from handlers.tools.registry import DangerLevel, ToolSpec, register_tool
+from conveyor.core.tool_registry import DangerLevel, ToolSpec, register_tool
 
 logger = logging.getLogger(__name__)
 

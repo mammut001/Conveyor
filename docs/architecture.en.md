@@ -219,7 +219,7 @@ user message
       └─ llm           → handle_codex_job(raw prompt)
 ```
 
-### Registered tools (`handlers/tools/registry.py`)
+### Registered tools (`conveyor/core/tool_registry.py`)
 
 | name | danger | description |
 |---|---|---|
@@ -260,7 +260,7 @@ user message
   cannot be confirmed from a different chat.
 - `service_restart` only allows the exact whitelist:
   `conveyor-telegram-bot`, `conveyor-feishu-bot`, `conveyor-maintain.timer`.
-- **Audit log**: `handlers/tools/audit.py` writes JSONL to
+- **Audit log**: `conveyor/core/tool_audit.py` writes JSONL to
   `codex_memory_root/audit/tools.log` for `requested` / `confirmed` /
   `cancelled` / `executed` / `rejected` events. `arg` and result
   previews pass through `redact_text` + `truncate`. A write failure
@@ -1231,7 +1231,7 @@ picked up opportunistically.
 
 ### P2.5 Audit log rotation (done)
 
-- Size-based rotation: `handlers/tools/audit.py` rotates `tools.log`
+- Size-based rotation: `conveyor/core/tool_audit.py` rotates `tools.log`
   when it exceeds 1 MB (`AUDIT_MAX_BYTES`).  Keeps up to 3 rotated
   files (`.1`, `.2`, `.3`).
 - `_rotate_if_needed` is called before every write; `rotated_log_paths`

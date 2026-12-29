@@ -135,7 +135,7 @@ def record_result(
 
     if queue_job_id:
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 settings,
                 "assistant.completed" if (cancelled or not job.error) else "assistant.failed",

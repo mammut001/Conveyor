@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event
+from conveyor.core.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path

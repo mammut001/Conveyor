@@ -6,7 +6,7 @@ from typing import Any
 
 from conveyor.core.config import Settings
 import handlers.tools.executors  # register builtin tools into TOOL_REGISTRY
-from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
+from conveyor.core.tool_registry import TOOL_REGISTRY, DangerLevel
 from personal_tools.registry import PERSONAL_TOOL_REGISTRY, register_personal_tools
 
 logger = logging.getLogger("handlers.chat_tools")

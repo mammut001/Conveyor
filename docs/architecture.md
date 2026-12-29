@@ -204,7 +204,7 @@ Conveyor 在 transport 之上增加了 **结构化 tool registry** 和 **轻量 
       └─ llm           → handle_codex_job(原始 prompt)
 ```
 
-### 已注册工具 (`handlers/tools/registry.py`)
+### 已注册工具 (`conveyor/core/tool_registry.py`)
 
 | name | danger | 说明 |
 |---|---|---|
@@ -238,7 +238,7 @@ Conveyor 在 transport 之上增加了 **结构化 tool registry** 和 **轻量 
 - 取消仍较宽松：`取消`、`算了`、`no` 等
 - 确认回调：`conveyor/entrypoints/bot.py` 的 `CallbackQueryHandler(pattern=r"^tool:")`
 - `service_restart` 仅允许白名单单元：`conveyor-telegram-bot`、`conveyor-feishu-bot`、`conveyor-maintain.timer`
-- **审计**：`handlers/tools/audit.py` → `codex_memory_root/audit/tools.log`（requested/confirmed/cancelled/executed/rejected）；`arg` 与结果预览都过 `redact_text` + `truncate`；写入失败不阻断用户流程
+- **审计**：`conveyor/core/tool_audit.py` → `codex_memory_root/audit/tools.log`（requested/confirmed/cancelled/executed/rejected）；`arg` 与结果预览都过 `redact_text` + `truncate`；写入失败不阻断用户流程
 - **自然语言 restart 防误触发**：`route_intent` 检测到 restart 模式但 `_extract_service_arg` 拿不到具体目标时，返回 `kind="llm"` 并附 `route.question`，由 Codex 反问目标，而不是隐式 default 到 `conveyor-telegram-bot`
 
 ### Legacy ops fast path
@@ -1050,7 +1050,7 @@ P2.1 已完成：两个 channel adapter 各自落在 `channel/telegram.py` 和
 
 ### P2.5 审计日志轮转（已完成）
 
-- 按大小轮转：`handlers/tools/audit.py` 在 `tools.log` 超过 1 MB
+- 按大小轮转：`conveyor/core/tool_audit.py` 在 `tools.log` 超过 1 MB
   （`AUDIT_MAX_BYTES`）时轮转，保留最多 3 个轮转文件（`.1`、`.2`、`.3`）。
 - `_rotate_if_needed` 在每次写入前调用；`rotated_log_paths` 列出
   已有轮转文件供 `/audit_tools` 扩展使用。

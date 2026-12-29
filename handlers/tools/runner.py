@@ -14,8 +14,8 @@ from conveyor.core.action_result import ActionResult, action_ok
 from conveyor.core.config import Settings
 from handlers.route_result import RouteResult
 from handlers.jobs import handle_codex_job
-from handlers.tools.audit import audit_tool_event
-from handlers.tools.confirm import (
+from conveyor.core.tool_audit import audit_tool_event
+from conveyor.core.tool_confirm import (
     get_pending,
     is_cancellation_text,
     is_confirmation_text,
@@ -24,7 +24,7 @@ from handlers.tools.confirm import (
     get_pending_for_context,
 )
 from handlers.tools.diagnose import build_hybrid_prompt, diagnose_tool_items, normalize_diagnose_mode
-from handlers.tools.registry import get_tool
+from conveyor.core.tool_registry import get_tool
 from handlers.tools.tool_policy import (
     _requires_confirmation,
     _should_audit_no_confirm,
@@ -679,7 +679,7 @@ async def try_resolve_confirmation(
         # A typed "确认" always meant the newest pending action, even when the
         # owner was answering an earlier card. With several open it is
         # ambiguous: ask for the card's own button instead of guessing.
-        from handlers.tools.confirm import count_pending_for_context
+        from conveyor.core.tool_confirm import count_pending_for_context
         open_count = count_pending_for_context(msg.operator_id, msg.chat_id, msg.channel)
         if open_count > 1:
             await port.reply(msg, f"现在有 {open_count} 个待确认操作，回复「确认」分不清是哪一个，"

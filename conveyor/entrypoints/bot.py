@@ -446,7 +446,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
         chat = update.effective_chat
         chat_id = str(getattr(chat, "id", "") or "")
-        from handlers.tools.audit import audit_tool_event
+        from conveyor.core.tool_audit import audit_tool_event
         audit_tool_event(
             settings,
             operator_id=user_id,

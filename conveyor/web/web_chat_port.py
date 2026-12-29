@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import get_pending, _CONFIRM_TTL_SECONDS
+from conveyor.core.tool_confirm import get_pending, _CONFIRM_TTL_SECONDS
 from conveyor.core.transcript_store import get_transcript_store
 
 logger = logging.getLogger("conveyor.web_chat")
@@ -221,7 +221,7 @@ class WebChatPort(OutboundPort):
                     from personal_tools.reminders import cancel_summary
                     summary = cancel_summary(self.settings, pending.operator_id, pending.arg) or ""
                 if not summary:
-                    from handlers.tools.registry import get_tool
+                    from conveyor.core.tool_registry import get_tool
                     spec = get_tool(pending.tool_name)
                     summary = spec.summary if spec else pending.tool_name
 

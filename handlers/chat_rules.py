@@ -142,7 +142,7 @@ def destructive_approval_or_reply(
     """Return (card_arg, None), (None, reply_text), or (None, None)."""
     if is_bare_delete_confirmation(text):
         if msg is not None:
-            from handlers.tools.confirm import get_pending_for_context
+            from conveyor.core.tool_confirm import get_pending_for_context
 
             operator_id = str(getattr(msg, "operator_id", "") or "")
             chat_id = str(getattr(msg, "chat_id", "") or "")

@@ -314,7 +314,7 @@ async def run_single_routine(
     if agent:
         delivery_record["agent"] = _post_to_agent_conversation(settings, agent, name, status, safe_output)
     try:
-        from conveyor.agents.agent_events import emit_event
+        from conveyor.core.agent_events import emit_event
         emit_event(settings, "routine.run", str(routine_id), {
             "routine_id": routine_id,
             "status": status,

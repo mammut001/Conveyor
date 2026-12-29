@@ -342,7 +342,7 @@ def delete_routine(settings: Any, routine_id: int) -> bool:
                 return False
             conn.execute("DELETE FROM routine_hooks WHERE routine_id = ?", (routine_id,))
             # Undecided approvals of a deleted routine must not stay executable.
-            from handlers.tools.confirm import pop_pending
+            from conveyor.core.tool_confirm import pop_pending
             for row in conn.execute(
                 "SELECT token FROM routine_approvals WHERE routine_id = ? AND status = 'pending'",
                 (routine_id,),

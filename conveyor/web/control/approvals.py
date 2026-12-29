@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event
+from conveyor.core.agent_events import emit_event
 from conveyor.core.action_result import action_ok
 from conveyor.core.redaction import redact_text, truncate
 
@@ -83,8 +83,8 @@ class ApprovalsMixin:
         finally:
             connection.close()
 
-        from handlers.tools.confirm import list_pending, _CONFIRM_TTL_SECONDS
-        from handlers.tools.registry import get_tool
+        from conveyor.core.tool_confirm import list_pending, _CONFIRM_TTL_SECONDS
+        from conveyor.core.tool_registry import get_tool
         from personal_tools.registry import get_personal_tool
         from conveyor.core.transcript_store import session_identity
 

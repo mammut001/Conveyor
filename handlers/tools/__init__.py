@@ -1,6 +1,6 @@
 """handlers/tools — structured tool registry for Conveyor agent layer."""
 from handlers.tools import executors as _executors  # noqa: F401 — register tools
-from handlers.tools.registry import TOOL_REGISTRY, DangerLevel, ToolSpec, get_tool
+from conveyor.core.tool_registry import TOOL_REGISTRY, DangerLevel, ToolSpec, get_tool
 from handlers.tools.runner import (
     handle_hybrid,
     handle_route,

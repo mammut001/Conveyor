@@ -186,7 +186,7 @@ def _persist_refinement_binding(self, job: Job, event_kind: str) -> None:
             # observability only and should not invalidate a safe binding.
             pass
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 self.settings,
                 event_kind,
@@ -603,7 +603,7 @@ async def reconcile_orphans(
                 removed.append(str(child))
                 logger.info("Removed orphan worktree: %s", child)
                 try:
-                    from conveyor.agents.agent_events import emit_event
+                    from conveyor.core.agent_events import emit_event
                     emit_event(
                         self.settings,
                         "worktree.orphan_reconciled",

@@ -315,7 +315,7 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
                         )
                         if closed:
                             try:
-                                from conveyor.agents.agent_events import emit_event
+                                from conveyor.core.agent_events import emit_event
                                 q_id = str(closed.get("latest_queue_job_id") or closed.get("root_queue_job_id") or "")
                                 if q_id:
                                     emit_event(

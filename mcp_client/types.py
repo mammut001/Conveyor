@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from handlers.tools.registry import DangerLevel
+from conveyor.core.tool_registry import DangerLevel
 
 
 @dataclass

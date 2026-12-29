@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import (
+from conveyor.core.tool_confirm import (
     PendingToolAction,
     _CONFIRM_TTL_SECONDS,
     get_pending,

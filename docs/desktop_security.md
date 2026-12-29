@@ -88,7 +88,7 @@ minimum:
 | `error_preview` | Truncated exception type + message, if the step failed. |
 
 The audit writer must apply the same redaction policy as
-`handlers/tools/audit.py` (no tokens, no passwords, no .env
+`conveyor/core/tool_audit.py` (no tokens, no passwords, no .env
 content). The log file is git-ignored.
 
 ---

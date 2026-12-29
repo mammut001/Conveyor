@@ -6,7 +6,7 @@ import logging
 from typing import Any, Callable
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import (
+from conveyor.core.tool_confirm import (
     PendingToolAction,
     get_pending,
     list_pending,

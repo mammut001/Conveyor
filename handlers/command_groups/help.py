@@ -1,7 +1,7 @@
 """Tool labels and /tools, /help, /commands, /nl_help handlers."""
 from __future__ import annotations
 
-from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
+from conveyor.core.tool_registry import TOOL_REGISTRY, DangerLevel
 
 # Slash aliases shown in /tools (tool name -> slash commands).
 _TOOL_SLASH: dict[str, tuple[str, ...]] = {

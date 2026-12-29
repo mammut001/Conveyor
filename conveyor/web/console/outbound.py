@@ -139,7 +139,7 @@ class WebOutbound:
         clean = text[:-2].strip() if text.endswith(" ▍") else text
         if self.settings:
             try:
-                from conveyor.agents.agent_events import emit_event
+                from conveyor.core.agent_events import emit_event
                 emit_event(
                     self.settings,
                     "assistant.delta",
@@ -204,7 +204,7 @@ class WebOutbound:
         except Exception:
             logger.exception("Failed to persist web turn to TranscriptStore")
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 self.settings,
                 "assistant.completed",

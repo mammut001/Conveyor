@@ -81,7 +81,7 @@ def _summarize_capabilities(settings: Settings, tools_subset: Sequence[str]) -> 
             labels.append(_TOOL_LABELS[tool_name])
         else:
             try:
-                from handlers.tools.registry import get_tool
+                from conveyor.core.tool_registry import get_tool
                 spec = get_tool(tool_name)
                 if spec and getattr(spec, "summary", ""):
                     summary_clean = truncate(redact_text(str(spec.summary)), 50)

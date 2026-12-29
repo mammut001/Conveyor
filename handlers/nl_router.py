@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
+from conveyor.core.tool_registry import TOOL_REGISTRY, DangerLevel
 
 # Ensure builtin tools are registered.
 import handlers.tools.executors  # noqa: F401

@@ -12,8 +12,8 @@ import time
 from typing import Any, Callable
 import uuid
 
-from handlers.tools.audit import audit_tool_event
-from handlers.tools.confirm import PendingToolAction
+from conveyor.core.tool_audit import audit_tool_event
+from conveyor.core.tool_confirm import PendingToolAction
 from conveyor.channels.approval_relay_consumer import (
     PrefixedOutboundPort,
     RelayConsumer,

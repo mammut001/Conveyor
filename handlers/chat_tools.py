@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.config import Settings
 import handlers.tools.executors  # register builtin tools into TOOL_REGISTRY
-from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
+from conveyor.core.tool_registry import TOOL_REGISTRY, DangerLevel
 from handlers.tools.runner import _request_confirmation, run_tool
 from personal_tools.registry import PERSONAL_TOOL_REGISTRY, register_personal_tools
 from conveyor.core.redaction import redact_text

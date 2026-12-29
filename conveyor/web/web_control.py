@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event, get_event_store
+from conveyor.core.agent_events import emit_event, get_event_store
 from handlers.job_queue import JobQueue
 from conveyor.core.runtime_control import COMMAND_CANCEL, get_runtime_control
 from conveyor.core.transcript_store import get_transcript_store, session_identity

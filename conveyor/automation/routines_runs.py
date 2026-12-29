@@ -102,7 +102,7 @@ def record_run(
 def list_inbox(settings: Any, limit: int = 50) -> tuple[list[dict[str, Any]], int]:
     """Return inbox items across routines with resolved approval status and unread count."""
     init_db(settings)
-    from handlers.tools.confirm import get_pending
+    from conveyor.core.tool_confirm import get_pending
 
     conn = _connect(settings)
     try:

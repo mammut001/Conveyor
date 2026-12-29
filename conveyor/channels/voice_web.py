@@ -4,7 +4,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from urllib.parse import parse_qs, urlparse
 from channel.types import InboundMessage
-from conveyor.channels.voice_transcription import (
+from conveyor.core.voice_transcription import (
     VoiceError, enabled, max_bytes, suffix_for, temporary_audio, transcribe_file,
 )
 

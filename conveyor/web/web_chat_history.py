@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any
 
-from handlers.tools.confirm import get_pending
+from conveyor.core.tool_confirm import get_pending
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger("conveyor.web_chat")

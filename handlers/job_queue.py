@@ -185,7 +185,7 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
         if self._settings is None:
             return
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(self._settings, kind, job_id, payload or {}, session_id=session_id)
         except Exception:
             logger.exception("Could not persist agent event %s for %s", kind, job_id)

@@ -32,7 +32,7 @@ def _get_approval_inbox(handler: Any) -> None:
 def _post_approval_decide(handler: Any, parts: list[str], body: Any) -> None:
     approval_id = parts[2]
     is_approve = (parts[3] == "approve")
-    from handlers.tools.confirm import get_pending
+    from conveyor.core.tool_confirm import get_pending
     from conveyor.channels import outbound_draft_cards as cards
     if getattr(handler.server.control, "settings", None) is not None and cards.is_draft_token(handler.server.control.settings, approval_id):
         handler._json(HTTPStatus.CONFLICT, {"error": "Use outbound draft Send / Deny endpoint"})
@@ -87,7 +87,7 @@ def _post_inbox_draft(handler: Any, parts: list[str], body: Any) -> None:
 
 
 def _decide_inbox_pending(handler: Any, settings: Any, approval_id: str, is_approve: bool, body: Any) -> bool:
-    from handlers.tools.confirm import get_pending
+    from conveyor.core.tool_confirm import get_pending
     pending = get_pending(approval_id)
     if pending is not None:
         if pending.channel != "web":

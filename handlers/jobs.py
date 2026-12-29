@@ -337,7 +337,7 @@ async def _execute_codex_job(
 
     if queue_job_id:
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 runner.settings, "assistant.started", queue_job_id, {},
                 session_id=msg.chat_id,

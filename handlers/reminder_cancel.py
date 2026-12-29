@@ -135,7 +135,7 @@ async def _answer(msg: InboundMessage, port: Any, settings: Settings, text: str,
 
 async def _open_card(msg: InboundMessage, port: Any, settings: Settings, runner: Any,
                      reminder_id: int, user_text: str) -> None:
-    from handlers.tools.confirm import get_pending_for_context
+    from conveyor.core.tool_confirm import get_pending_for_context
     from handlers.tools.runner import _invoke_tool
     arg = str(reminder_id)
     await _invoke_tool(msg, port, settings, "reminders.cancel", arg, runner=runner)
