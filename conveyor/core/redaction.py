@@ -25,6 +25,13 @@ def truncate(text: str, limit: int = MAX_TELEGRAM_MESSAGE) -> str:
         return text
     return text[: limit - 80].rstrip() + "\n...[truncated]"
 
+def whole_characters(text: str) -> str:
+    """JSON can hold half an emoji, and such a text cannot be written to a file or a database.
+
+    Two halves next to each other become the emoji, a single one becomes U+FFFD.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
 import logging
 import traceback
 

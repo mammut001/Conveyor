@@ -13,7 +13,7 @@ from typing import Any, Awaitable, BinaryIO, Callable
 from conveyor.core.agent_events import emit_event
 from conveyor.core.redaction import redact_text, truncate
 from runner import stream_signals
-from runner.pi_events import PiEvent, PiOutcome, log_record, parse_pi_event
+from runner.pi_events import PiEvent, PiOutcome, decode_pi_event, log_record, parse_pi_event
 from runner.pi_tool_limits import LIMITED_TOOLS, tool_time_limit
 from runner.types import Job, ProgressCallback, RedactedProseBuffer, StreamedProse
 
@@ -62,7 +62,14 @@ class PiStream:
         self._unstored: list[str] = []
 
     async def read(self, process: asyncio.subprocess.Process, stop: Callable[..., Awaitable[Any]]) -> None:
-        """Read until pi closes its output. ``stop`` ends pi when one command runs too long."""
+        """Read until pi closes its output. ``stop`` ends pi when nobody will read any further."""
+        try:
+            await self._read(process, stop)
+        except Exception:
+            await stop(process)  # the job can only fail now, and nobody would see what pi goes on doing
+            raise
+
+    async def _read(self, process: asyncio.subprocess.Process, stop: Callable[..., Awaitable[Any]]) -> None:
         assert process.stdout is not None and self._job.log_path is not None
         with self._job.log_path.open("ab") as self._log.file:
             line: asyncio.Future[bytes] | None = None
@@ -78,14 +85,11 @@ class PiStream:
                         raw = line.result()
                     except (ValueError, asyncio.LimitOverrunError):
                         self._job.error = "Pi output event exceeded the safe size limit."
-                        if process.returncode is None:
-                            process.terminate()
-                        return
+                        break
                     line = None
                     if not raw:
                         return
-                    event = _decode(raw)
-                    if event is not None:
+                    if (event := decode_pi_event(raw)) is not None:
                         await self._take(event)
                 await stop(process)
             finally:
@@ -197,11 +201,3 @@ class PiStream:
                 emit_event(self._settings, kind, str(self._job.external_id), payload, **ids)
             except Exception:
                 pass  # the stored events are a copy: losing one must not end the job
-
-
-def _decode(raw: bytes) -> dict[str, Any] | None:
-    try:
-        event = json.loads(raw.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
-        return None
-    return event if isinstance(event, dict) else None

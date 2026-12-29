@@ -806,6 +806,51 @@ class PiBackendTests(unittest.TestCase):
                 self.assertEqual((job.error, job.return_code == 0), (error, not error))
                 self.assertEqual(job.final_message_path.exists(), not error)
 
+    def test_half_an_emoji_does_not_end_the_job(self) -> None:
+        def said(text: str, **more: str) -> dict:
+            return {"type": "agent_end", "messages": [
+                {"role": "assistant", "content": [{"type": "text", "text": text}], **more}]}
+
+        delta = PiStreamedProsePersistenceTests._delta
+        for events, answer, error in (
+            ([delta("ok \ud83d"), delta("\ude00 yes"), said("ok \U0001f600 yes")], "ok \U0001f600 yes", ""),
+            ([delta("cut \ud83d"), said("cut \ud83d")], "cut \ufffd", ""),
+            ([{**self._TOOL_START, "args": {"command": "echo \ud83d"}}, said("done")], "done", ""),
+            ([said("", stopReason="error", errorMessage="bad \ud83d")], "", "bad \ufffd"),
+        ):
+            with self.subTest(answer=answer, error=error), tempfile.TemporaryDirectory() as raw:
+                tmp = Path(raw)
+                settings = _make_settings(tmp)
+                backend = PiBackend(settings)
+                backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-emoji", events))
+                job = self._tool_pulse_job(tmp, settings)
+                shown: list[str] = []
+
+                async def on_progress(text: str) -> None:
+                    shown.append(text)
+
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+                self.assertEqual(job.error, error)
+                self.assertEqual(job.final_message_path.read_text("utf-8") if not error else "", answer)
+                "".join(shown).encode("utf-8")  # whatever was shown can be stored
+                self.assertTrue(answer != "ok \U0001f600 yes" or shown[-1] == "ok \U0001f600 yes ▍")
+
+    def test_pi_is_stopped_when_its_output_cannot_be_read(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-unread", [self._TOOL_START, 60.0]))
+            job = self._tool_pulse_job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                raise OSError("No space left on device")
+
+            began = time.monotonic()
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertLess(time.monotonic() - began, 5)
+            self.assertEqual(job.error, "Pi 输出读取失败：OSError")
+
     def test_run_codex_attempt_no_pulse_for_fast_tool_call(self) -> None:
         """A tool call that completes immediately must not pulse."""
         with tempfile.TemporaryDirectory() as raw:

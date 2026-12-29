@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import shutil
@@ -276,7 +275,7 @@ async def _stop_process(process: asyncio.subprocess.Process) -> int | None:
 
 async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
     from runner import pi_agent
-    from runner.pi_events import MAX_PI_STREAM_LINE, PiOutcome, parse_pi_event
+    from runner.pi_events import MAX_PI_STREAM_LINE, PiOutcome, decode_pi_event, parse_pi_event
 
     started = time.monotonic()
     checked_at = _utc_now()
@@ -370,14 +369,8 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
                 line = await process.stdout.readline()
                 if not line:
                     return
-                text = line.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                try:
-                    event = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict):
+                event = decode_pi_event(line)
+                if event is not None:
                     # 和 PiBackend 同一条解析规则，不另造一套更松的判断。
                     outcome.add(event, parse_pi_event(event))
 

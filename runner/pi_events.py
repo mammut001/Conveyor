@@ -5,10 +5,11 @@ what counts as an answer and what as an error.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
-from conveyor.core.redaction import redact_text, truncate
+from conveyor.core.redaction import redact_text, truncate, whole_characters
 
 # Room for one event. The last one (agent_end) repeats every message of the run, with the results
 # of all tools.
@@ -65,6 +66,15 @@ class PiOutcome:
     def complete(self) -> bool:
         """The last run ended once, with an answer and without an error."""
         return self.ends == 1 and bool(self.text.strip()) and not self.error
+
+
+def decode_pi_event(line: bytes | str) -> dict[str, Any] | None:
+    """One line of the output. None: it is no event, for example a warning of Node."""
+    try:
+        event = json.loads(line if isinstance(line, str) else line.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return None
+    return event if isinstance(event, dict) else None
 
 
 def shortened(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -151,7 +161,7 @@ def _tool_started(event: dict[str, Any]) -> PiEvent:
     elif name in {"grep", "find"} and isinstance(args.get("pattern"), str):
         detail = args["pattern"].strip()[:64]
     # A path or grep pattern can hold newlines; a progress label is one line.
-    detail = " ".join(redact_text(detail).split()) if detail else ""
+    detail = " ".join(redact_text(whole_characters(detail)).split())
     return PiEvent(
         progress=f"🔧 {name}: {detail}" if detail else f"🔧 {name}...",
         kind="tool.started",
@@ -171,7 +181,7 @@ def _message_update(event: dict[str, Any]) -> PiEvent:
         return PiEvent()
     kind, delta = str(update.get("type") or ""), update.get("delta")
     if kind == "text_delta" and isinstance(delta, str) and delta:
-        text = redact_text(delta)[:1200]
+        text = redact_text(whole_characters(delta))[:1200]
         return PiEvent(progress=text, kind="assistant.delta", payload={"text": text}, delta=delta)
     return PiEvent(thinking=kind in ("thinking_start", "thinking_delta"))
 
@@ -236,7 +246,7 @@ _PARSERS = {
 
 
 def _failed(reason: Any) -> PiEvent:
-    error = truncate(redact_text(str(reason)), 3_000)
+    error = truncate(redact_text(whole_characters(str(reason))), 3_000)
     return PiEvent(error=error, kind="agent.error", payload={"text": error})
 
 
@@ -256,4 +266,4 @@ def _assistant_text(message: dict[str, Any]) -> str:
         block["text"].strip() for block in (content if isinstance(content, list) else [])
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
     ]
-    return "\n".join(text for text in texts if text)
+    return whole_characters("\n".join(text for text in texts if text))

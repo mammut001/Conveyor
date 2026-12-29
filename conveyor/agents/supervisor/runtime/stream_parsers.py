@@ -291,19 +291,15 @@ def _pi_stdout_line_filter(raw_line: bytes) -> bytes:
 
     Lines that are not JSON are kept as they are: they may say why pi failed.
     """
-    from runner.pi_events import shortened
-    stripped = raw_line.strip()
-    if not stripped.startswith(b"{"):
-        return raw_line
-    try:
-        event = json.loads(stripped)
-    except ValueError:
+    from runner.pi_events import decode_pi_event, shortened
+    event = decode_pi_event(raw_line)
+    if event is None:
         return raw_line
     kept = shortened(event)
-    if kept is event:
-        return raw_line
     if kept is None:
         return b""
+    if kept is event:
+        return raw_line
     # As pi writes it, so that a person can read it in the evidence.
     text = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
     return text.encode("utf-8", errors="replace") + b"\n"
@@ -320,19 +316,13 @@ def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     reported in ``meta['usage']`` when present. A provider error event fails
     closed even when the process exits 0 (Pi exits 0 on rejected requests).
     """
-    from runner.pi_events import PiOutcome, parse_pi_event
+    from runner.pi_events import PiOutcome, decode_pi_event, parse_pi_event
     if not isinstance(stdout, str):
         return "", {"is_error": True, "subtype": "missing_result", "error": "missing pi output"}
     outcome = PiOutcome()
     for line in stdout.split("\n"):  # not splitlines(): an answer may hold U+2028, which ends a line there
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
+        event = decode_pi_event(line)
+        if event is not None:
             outcome.add(event, parse_pi_event(event))
     meta: dict[str, Any] = {
         "is_error": not outcome.complete, "subtype": "success", "error": "", "stop_reason": outcome.stop_reason,

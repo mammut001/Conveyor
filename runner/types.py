@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.env_flags import env_flag
-from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, safe_json, truncate
+from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, safe_json, truncate, whole_characters
 from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 from enum import Enum
@@ -55,7 +55,7 @@ _SECRET_CONTEXT_TAIL = re.compile(
 
 
 class RedactedProseBuffer:
-    """Redacts streamed prose as it arrives, holding back only open tokens.
+    """Redacts streamed prose as it arrives, holding back only open tokens and half an emoji.
 
     A secret split across two pieces is only recognisable once its whole token
     has arrived, so a trailing run of token characters (and any key context
@@ -75,6 +75,7 @@ class RedactedProseBuffer:
         self._line = ""
         self._cut = 0
         self._released = ""
+        self._half = ""  # of an emoji: the other half comes with the next piece
 
     def _safe_cut(self, end: int) -> int:
         cut = end
@@ -96,7 +97,9 @@ class RedactedProseBuffer:
 
     def feed(self, text: str) -> str:
         """Add a piece and return the redacted text that is safe to store now."""
-        self._line += text
+        text = self._half + text
+        self._half = text[-1:] if "\ud800" <= text[-1:] <= "\udbff" else ""
+        self._line += whole_characters(text[:-1] if self._half else text)
         end = len(self._line)
         cut = self._safe_cut(end)
         if cut == self._cut:
@@ -115,7 +118,7 @@ class RedactedProseBuffer:
     def flush(self) -> str:
         """Return the held-back text, redacted, and forget it."""
         ready = self._after_released(redact_text(self._line))
-        self._line = self._released = ""
+        self._line = self._released = self._half = ""
         self._cut = 0
         return ready
 
