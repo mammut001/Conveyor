@@ -32,4 +32,32 @@ Invoke services with `python -m conveyor.entrypoints.<name>` from the repository
 
 Python implementation modules are imported through their package paths, including `conveyor.core.config`, `conveyor.core.redaction`, and `conveyor.core.logging_setup`. Source-file locations do not change configured storage directories or database schemas. Deploy the complete revision together; the rsync deployment list includes `conveyor/` as a whole.
 
+## Import layers
+
+A module may import its own layer and the layers below it, also inside functions. `tests/test_import_layers.py` checks this together with the few exceptions that are left, each with its reason.
+
+| Layer | Packages |
+|---|---|
+| 11 | `conveyor/entrypoints/` |
+| 10 | `conveyor/web/` |
+| 9 | `conveyor/channels/`, `conveyor/automation/` |
+| 8 | `handlers/` |
+| 7 | `conveyor/agents/`, `agent_coordination/` |
+| 6 | `runner/`, and the approval gate: `conveyor/channels/approval_relay.py`, `conveyor/channels/outbound_draft_cards.py` |
+| 5 | `personal_tools/` |
+| 4 | `conveyor/browser/`, `conveyor/desktop/`, `mcp_client/` |
+| 3 | `channel/`, `nodes/`, `conveyor/channels/prefixed_port.py` |
+| 2 | `conveyor/core/` |
+| 1 | `security/` |
+
+When a lower layer needs something from a higher one:
+
+1. Move the small piece it needs down, usually to `conveyor/core/`. Leave an alias at the old path if tests or open branches still use it, and list it in `MOVED_MODULES` of the test.
+2. If the piece belongs to the higher layer, let the caller pass it in. Three places work like this:
+   - `Job.persist_queue_binding`: the runner creates the worktree, the queue records it. Set in `handlers/queueing/refinement.py`, called in `runner/worktree.py`.
+   - `ChildTools` in `conveyor/agents/subagents.py`: a sub-agent gets its tools from the chat that starts it. Built in `handlers/chat_tools.py`.
+   - `set_tool_policy` in `agent_coordination/agent_delegation.py`: which chat tools a delegated turn may use. A process that never installed it gets an error, not an empty tool list.
+
+Inside `conveyor/agents/supervisor/`, import the module that defines a name (`service/store.py`, `goals/store.py`, `runtime/task_reads.py`), not the facades `agent_supervisor`, `supervisor_service`, `supervisor_goals`, `supervisor_merge`. A facade imports everything, so one import of it ties all these modules together.
+
 The MCP example is in `deploy/examples/mcp_servers.toml`; historical project notes are in `docs/project-history.md`. Standard `requirements.txt`, README files, contribution policies and the Makefile remain at the root for tooling and repository navigation.

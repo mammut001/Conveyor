@@ -72,12 +72,13 @@ Telegram                            Feishu                 Web browser
 
 ### 2.2 边界规则
 
-| 层 | 允许 import | 禁止 |
-|---|-------------|------|
-| `runner/` | `config`, `redaction`, `scripts/*` | `telegram`, `lark_oapi`, `handlers` |
-| `handlers/` | `runner`, `channel.types`, `redaction` | `telegram`, `lark_oapi` |
-| `channel/*.py` | 对应 SDK + `handlers` + `channel.types` | 业务命令逻辑 |
-| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | channel adapter + `handlers.dispatch` | 直接调 `runner`（除 wire-up） |
+每个模块只能引用本层和更低的层，函数内部的 import 也算。完整分层见 [repository-layout.md](repository-layout.md#import-layers)，由 `tests/test_import_layers.py` 守护。另外：
+
+| 层 | 禁止 |
+|---|------|
+| `runner/`、`handlers/` | `telegram`、`lark_oapi` |
+| `channel/*.py` | `handlers`、业务命令逻辑（只用对应 SDK 和 `channel.types`） |
+| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | 直接调 `runner`（除 wire-up） |
 
 ---
 

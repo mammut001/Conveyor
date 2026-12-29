@@ -77,12 +77,13 @@ Telegram                            Feishu                 Web browser
 
 ### 2.2 Layer / import boundaries
 
-| Layer | Allowed imports | Forbidden |
-|---|---|---|
-| `runner/` | `config`, `redaction`, `scripts/*` | `telegram`, `lark_oapi`, `handlers` |
-| `handlers/` | `runner`, `channel.types`, `redaction` | `telegram`, `lark_oapi` |
-| `channel/*.py` | own SDK + `handlers` + `channel.types` | business command logic |
-| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | channel adapter + `handlers.dispatch` | direct `runner` (except wire-up) |
+A module may import only its own layer and lower ones, also inside functions. The full order is in [repository-layout.md](repository-layout.md#import-layers); `tests/test_import_layers.py` checks it. In addition:
+
+| Layer | Forbidden |
+|---|---|
+| `runner/`, `handlers/` | `telegram`, `lark_oapi` |
+| `channel/*.py` | `handlers`, business command logic (only its own SDK and `channel.types`) |
+| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | direct `runner` (except wire-up) |
 
 ---
 
