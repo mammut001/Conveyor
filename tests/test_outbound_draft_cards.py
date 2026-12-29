@@ -218,6 +218,50 @@ class OutboundDraftTests(unittest.TestCase):
         self.assertTrue(cards.register(allowed, pending("github.create_issue", "New title | body")))
         self.assertFalse(cards.list_items(allowed)[0]["repo_editable"])
 
+    def test_allowlist_stops_the_senders_themselves(self):
+        """The last check before the network, whatever approved the call."""
+        from personal_tools import email_smtp, github_tools
+        s = settings(self.root, outbound_allowlist="example.com", github_token="fake-token")
+        sent = []
+        self.patch(email_smtp.smtplib, "SMTP", lambda *a, **k: sent.append("smtp") or mock.MagicMock())
+        self.patch(github_tools, "_github_request",
+                   lambda *a, **k: sent.append("github") or (True, {"number": 1, "html_url": ""}))
+        for to in ("victim@evil.test", "a@example.com, victim@evil.test", "a@example.com\nBcc: victim@evil.test"):
+            with self.subTest(to=to):
+                self.assertFalse(email_smtp.send_email(s, to, "Subject", "body").ok)
+        self.assertFalse(github_tools.github_comment(s, "7", "body").ok)
+        self.assertFalse(github_tools.github_create_issue(s, "Title", "body").ok)
+        self.assertEqual(sent, [])
+        self.assertTrue(email_smtp.send_email(s, "a@example.com", "Subject", "body").ok)
+        s.outbound_allowlist = "owner/repo"
+        self.assertTrue(github_tools.github_comment(s, "7", "body").ok)
+        self.assertEqual(sent, ["smtp", "github"])
+
+    def test_allowlist_stops_an_outbound_mcp_call(self):
+        import mcp_client
+        spec = SimpleNamespace(danger=SimpleNamespace(value="write"), annotations={"outbound": True})
+        self.patch(mcp_client, "get_mcp_tool_spec", lambda *_: spec)
+        calls = []
+
+        class Manager:
+            async def call_tool(self, _settings, name, arg):
+                calls.append((name, arg))
+                return "done"
+        self.patch(mcp_client, "get_mcp_manager", Manager)
+        s = settings(self.root, outbound_allowlist="example.com")
+        run = lambda arg: asyncio.run(mcp_client.run_mcp_tool(s, "mcp.mail.send", arg))  # noqa: E731
+        for arg in ('{"to": "victim@evil.test"}', '{"text": "no recipient"}', "not json", "[]"):
+            with self.subTest(arg=arg):
+                refused = run(arg)
+                self.assertFalse(refused.ok)
+                self.assertIn("allowlist", str(refused))
+        self.assertEqual(calls, [])
+        self.assertEqual(run('{"to": "a@example.com"}'), "done")
+        # A read tool is not outbound, so the list does not apply to it.
+        spec.danger.value = "read"
+        self.assertEqual(run('{"to": "victim@evil.test"}'), "done")
+        self.assertEqual(len(calls), 2)
+
     def test_issue_title_controls_and_caps(self):
         good = {"repo": "owner/repo", "title": "Legitimate", "body": "content"}
         for title in ("x" * 201, "", " \t ", "Hello\nBcc:attacker", "bad\x7fdel"):
