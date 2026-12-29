@@ -65,7 +65,7 @@ def _post_screen_launch(handler: Any, body: Any) -> None:
     # Ask the desktop supervisor to open the agent's browser. The
     # console itself never starts desktop programs.
     from conveyor.agents import agents
-    from conveyor.entrypoints.agent_desktops import request_browser
+    from conveyor.core.agent_desktop_files import request_browser
     agent_id = str(body.get("agent") or "")
     settings = getattr(handler.server.control, "settings", None)
     agent = agents.AgentStore(settings).get(agent_id) if agents.desktops_enabled(settings) else None

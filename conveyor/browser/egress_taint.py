@@ -45,9 +45,14 @@ def private_read(tool: str) -> bool:
                         "project.export", "project.export_all"))
 
 
+def _mcp_spec(settings: Any, tool: str) -> Any:
+    from mcp_client import get_mcp_tool_spec
+    return get_mcp_tool_spec(settings, tool)
+
+
 def outbound(settings: Any, tool: str) -> bool:
     """Reuse the existing draft-card outbound classification."""
-    from conveyor.channels.outbound_draft_cards import is_outbound
+    from conveyor.core.outbound_policy import is_outbound
     name = tool.lower()
     if name in ("agent.message", "agent.reply", "agent.delegate", "main.route_delegate"):
         # Cross-agent messages, replies and delegated tasks may expose private data.
@@ -56,7 +61,7 @@ def outbound(settings: Any, tool: str) -> bool:
                     or name.startswith(("browser.", "research."))
                     or (getattr(settings, "background_subagents_enabled", False)
                         and name.startswith("mcp.")))
-    return is_outbound(settings, tool) or network_read
+    return is_outbound(settings, tool, mcp_spec=_mcp_spec) or network_read
 
 
 def mark_read(settings: Any, tool: str, *, operator_id: str = "",

@@ -9,20 +9,12 @@ import json
 import time
 
 from personal_tools.browser_read import _connect, _operator_key, _requested_url
+from conveyor.browser.browser_read_store import _tables
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied, canonical_url
 from conveyor.browser.workflow_browser_g2 import FIELD_RE
 
 ACTION_TTL = 24 * 3600
 QUERY_TTL = 3600
-
-
-def _tables(conn):
-    conn.execute("""CREATE TABLE IF NOT EXISTS browser_g2_action_grants (
-        operator_key TEXT NOT NULL, url TEXT NOT NULL, action_types TEXT NOT NULL,
-        expires_at REAL NOT NULL, PRIMARY KEY(operator_key,url))""")
-    conn.execute("""CREATE TABLE IF NOT EXISTS browser_g2_query_grants (
-        operator_key TEXT, url TEXT, field TEXT, expires_at REAL,
-        PRIMARY KEY(operator_key,url,field))""")
 
 
 def requested_scope(url, actions):

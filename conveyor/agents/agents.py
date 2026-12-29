@@ -21,6 +21,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from conveyor.core.agent_desktop_files import (  # noqa: F401 - used through this module
+    client_xauthority_path, desktop_dir, takeover_scope, xauthority_path,
+)
 from conveyor.core.transcript_store import session_identity
 
 DEFAULT_AGENT_ID = "default"
@@ -51,32 +54,6 @@ def enabled(settings: Any) -> bool:
 
 def desktops_enabled(settings: Any) -> bool:
     return enabled(settings) and getattr(settings, "agent_desktops_enabled", False) is True
-
-
-def desktop_dir(settings: Any, agent_id: str) -> Path:
-    """Private state of one agent's desktop (X authority, pids, requests)."""
-    return Path(settings.codex_memory_root) / "state" / "agent_desktops" / agent_id
-
-
-def xauthority_path(settings: Any, agent_id: str) -> Path:
-    """The cookie file the agent's X server checks clients against."""
-    return desktop_dir(settings, agent_id) / "Xauthority"
-
-
-def client_xauthority_path() -> Path:
-    """Where programs find the cookies of every agent display.
-
-    The user's standard ~/.Xauthority, one entry per display number. It has to
-    be that file: sandboxed (snap) browsers may read it but nothing under a
-    hidden directory, so a per-agent file in the state directory is invisible
-    to them.
-    """
-    return Path.home() / ".Xauthority"
-
-
-def takeover_scope(agent_id: str) -> str:
-    """Takeover lease scope of an agent's own desktop."""
-    return f"agent:{agent_id}"
 
 
 def computer_target_for_chat(settings: Any, channel: str, chat_id: str) -> dict[str, Any]:

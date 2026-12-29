@@ -423,7 +423,7 @@ class RecoveredOutboundPort:
         """Send without the live channel: the Feishu bot runs in another process."""
         app_id = getattr(self.settings, "lark_app_id", "")
         app_secret = getattr(self.settings, "lark_app_secret", "")
-        from conveyor.channels import feishu_text_api
+        from conveyor.core import feishu_text_api
         loop = asyncio.get_running_loop()
         if card is not None:
             return await loop.run_in_executor(

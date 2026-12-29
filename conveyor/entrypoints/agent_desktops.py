@@ -28,12 +28,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from conveyor.agents import agents
+from conveyor.core.agent_desktop_files import BROWSER_REQUEST_FILE, request_browser  # noqa: F401
 
 logger = logging.getLogger("conveyor.agent_desktops")
 
 POLL_SECONDS = 2.0
 PIDS_FILE = "pids.json"
-BROWSER_REQUEST_FILE = "want_browser"
 BACKGROUND = "#1f2937"
 SNAP_FIREFOX = Path("/snap/bin/firefox")
 
@@ -46,13 +46,6 @@ def parse_size(value: str) -> tuple[int, int]:
     if not (640 <= width <= 3840 and 480 <= height <= 2160):
         return (1440, 900)
     return (width, height)
-
-
-def request_browser(settings: Any, agent_id: str) -> None:
-    """Ask the supervisor to open the agent's browser (idempotent, unprivileged)."""
-    directory = agents.desktop_dir(settings, agent_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / BROWSER_REQUEST_FILE).write_text(str(time.time()), encoding="utf-8")
 
 
 def _pid_alive(pid: int, needle: str = "") -> bool:

@@ -42,3 +42,13 @@ def _connect(settings) -> sqlite3.Connection:
         connection.close()
         raise
     return connection
+
+
+def _tables(conn):
+    """The G2 grant tables, in the same database."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS browser_g2_action_grants (
+        operator_key TEXT NOT NULL, url TEXT NOT NULL, action_types TEXT NOT NULL,
+        expires_at REAL NOT NULL, PRIMARY KEY(operator_key,url))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS browser_g2_query_grants (
+        operator_key TEXT, url TEXT, field TEXT, expires_at REAL,
+        PRIMARY KEY(operator_key,url,field))""")

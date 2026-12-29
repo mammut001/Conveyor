@@ -18,8 +18,8 @@ def start_background_workers(loop: asyncio.AbstractEventLoop, server: Any, setti
         from personal_tools.memory_v2 import start_purge_worker
         start_purge_worker(loop, settings)
     
-    from conveyor.channels import approval_relay
-    relay_consumer = approval_relay.start_relay_worker(loop, settings, channel="web")
+    from conveyor.web import approval_relay_consumer
+    relay_consumer = approval_relay_consumer.start_relay_worker(loop, settings, channel="web")
     
     from agent_coordination.agent_delegation_worker import start as start_delegation
     delegation_worker = start_delegation(loop, settings)

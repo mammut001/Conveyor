@@ -465,6 +465,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     from conveyor.channels import approval_relay
+    from conveyor.web.approval_relay_consumer import lane_busy_text
     data = query.data or ""
     parts = data.split(":")
     if len(parts) != 3 or parts[0] != "relay" or parts[1] not in ("approve", "reject"):
@@ -475,7 +476,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     approve = (action == "approve")
 
     row = approval_relay.get_relay_row(settings, token) or {}
-    busy = approval_relay.lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+    busy = lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
     if busy:
         await query.answer(busy, show_alert=True)
         return
@@ -825,13 +826,13 @@ async def post_init(application: Application) -> None:
     )
     if getattr(settings, "approval_relay_enabled", False):
         try:
-            from conveyor.channels import approval_relay
             from channel.telegram import TelegramChatOutbound
+            from conveyor.web.approval_relay_consumer import RelayConsumer
 
             def make_tg_port(chat_id: str):
                 return TelegramChatOutbound(application.bot, chat_id=chat_id)
 
-            consumer = approval_relay.RelayConsumer(settings, channel="telegram", port_factory=make_tg_port)
+            consumer = RelayConsumer(settings, channel="telegram", port_factory=make_tg_port)
             application.bot_data["approval_relay_consumer"] = consumer
             consumer.start()
         except Exception:

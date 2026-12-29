@@ -13,10 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (package directory, forbidden module prefix, allowed (file, module) exceptions)
 LAYER_RULES = (
-    ("conveyor/browser", "personal_tools", {
-        ("conveyor/browser/browser_approvals_admin.py",
-         "personal_tools.browser_approval_scope"),
-    }),
+    ("conveyor/browser", "personal_tools", set()),
 )
 
 ALONE_MODULES = (
@@ -43,6 +40,12 @@ MOVED_MODULES = {
     "conveyor.browser.egress_host_rules": "conveyor.core.egress_host_rules",
     "conveyor.browser.egress_policy": "conveyor.core.egress_policy",
     "conveyor.web.web_push": "conveyor.core.web_push",
+    "conveyor.channels.feishu_text_api": "conveyor.core.feishu_text_api",
+    "conveyor.channels.approval_relay_db": "conveyor.core.approval_relay_db",
+    "conveyor.channels.approval_relay_notifiers": "conveyor.core.approval_relay_notifiers",
+    "conveyor.automation.routines_cron": "conveyor.core.routines_cron",
+    "conveyor.automation.routines_store": "conveyor.core.routines_store",
+    "conveyor.automation.routines_runs": "conveyor.core.routines_runs",
 }
 
 

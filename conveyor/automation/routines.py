@@ -17,7 +17,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from channel.types import InboundMessage, OutboundPort
-from conveyor.channels.feishu_text_api import send_text
+from conveyor.core.feishu_text_api import send_text
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.automation.routines_approvals import (
     DECISION_LABELS,
