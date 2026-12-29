@@ -67,13 +67,12 @@ class PiStream:
         with self._job.log_path.open("ab") as self._log.file:
             line: asyncio.Future[bytes] | None = None
             try:
-                # The limit is checked on every pass: a command that keeps printing is stopped too.
+                # Both are looked at on every pass, whether the command prints or is silent.
                 while not self._over_time():
+                    await self._send_pulse()
                     line = line or asyncio.ensure_future(process.stdout.readline())
-                    # Pi says nothing while a command is silent, so the pulse needs a timer.
                     tick = max(0.05, min(1.0, stream_signals.TOOL_PULSE_INTERVAL_SECONDS / 2.0))
                     if not (await asyncio.wait({line}, timeout=tick))[0]:
-                        await self._send_pulse()
                         continue
                     try:
                         raw = line.result()
@@ -149,8 +148,7 @@ class PiStream:
 
     async def _add_prose(self, piece: str) -> None:
         if ready := self._prose.feed(piece):
-            self._unstored.append(ready)
-            self._shown = (self._shown + ready)[-MAX_PI_PROGRESS_CHARS:]
+            self._keep_prose(ready)
             self._job.last_event = self._shown[-1200:]
         now = time.monotonic()
         if now - self._shown_at >= PROSE_INTERVAL_SECONDS:
@@ -165,7 +163,6 @@ class PiStream:
             self._shown = ""
             await self._progress(truncate(redact_text(parsed.progress), 1200))
         elif parsed.kind == "assistant.completed" and last_word:
-            self._shown = (self._shown + last_word)[-MAX_PI_PROGRESS_CHARS:]
             self._job.last_event = self._shown[-1200:]
             await self._on_progress(StreamedProse(f"{self._shown} ▍"))
         self._emit(parsed.kind, parsed.payload or {}, tool_call_id=parsed.tool_call_id)
@@ -174,6 +171,10 @@ class PiStream:
     async def _progress(self, line: str) -> None:
         self._job.last_event = line
         await self._on_progress(line)
+
+    def _keep_prose(self, text: str) -> None:
+        self._unstored.append(text)
+        self._shown = (self._shown + text)[-MAX_PI_PROGRESS_CHARS:]
 
     def _store_prose(self) -> None:
         """One stored event and one log record for all words since the last time."""
@@ -186,7 +187,7 @@ class PiStream:
     def _finish_prose(self) -> str:
         """Store everything, and return the last word: it was held back in case it was half a secret."""
         last_word = self._prose.flush()
-        self._unstored.append(last_word)
+        self._keep_prose(last_word)
         self._store_prose()
         return last_word
 

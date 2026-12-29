@@ -768,6 +768,29 @@ class PiBackendTests(unittest.TestCase):
             # Final message / result unaffected by the pulse.
             self.assertEqual(job.final_message_path.read_text(encoding="utf-8"), "done")
 
+    def test_a_command_that_keeps_printing_shows_its_seconds_too(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            printed = {"type": "tool_execution_update", "toolCallId": "call-1", "partialResult": {}}
+            backend.pi_bin = str(_write_fake_pi_timeline(
+                tmp, "fake-pi-printing", [self._TOOL_START, *[0.02, printed] * 30, self._TOOL_END, self._AGENT_END]))
+            job = self._tool_pulse_job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            with patch("runner.stream_signals.TOOL_PULSE_THRESHOLD_SECONDS", 0.1), patch(
+                "runner.stream_signals.TOOL_PULSE_INTERVAL_SECONDS", 0.1
+            ):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            pulses = [u for u in updates if re.fullmatch(r"\U0001f527 bash: sleep 30 \(\d+s\)\.\.\.", u)]
+            self.assertGreaterEqual(len(pulses), 2)
+            self.assertLessEqual(len(pulses), 12)
+
     def test_run_codex_attempt_no_pulse_for_fast_tool_call(self) -> None:
         """A tool call that completes immediately must not pulse."""
         with tempfile.TemporaryDirectory() as raw:
@@ -1254,8 +1277,10 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
             job = self._job(tmp, settings)
 
             from conveyor.agents.agent_events import emit_event
+            shown: list[str] = []
 
             async def on_progress(text: str) -> None:
+                shown.append(text)
                 if not isinstance(text, StreamedProse):
                     emit_event(settings, "assistant.delta", str(job.external_id), {"text": text})
 
@@ -1266,6 +1291,8 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
                 "".join(self._delta_rows(settings)),
                 "the config file." + THINKING_INDICATOR + "after",
             )
+            # The word that was held back is not lost from the live text.
+            self.assertEqual(shown[-1], "the config file.after ▍")
 
     def test_progress_text_is_a_streamed_prose_marker(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
