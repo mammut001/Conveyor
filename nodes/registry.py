@@ -19,6 +19,7 @@ import time
 from typing import Iterable, Mapping
 
 from conveyor.core.config import Settings
+from conveyor.core.env_flags import env_flag
 
 from nodes.types import (
     DESKTOP_DIRECT_CAPABILITIES,
@@ -74,12 +75,10 @@ COMPUTER_USE_MODE_ENV = "CONVEYOR_COMPUTER_USE_DEFAULT_MODE"
 def _is_desktop_enabled(settings: Settings | None = None, env: Mapping[str, str] | None = None) -> bool:
     """True when the desktop node should appear in the registry."""
     if env is not None:
-        raw = env.get(DESKTOP_ENABLE_ENV, "").strip().lower()
-        return raw in ("true", "1", "yes", "on")
+        return env_flag(DESKTOP_ENABLE_ENV, env=env)
     if settings is not None:
         return settings.conveyor_desktop_node_enabled
-    raw = os.environ.get(DESKTOP_ENABLE_ENV, "").strip().lower()
-    return raw in ("true", "1", "yes", "on")
+    return env_flag(DESKTOP_ENABLE_ENV)
 
 
 def _resolve_desktop_id(settings: Settings | None = None, env: Mapping[str, str] | None = None) -> str:
@@ -252,9 +251,7 @@ def computer_use_active(settings: Settings | None = None) -> bool:
     (``CONVEYOR_COMPUTER_USE_ENABLED``). Both must be honoured.
     """
     if settings is None:
-        return os.environ.get("CONVEYOR_COMPUTER_USE_ENABLED", "").strip().lower() in (
-            "true", "1", "yes", "on",
-        )
+        return env_flag("CONVEYOR_COMPUTER_USE_ENABLED")
     return bool(getattr(settings, "conveyor_computer_use_enabled", False))
 
 

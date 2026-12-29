@@ -1,0 +1,181 @@
+/* UX layer (chat). Loaded after the legacy layers (styles, v2, primary, takeover, workflows), so rules here win at equal specificity. */
+
+/* Conversation screen: one slim bar, the messages, one composer box.
+   Chat-only rules are scoped to .chat-panel-container / .agent-screen so the
+   任务 view keeps its own look. Markdown and code blocks are shared on purpose. */
+
+/* ---------- Conversation bar: picker + 新会话 + secondary views ---------- */
+
+.primary-interface .agent-screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.primary-interface .chat-conversation-picker {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.primary-interface .chat-picker { position: relative; flex: 0 1 auto; min-width: 0; max-width: 420px; }
+
+.primary-interface .chat-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.primary-interface .chat-picker-trigger:hover:not(:disabled) { border-color: #b9bfc8; background: #f9fafb; }
+.primary-interface .chat-picker-trigger:disabled { opacity: .6; cursor: not-allowed; }
+.primary-interface .chat-picker-trigger[aria-expanded="true"] { border-color: #b45539; }
+.primary-interface .chat-picker-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.primary-interface .chat-picker-chevron { flex: none; color: #646b78; }
+
+.primary-interface .chat-channel-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f2f4f7;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.primary-interface .chat-picker-menu,
+.primary-interface .chat-create-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 40;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(16, 24, 40, .12);
+}
+
+.primary-interface .chat-picker-menu {
+  left: 0;
+  display: grid;
+  gap: 2px;
+  min-width: max(100%, 260px);
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.primary-interface .chat-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #1f2328;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.primary-interface .chat-picker-option:hover,
+.primary-interface .chat-picker-option:focus-visible { background: #f5f6f7; outline: none; }
+.primary-interface .chat-picker-option:focus-visible { box-shadow: inset 0 0 0 2px #b45539; }
+.primary-interface .chat-picker-option.is-current { background: #fbf1ed; }
+.primary-interface .chat-picker-option-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.primary-interface .chat-picker-option-time { flex: none; color: #646b78; font-size: 12px; }
+.primary-interface .chat-picker-check { flex: none; color: #b45539; }
+
+.primary-interface .chat-new-conversation { position: relative; flex: none; }
+
+.primary-interface .chat-new-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.primary-interface .chat-new-button > span[aria-hidden="true"] { color: #b45539; font-weight: 600; }
+.primary-interface .chat-new-button:hover:not(:disabled) { border-color: #b9bfc8; background: #f9fafb; }
+.primary-interface .chat-new-button:disabled { opacity: .5; cursor: not-allowed; }
+
+.primary-interface .chat-create-popover {
+  left: 0;
+  display: grid;
+  gap: 8px;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  padding: 12px;
+}
+.primary-interface .chat-create-popover label { color: #646b78; font-size: 12px; }
+.primary-interface .chat-create-popover input {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  color: #1f2328;
+  font: inherit;
+  font-size: 14px;
+}
+.primary-interface .chat-create-popover input:focus { border-color: #b45539; outline: none; box-shadow: 0 0 0 3px rgba(189, 92, 64, .14); }
+.primary-interface .chat-create-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.primary-interface .chat-create-actions button,
+.primary-interface .chat-picker-error button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.primary-interface .chat-create-actions .chat-create-submit { border-color: #b45539; background: #b45539; color: #fff; font-weight: 600; }
+.primary-interface .chat-create-actions .chat-create-submit:hover:not(:disabled) { border-color: #a94c34; background: #a94c34; }
+
+.primary-interface .chat-picker-loading { color: #646b78; font-size: 13px; }
+.primary-interface .chat-picker-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: #b42318;
+  font-size: 13px;
+}
+
+.primary-interface :is(.chat-picker-trigger, .chat-new-button, .chat-create-actions button,
+  .chat-picker-error button):focus-visible {
+  outline: 2px solid #b45539;
+  outline-offset: 2px;
+}

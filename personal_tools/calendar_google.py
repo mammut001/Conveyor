@@ -47,10 +47,6 @@ def _resolve_now(tz: tzinfo = timezone.utc, now: datetime | None = None) -> date
     return now.astimezone(tz)
 
 
-def _now_rfc3339() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _today_start(tz: tzinfo = timezone.utc) -> datetime:
     now = datetime.now(tz)
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -258,35 +254,6 @@ def calendar_create(settings: Settings, arg: str) -> ToolResult:
         ))
     except Exception as exc:
         return ToolResult(ok=False, text=f"⚠️ 创建失败: {redact_text(str(exc))}")
-
-
-def calendar_create_preview(settings: Settings, arg: str) -> ToolResult:
-    """Preview a calendar event creation (for confirmation display)."""
-    parts = [p.strip() for p in arg.split("|")]
-    if len(parts) < 2:
-        return ToolResult(ok=False, text="⚠️ 参数不足")
-
-    title = parts[0]
-    time_str = parts[1]
-    desc_loc = parts[2] if len(parts) > 2 else ""
-
-    tz = _user_tz(settings)
-    start_dt, end_dt, parse_err = _parse_event_time(time_str, tz=tz)
-    if parse_err:
-        return ToolResult(ok=False, text=f"⚠️ {parse_err}")
-
-    lines = [
-        "📅 日程创建预览",
-        "",
-        f"标题: {title}",
-        f"时间: {start_dt.strftime('%Y-%m-%d %H:%M')} — {end_dt.strftime('%H:%M')}",
-    ]
-    if desc_loc:
-        lines.append(f"描述/地点: {desc_loc}")
-    lines.append("")
-    lines.append("确认后将创建到 Google Calendar")
-
-    return ToolResult(ok=True, text="\n".join(lines))
 
 
 # ---------------------------------------------------------------------------

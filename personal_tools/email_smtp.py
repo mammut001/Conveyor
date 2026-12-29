@@ -14,7 +14,7 @@ from email.utils import formatdate
 
 from conveyor.core.config import Settings
 from personal_tools.base import ToolResult
-from conveyor.core.redaction import redact_text, truncate
+from conveyor.core.redaction import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -42,21 +42,6 @@ def _check_config(settings: Settings) -> str | None:
     return None
 
 
-def build_email_preview(to: str, subject: str, body: str) -> str:
-    """Build a preview of the email for confirmation."""
-    lines = [
-        "📧 邮件发送预览",
-        "",
-        f"To: {to}",
-        f"Subject: {subject}",
-        f"Date: {formatdate(localtime=True)}",
-        "",
-        "Body:",
-        truncate(body, 500),
-    ]
-    return "\n".join(lines)
-
-
 def send_email(settings: Settings, to: str, subject: str, body: str) -> ToolResult:
     """Send a plain-text email via SMTP with STARTTLS.
 
@@ -67,9 +52,9 @@ def send_email(settings: Settings, to: str, subject: str, body: str) -> ToolResu
         return ToolResult(ok=False, text=f"⚠️ {err}")
 
     if getattr(settings, "outbound_allowlist", ""):
-        from conveyor.channels.outbound_draft_cards import _allowlist, _recipients
+        from conveyor.core.outbound_policy import check_allowlist, recipients_of
         try:
-            _allowlist(settings, _recipients(to, required=True))
+            check_allowlist(settings, recipients_of(to, required=True))
         except ValueError:
             return ToolResult(ok=False, text="⚠️ 收件人不在允许列表中")
 

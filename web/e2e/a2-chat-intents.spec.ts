@@ -192,7 +192,7 @@ async function setupMockServer(page: Page, options: { noChecksConfirmCard?: bool
         if (createdActionCard.used) {
           return json({ error: '这个操作已经处理过了，不能重复使用' }, 409)
         }
-        createdActionCard = { ...createdActionCard, used: true, outcome: '已准备在 todo-app 上设定定时任务' }
+        createdActionCard = { ...createdActionCard, used: true, outcome: '已填到输入框，确认后发送就开始' }
         return json({
           ok: true,
           card_id: createdActionCard.id,

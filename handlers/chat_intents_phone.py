@@ -44,6 +44,10 @@ def _session_id(msg: Any) -> str:
     return f"{getattr(msg, 'channel', '')}:{getattr(msg, 'chat_id', '')}"
 
 
+def _mirror(port: Any) -> bool:
+    return not getattr(port, "handles_transcript_directly", False)
+
+
 def _parse_choice(text: str) -> int | None:
     """「1」/「2」/… → zero-based index; anything else → ``None``."""
     raw = (text or "").strip()
@@ -133,12 +137,30 @@ async def maybe_handle(msg: Any, port: Any, settings: Any, text: str) -> bool:
         # Not a valid choice: drop the stale pending and let the message through.
 
     # 2. Same resolution as web chat (patterns → decider → cards).
-    handled, reply_text, card, _notice = await chat_intents.resolve_intent_turn(
+    handled, reply_text, card, notice = await chat_intents.resolve_intent_turn(
         settings, session_id, raw,
     )
+    # The notice is already recorded (six-hour limit, shared by every chat).
+    # Send it before the answer, including when this turn falls through.
+    if notice:
+        try:
+            await port.reply(msg, notice)
+        except Exception:
+            logger.exception("failed to send the intent decider notice")
     if not handled:
         return False
     await _render_card(msg, port, settings, session_id, reply_text, card)
+    from conveyor.agents.chat_session import record_side_turn
+
+    record_side_turn(
+        settings,
+        msg,
+        raw,
+        chat_intents.card_context_text(reply_text, card, msg.channel),
+        kind="action_card" if card is not None else "chat",
+        mirror_transcript=_mirror(port),
+        transcript_text=reply_text,
+    )
     return True
 
 
@@ -167,7 +189,9 @@ async def run_action(settings: Any, msg: Any, port: Any, action_id: str) -> None
         await port.reply(msg, "这不是发给你的操作，不能替你点。")
         return
 
-    status, resp = chat_intents.execute_action(None, settings, action_id)
+    status, resp = chat_intents.execute_action(
+        None, settings, action_id, msg=msg, mirror_transcript=_mirror(port),
+    )
     if status != HTTPStatus.OK:
         await port.reply(msg, str(resp.get("error") or "这个操作没成功，请稍后再试。"))
         return
@@ -192,7 +216,7 @@ async def _render_action_result(
     outcome = str(resp.get("outcome") or "已处理。")
     client_action = resp.get("client_action") or {}
     if isinstance(client_action, dict) and client_action.get("type") == "prefill_chat":
-        prefill = str(client_action.get("text") or "").strip()
-        await port.reply(msg, f"{outcome}\n把这句话补全再发给我：{prefill}")
+        from conveyor.agents.intents.actions import format_phone_prefill
+        await port.reply(msg, format_phone_prefill(str(client_action.get("text") or "")))
         return
     await port.reply(msg, outcome)

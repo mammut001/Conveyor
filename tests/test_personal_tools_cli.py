@@ -21,7 +21,9 @@ class PersonalToolsCliTests(unittest.TestCase):
     def test_confirmation_tools_are_refused_before_running(self) -> None:
         with mock.patch.object(registry, "execute_personal_tool") as execute:
             code, text = cli.run("reminders.cancel", "1", settings=object())
+        self.assertEqual(cli.ALLOWED_TOOLS, ("reminders.create", "reminders.list", "reminders.due"))
         self.assertEqual(code, 3)
+        self.assertIn("取消提醒", text)
         execute.assert_not_called()
         # Registry calls these READ / WRITE_SAFE, but they act outside Conveyor: refused.
         for tool in ("github.create_issue", "nightly.start", "browser.prepare_submit", "notes.add"):
@@ -35,15 +37,24 @@ class PersonalToolsCliTests(unittest.TestCase):
         self.assertEqual(cli.run("reminders.list", "", settings=settings)[0], 4)
 
     def test_reminder_is_created_for_the_owner(self) -> None:
+        from datetime import datetime, timedelta
         from personal_tools.store import PersonalToolsStore
         from tests.test_web_reminders_api import _settings
 
         with tempfile.TemporaryDirectory() as tmp:
             settings = _settings(Path(tmp))
+            owner = str(settings.telegram_allowed_user_id)
             code, text = cli.run("reminders.create", "明天早上8点 开会", settings=settings)
             self.assertEqual(code, 0, text)
-            rows = PersonalToolsStore(settings).list_reminders(str(settings.telegram_allowed_user_id), limit=10)
+            store = PersonalToolsStore(settings)
+            rows = store.list_reminders(owner, limit=10)
             self.assertEqual([r.text for r in rows], ["开会"])
+            row = rows[0]
+            self.assertEqual(row.channel, "telegram")
+            self.assertEqual(row.chat_id, owner)
+            due_dt = datetime.fromisoformat(row.due_at)
+            deliverable = store.list_due_deliverable_reminders(now=due_dt + timedelta(seconds=1))
+            self.assertEqual([r.id for r in deliverable], [row.id])
 
 
 if __name__ == "__main__":

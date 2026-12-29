@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
@@ -19,9 +20,9 @@ from scripts.harness_common import (
     check_systemd_active,
     latest_attempt_file,
     latest_final_file,
-    latest_job_dir,
     print_results,
 )
+from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
 from scripts.telegram_api import send_message
 
 
@@ -57,12 +58,49 @@ def check_runtime_dirs(settings) -> list[CheckResult]:
     return results
 
 
+_UNFINISHED_JOB_STATES = frozenset({"cancelled", "running", "queued", "interrupted"})
+# Same 90-minute threshold as scripts/job_audit.py --stale-minutes.
+_STALE_RUNNING_SECONDS = 90 * 60
+
+
+def _stale_running_jobs(candidates: list[Path]) -> list[str]:
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_STALE_RUNNING_SECONDS)
+    stale: list[tuple[datetime, str]] = []
+    for job_dir in candidates:
+        metadata = load_job_metadata(job_dir)
+        state = metadata_text(metadata, "state").strip().lower() if metadata else ""
+        if state != "running":
+            continue
+        started = job_sort_time(job_dir)
+        if started <= cutoff:
+            stale.append((started, job_dir.name))
+    return [name for _started, name in sorted(stale)]
+
+
+def _latest_finished_job_dir(candidates: list[Path]) -> Path | None:
+    for job_dir in sorted(candidates, key=job_sort_time, reverse=True):
+        metadata = load_job_metadata(job_dir)
+        state = metadata_text(metadata, "state").strip().lower() if metadata else ""
+        if state in _UNFINISHED_JOB_STATES:
+            continue
+        return job_dir
+    return None
+
+
 def check_latest_job(settings) -> list[CheckResult]:
-    job_dir = latest_job_dir(settings)
-    if not job_dir:
+    logs_root = settings.codex_task_root / "logs"
+    candidates = [path for path in logs_root.iterdir() if path.is_dir()] if logs_root.exists() else []
+    if not candidates:
         return [CheckResult("latest job", False, "no logs found")]
 
-    results = [CheckResult("latest job", True, str(job_dir))]
+    stale_running = _stale_running_jobs(candidates)
+    stale_checks = [CheckResult("stale running job", False, ", ".join(stale_running))] if stale_running else []
+
+    job_dir = _latest_finished_job_dir(candidates)
+    if not job_dir:
+        return [CheckResult("latest job", True, "no finished job to check"), *stale_checks]
+
+    results = [CheckResult("latest job", True, str(job_dir)), *stale_checks]
     attempt = latest_attempt_file(job_dir)
     final = latest_final_file(job_dir)
     if attempt:

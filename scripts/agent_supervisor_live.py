@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from dataclasses import replace
 import hashlib
 import importlib.util
@@ -47,6 +48,7 @@ if str(CONVEYOR_ROOT) not in sys.path:
 
 from conveyor.core.config import Settings
 from conveyor.agents import agent_supervisor as ags
+from conveyor.agents.supervisor.runtime import executors as runtime_executors
 from conveyor.core.redaction import redact_obj, redact_text
 from conveyor.core import subprocess_env
 
@@ -199,6 +201,28 @@ class ImplementationCounter:
             val = self.count
             self.count += 1
             return val
+
+
+@contextlib.contextmanager
+def executor_proxy(wrap: Any):
+    """Route every get_executor caller through ``wrap(name, executor)``.
+
+    The runtime flow calls ``runtime.executors.get_executor``; goals and the
+    service call ``ags.get_executor``. Replace both, and restore both on exit.
+    """
+    original = runtime_executors.get_executor
+    facade_original = ags.get_executor
+
+    def proxied(st: Any, name: str) -> Any:
+        return wrap(name, original(st, name))
+
+    ags.get_executor = proxied
+    runtime_executors.get_executor = proxied
+    try:
+        yield proxied
+    finally:
+        runtime_executors.get_executor = original
+        ags.get_executor = facade_original
 
 
 class FaultInjectionProxyExecutor:
@@ -756,34 +780,30 @@ async def run_live_flow(
 
     # 6. Hook get_executor with controlled fault-injection proxy
     counter = ImplementationCounter()
-    original_get_executor = ags.get_executor
 
-    def proxied_get_executor(st: Any, name: str) -> Any:
-        ex = original_get_executor(st, name)
+    def wrap_antigravity(name: str, ex: Any) -> Any:
         if str(name).strip().lower() == "antigravity":
             return FaultInjectionProxyExecutor(ex, counter)
         return ex
 
     flow_error: str | None = None
     final_task: dict[str, Any] = {}
-    ags.get_executor = proxied_get_executor
-    try:
-        final_task = await asyncio.wait_for(
-            ags.run_supervisor_flow(
-                settings,
-                task_id,
-                goal=goal,
-                worktree_path=worktree_path,
-                acceptance_criteria=acceptance_criteria,
-                max_repairs=args.repair_rounds,
-            ),
-            timeout=float(args.timeout),
-        )
-    except Exception as exc:
-        flow_error = f"{type(exc).__name__}: {exc}"
-        log.exception("Supervisor flow failed")
-    finally:
-        ags.get_executor = original_get_executor
+    with executor_proxy(wrap_antigravity):
+        try:
+            final_task = await asyncio.wait_for(
+                ags.run_supervisor_flow(
+                    settings,
+                    task_id,
+                    goal=goal,
+                    worktree_path=worktree_path,
+                    acceptance_criteria=acceptance_criteria,
+                    max_repairs=args.repair_rounds,
+                ),
+                timeout=float(args.timeout),
+            )
+        except Exception as exc:
+            flow_error = f"{type(exc).__name__}: {exc}"
+            log.exception("Supervisor flow failed")
 
     # 7. Post-flow verification
     validator_sha_after = hashlib.sha256(validator_path.read_bytes()).hexdigest()

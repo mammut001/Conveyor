@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -65,9 +66,9 @@ def _resolve_git_dir(repo_root: Path, value: str) -> Path:
 def _known_workspace_roots(self) -> set[Path]:
     """Repositories this installation works in: the configured workspace and
     each agent's project folder."""
-    from conveyor.agents import agents
+    from conveyor.core.agent_workspaces import workspace_roots
 
-    return {self.settings.codex_workspace_root.resolve()} | agents.workspace_roots(self.settings)
+    return {self.settings.codex_workspace_root.resolve()} | workspace_roots(self.settings)
 
 
 async def _validated_workspace(self, workspace: Path) -> Path:
@@ -179,14 +180,18 @@ def _persist_refinement_binding(self, job: Job, event_kind: str) -> None:
     queue_job_id = str(getattr(job, "external_id", "") or "")
     if queue_job_id:
         try:
-            from handlers.job_queue import get_job_queue
-            get_job_queue().bind_runtime_job(queue_job_id, job)
+            if job.persist_queue_binding is None:
+                # The queue shows where a job works from this record.
+                logging.getLogger("conveyor.worktree").warning(
+                    "Job %s has no queue binding; its worktree is not recorded", queue_job_id)
+            else:
+                job.persist_queue_binding(job)
         except Exception:
             # The SQLite chain row is already authoritative. Queue metadata is
             # observability only and should not invalidate a safe binding.
             pass
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 self.settings,
                 event_kind,
@@ -204,7 +209,6 @@ def _persist_refinement_binding(self, job: Job, event_kind: str) -> None:
 
 
 async def _create_worktree(self, job: Job) -> Path:
-    import logging
     from conveyor.core.refinement_store import RefinementStore
 
     logger = logging.getLogger("conveyor.worktree")
@@ -472,14 +476,64 @@ async def cleanup_job_worktree(self, job: Job) -> None:
     await self._remove_worktree(job.worktree_path)
 
 
+def _protected_worktree_paths(self, *, fail_on_scan_error: bool = False) -> set[Path]:
+    """Resolved worktree paths referenced by live jobs or recorded job metadata."""
+    protected_paths: set[Path] = set()
+
+    if hasattr(self, "_last_worktree_path"):
+        try:
+            last_wt = self._last_worktree_path()
+            if last_wt:
+                protected_paths.add(Path(last_wt).resolve())
+        except Exception:
+            pass
+    if getattr(self, "last_job", None) and getattr(self.last_job, "worktree_path", None):
+        protected_paths.add(Path(self.last_job.worktree_path).resolve())
+
+    if hasattr(self, "job_records"):
+        try:
+            records = self.job_records(10000)
+        except Exception:
+            if fail_on_scan_error:
+                raise
+            records = ()
+        for record in records:
+            # Any job whose metadata still exists may be awaiting
+            # /diff, /apply or /discard, so its worktree is referenced.
+            if record.worktree_path:
+                try:
+                    protected_paths.add(Path(record.worktree_path).resolve())
+                except OSError:
+                    pass
+
+    if getattr(self, "current_job", None) and getattr(self.current_job, "worktree_path", None):
+        protected_paths.add(Path(self.current_job.worktree_path).resolve())
+
+    return protected_paths
+
+
+def _open_refinement_store(self):
+    from conveyor.core.refinement_store import RefinementStore
+
+    return RefinementStore(self.settings)
+
+
+def _has_active_refinement(store, path: Path) -> bool:
+    """True when *path* has an active refinement chain or the lookup fails."""
+    if store is None:
+        return False
+    try:
+        return store.active_for_worktree(path) is not None
+    except Exception:
+        return True
+
+
 async def reconcile_orphans(
     self,
     *,
     dry_run: bool = False,
     ttl_seconds: int = 24 * 3600,
 ) -> dict:
-    import logging
-    from conveyor.core.refinement_store import RefinementStore
 
     logger = logging.getLogger("conveyor.worktree")
 
@@ -495,34 +549,11 @@ async def reconcile_orphans(
     if not worktrees_root.exists() or not worktrees_root.is_dir():
         return {"orphans": [], "removed": [], "dry_run": dry_run}
 
-    protected_paths: set[Path] = set()
-
-    if hasattr(self, "_last_worktree_path"):
-        try:
-            last_wt = self._last_worktree_path()
-            if last_wt:
-                protected_paths.add(Path(last_wt).resolve())
-        except Exception:
-            pass
-    if getattr(self, "last_job", None) and getattr(self.last_job, "worktree_path", None):
-        protected_paths.add(Path(self.last_job.worktree_path).resolve())
-
-    if hasattr(self, "job_records"):
-        try:
-            for record in self.job_records(10000):
-                # Any job whose metadata still exists may be awaiting
-                # /diff, /apply or /discard, so its worktree is referenced.
-                if record.worktree_path:
-                    protected_paths.add(Path(record.worktree_path).resolve())
-        except Exception:
-            pass
-
-    if getattr(self, "current_job", None) and getattr(self.current_job, "worktree_path", None):
-        protected_paths.add(Path(self.current_job.worktree_path).resolve())
+    protected_paths = _protected_worktree_paths(self)
 
     store = None
     try:
-        store = RefinementStore(self.settings)
+        store = _open_refinement_store(self)
     except Exception:
         pass
 
@@ -556,12 +587,8 @@ async def reconcile_orphans(
         if resolved_child in protected_paths or child in protected_paths:
             continue
 
-        if store is not None:
-            try:
-                if store.active_for_worktree(child) is not None:
-                    continue
-            except Exception:
-                continue
+        if _has_active_refinement(store, child):
+            continue
 
         try:
             mtime = child.stat().st_mtime
@@ -579,7 +606,7 @@ async def reconcile_orphans(
                 removed.append(str(child))
                 logger.info("Removed orphan worktree: %s", child)
                 try:
-                    from conveyor.agents.agent_events import emit_event
+                    from conveyor.core.agent_events import emit_event
                     emit_event(
                         self.settings,
                         "worktree.orphan_reconciled",

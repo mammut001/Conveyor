@@ -38,6 +38,7 @@ from channel.mentions import mentions, strip_mention  # noqa: E402
 from channel.telegram import inbound_from_update  # noqa: E402
 from channel.types import InboundMessage, ReplyContext  # noqa: E402
 from conveyor.core.config import load_settings  # noqa: E402
+import handlers.dispatch  # noqa: E402,F401  (registers handlers.dispatch)
 from handlers.context import (  # noqa: E402
     build_context_prompt,
     detect_context_intent,
@@ -127,8 +128,7 @@ class _Port:
 def _run_dispatch(msg: InboundMessage, *, evidence=("", "disabled")):
     """Dispatch ``msg`` with the job/memo/evidence edges captured."""
     import handlers.jobs as jobs_mod
-    # `handlers` re-exports the dispatch function under the submodule's
-    # name, so fetch the module itself from sys.modules.
+    # handlers.dispatch is imported at module top, so its submodule is loaded.
     dispatch_mod = sys.modules["handlers.dispatch"]
     import personal_tools.research as research_mod
     from runner import CodexRunner

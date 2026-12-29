@@ -130,7 +130,7 @@ export function HumanTakeoverPanel() {
     if (unavailable || unavailableRef.current) return
     let active = true
     const refresh = () => {
-      if (unavailableRef.current) return
+      if (unavailableRef.current || document.visibilityState !== 'visible') return
       void load().catch(reason => {
         if (active && !unavailableRef.current) {
           setError(reason instanceof Error ? reason.message : '无法读取人工接管状态')
@@ -140,7 +140,15 @@ export function HumanTakeoverPanel() {
     refresh()
     const intervalMs = status?.enabled === false ? 30_000 : 2_000
     const timer = window.setInterval(refresh, intervalMs)
-    return () => { active = false; window.clearInterval(timer) }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [load, status?.enabled, unavailable])
 
   if (unavailable || !status) return null

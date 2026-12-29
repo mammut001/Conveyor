@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from conveyor.core.transcript_store import TranscriptStore, session_identity
 
@@ -73,6 +74,54 @@ class TranscriptStoreTests(unittest.TestCase):
             operator_id="web-console", source_chat_id="s1",
         )
         self.assertEqual(self.store.list_sessions()[0]["last_message_kind"], "chat")
+
+    def test_last_messages_matches_last_message_on_one_connection(self) -> None:
+        # Same created_at: the later rowid wins. The later row has the smaller id,
+        # so ORDER BY id DESC would return the older row.
+        same = "2020-01-01T00:00:00.000000Z"
+        self.store.ensure_session("s-a")
+        self.store.ensure_session("s-b")
+        self.store.ensure_session("s-empty")
+        conn = self.store._connect()
+        try:
+            with conn:
+                conn.execute(
+                    """INSERT INTO session_messages
+                       (id, session_id, role, content, created_at)
+                       VALUES ('zzz', 's-a', 'user', 'first', ?)""",
+                    (same,),
+                )
+                conn.execute(
+                    """INSERT INTO session_messages
+                       (id, session_id, role, content, created_at, kind)
+                       VALUES ('aaa', 's-a', 'assistant', 'second', ?, 'chat')""",
+                    (same,),
+                )
+                conn.execute(
+                    """INSERT INTO session_messages
+                       (id, session_id, role, content, created_at)
+                       VALUES ('m1', 's-b', 'user', 'only', ?)""",
+                    (same,),
+                )
+        finally:
+            conn.close()
+
+        with mock.patch.object(
+            TranscriptStore, "_connect", autospec=True, side_effect=TranscriptStore._connect,
+        ) as connect:
+            found = self.store.last_messages(["s-b", "s-a", "missing", "s-empty", "s-a"])
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(list(found), ["s-b", "s-a", "missing", "s-empty"])
+        self.assertEqual(found["s-a"], self.store.last_message("s-a"))
+        self.assertEqual(
+            found["s-a"],
+            {"role": "assistant", "content": "second", "created_at": same, "kind": "chat"},
+        )
+        self.assertEqual(found["s-b"], self.store.last_message("s-b"))
+        self.assertEqual(found["s-b"]["content"], "only")
+        self.assertIsNone(found["missing"])
+        self.assertIsNone(found["s-empty"])
+        self.assertEqual(self.store.last_messages([]), {})
 
     def test_session_identity_is_channel_and_operator_namespaced(self) -> None:
         telegram = session_identity("telegram", "same", "operator")

@@ -186,7 +186,7 @@ def validate_skill_fields(
 
 def _audit(settings: Any, action: str, slug: str, *, body_size: int = 0, name_len: int = 0) -> None:
     try:
-        from handlers.tools.audit import audit_tool_event
+        from conveyor.core.tool_audit import audit_tool_event
         audit_tool_event(
             settings,
             operator_id="web-console",

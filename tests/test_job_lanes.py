@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from conveyor.agents import agents
+from conveyor.agents import agent_lanes
 from conveyor.core import job_lanes
 from conveyor.agents.agents import AgentStore
 from channel.types import InboundMessage
@@ -59,35 +60,121 @@ class Case(unittest.TestCase):
 
 class LaneTests(Case):
     def test_only_agents_with_their_own_folder_get_a_lane(self) -> None:
-        lane = lambda agent, channel="web": job_lanes.lane_for_chat(  # noqa: E731
+        lane = lambda agent, channel="web": agent_lanes.lane_for_chat(  # noqa: E731
             self.settings, channel, agents.chat_id_for(agent["id"]) if agent else "42")
         self.assertEqual(lane(self.a), self.a["id"])
         self.assertEqual(lane(self.b), self.b["id"])
         self.assertEqual(lane(self.plain), "default")           # shares the configured workspace
         self.assertEqual(lane(None, "telegram"), "default")
         one = _settings(self.root, agent_parallel_jobs=1)
-        self.assertEqual(job_lanes.lane_for_chat(one, "web", agents.chat_id_for(self.a["id"])), "default")
+        self.assertEqual(agent_lanes.lane_for_chat(one, "web", agents.chat_id_for(self.a["id"])), "default")
 
     def test_each_lane_has_its_own_runner(self) -> None:
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
         self.assertIsNot(mine, self.runner)
         self.assertEqual((mine.lane, self.runner.lane), (self.a["id"], "default"))
-        self.assertIs(job_lanes.runner_for_lane(self.runner, self.a["id"]), mine)       # stable
-        self.assertIs(job_lanes.runner_for_lane(mine, "default"), self.runner)           # from any lane
-        self.assertIs(job_lanes.runner_for_lane(mine, self.b["id"]), job_lanes.runner_for_lane(self.runner, self.b["id"]))
+        self.assertIs(agent_lanes.runner_for_lane(self.runner, self.a["id"]), mine)       # stable
+        self.assertIs(agent_lanes.runner_for_lane(mine, "default"), self.runner)           # from any lane
+        self.assertIs(agent_lanes.runner_for_lane(mine, self.b["id"]), agent_lanes.runner_for_lane(self.runner, self.b["id"]))
         self.assertEqual(set(job_lanes.lane_runners(mine)), {"default", self.a["id"], self.b["id"]})
 
     def test_a_test_double_stays_in_one_lane(self) -> None:
         double = mock.Mock()
-        self.assertIs(job_lanes.runner_for_lane(double, "default"), double)
-        self.assertIs(job_lanes.runner_for_lane(double, "x1"), double)
-        self.assertIs(job_lanes.runner_for_chat(double, mock.Mock(), "web", "agent-x1"), double)
+        self.assertIs(agent_lanes.runner_for_lane(double, "default"), double)
+        self.assertIs(agent_lanes.runner_for_lane(double, "x1"), double)
+        self.assertIs(agent_lanes.runner_for_chat(double, mock.Mock(), "web", "agent-x1"), double)
 
     def test_running_job_is_found_on_its_lane(self) -> None:
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
         mine.current_job = mock.Mock(external_id="q7")
         self.assertIs(job_lanes.runner_of_job(self.runner, "q7"), mine)
         self.assertIsNone(job_lanes.runner_of_job(self.runner, "q8"))
+
+
+class PiLaneTests(Case):
+    """Pi is the runner in production: the lane rules must not change under it."""
+
+    def test_folderless_agents_share_the_default_lane_under_pi(self) -> None:
+        from runner.pi_agent import PiBackend
+
+        other = self.store.create({"name": "NoFolder2"})
+        backend = PiBackend(self.settings)
+        queue = JobQueue(max_length=20)
+        queue.configure(self.settings, backend, recover=False)
+
+        async def run():
+            ids = {}
+            for name, agent in (("p1", self.plain), ("p2", other), ("a1", self.a)):
+                _, _, job = await queue.enqueue("run", name, self.msg(agent), _Port(), backend)
+                ids[name] = job.id
+            first = await queue.dequeue(require_idle=True)
+            second = await queue.dequeue(require_idle=True)
+            return ids, first.id, second.id
+
+        ids, first, second = asyncio.run(run())
+        self.assertEqual(first, ids["p1"])
+        self.assertEqual(second, ids["a1"])            # p2 waits: same default lane as p1
+
+
+class CommandLimitQueueTests(Case):
+    def test_a_stopped_command_frees_the_queue_for_the_next_job(self) -> None:
+        from runner.pi_agent import PiBackend
+        from runner.types import Job, JobMode, JobState
+
+        settings = _settings(self.root, agent_parallel_jobs=1, codex_timeout_seconds=5)
+        backend = PiBackend(settings)
+        script = self.root / "fake-pi"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'type': 'tool_execution_start', 'toolName': 'bash', 'toolCallId': 't1',"
+            " 'args': {'command': 'grep -rIl x /srv'}}), flush=True)\n"
+            "time.sleep(5)\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        backend.pi_bin = str(script)
+        queue = JobQueue(max_length=20)
+        queue.configure(settings, backend, recover=False)
+        started: list[str] = []
+
+        async def start(job):
+            started.append(job.id)
+
+        async def run():
+            _, _, a = await queue.enqueue("run", "a1", self.msg(self.a), _Port(), backend)
+            _, _, b = await queue.enqueue("run", "b1", self.msg(self.b), _Port(), backend)
+            queue.set_start_callback(start)
+            first = await queue.dequeue(require_idle=True)
+            self.assertIsNone(await queue.dequeue(require_idle=True))     # limit of 1
+            job = Job(
+                "job-a", JobMode.RUN, "p", "unused", state=JobState.RUNNING,
+                worktree_path=self.root, log_path=self.root / "a.log",
+                final_message_path=self.root / "a-final.txt",
+            )
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            await backend._run_codex_attempt(job, on_progress)
+            job.state = JobState.FAILED
+            await queue.on_job_completed(
+                job.id, queue_job_id=first.id, final_state="failed", error=job.error or None)
+            conn = queue._get_conn()
+            try:
+                state, error = conn.execute(
+                    "SELECT state, error FROM queued_jobs WHERE id = ?", (a.id,)).fetchone()
+            finally:
+                conn.close()
+            return a, b, state, error
+
+        with mock.patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2), \
+                mock.patch("runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
+            a, b, state, error = asyncio.run(run())
+        self.assertEqual(state, QueueJobState.FAILED.value)
+        self.assertIn("grep -rIl x /srv", error)
+        self.assertEqual(started, [b.id])
 
 
 class QueueTests(Case):
@@ -165,8 +252,8 @@ class RecordTests(Case):
     def test_each_runner_sees_its_own_lanes_jobs_as_last_and_running(self) -> None:
         self.write("20260101-000001-aaaaaaaa", None)                       # written before lanes existed
         self.write("20260101-000002-bbbbbbbb", self.a["id"], state="running")
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
-        other = job_lanes.runner_for_lane(self.runner, self.b["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
+        other = agent_lanes.runner_for_lane(self.runner, self.b["id"])
         self.assertEqual([r.id for r in mine.job_records(10, lane=mine.lane)], ["20260101-000002-bbbbbbbb"])
         self.assertEqual([r.id for r in self.runner.job_records(10, lane="default")], ["20260101-000001-aaaaaaaa"])
         self.assertEqual(other.job_records(10, lane=other.lane), [])
@@ -205,6 +292,14 @@ class FileLockGateTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn('async with async_gate("run"):', inspect.getsource(run._run_job))
         self.assertIn('async with async_gate("apply"):', inspect.getsource(jobs.apply_job))
+
+    def test_runner_file_lock_reexports_the_core_gate(self) -> None:
+        from conveyor.core import file_lock as core_file_lock
+        import runner.file_lock as runner_file_lock
+
+        # Separate gate dicts would let two coroutines into the same file lock.
+        self.assertIs(runner_file_lock.async_gate, core_file_lock.async_gate)
+        self.assertIs(runner_file_lock.file_lock, core_file_lock.file_lock)
 
 
 if __name__ == "__main__":

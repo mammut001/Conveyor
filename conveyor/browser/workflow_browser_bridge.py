@@ -212,7 +212,7 @@ def execute_workflow_browser_plan(
     Journal verification precedes the workflow checkpoint; a crash in between
     is recoverable without re-executing browser side effects.
     """
-    from conveyor.automation.durable_workflows import WorkflowConflict, WorkflowNotFound
+    from conveyor.core.workflow_errors import WorkflowConflict, WorkflowNotFound
     from conveyor.browser.workflow_browser_playwright import LocalPlaywrightBrowser, real_browser_enabled
 
     if type(browser) is not FixtureBrowser and type(browser) is not LocalPlaywrightBrowser:

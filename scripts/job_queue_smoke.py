@@ -31,7 +31,7 @@ TMP_DIR = tempfile.mkdtemp()
 os.environ["CODEX_MEMORY_ROOT"] = TMP_DIR
 
 from conveyor.core.config import load_settings  # noqa: E402
-from handlers import dispatch  # noqa: E402
+from handlers.dispatch import dispatch  # noqa: E402
 from handlers.job_queue import JobQueue, QueuedJob, QueueJobState, get_job_queue, reset_job_queue  # noqa: E402
 from channel.types import InboundMessage  # noqa: E402
 from runner import CodexRunner, JobState  # noqa: E402
@@ -478,7 +478,7 @@ def _check_queue_persistence_and_recovery():
                 return CheckResult("queue: persistence and recovery", False, "live owner's running job was interrupted")
             # Simulate the owning process exiting; only then reclaim the job.
             from unittest.mock import patch
-            with patch("handlers.job_queue._owner_alive", return_value=False):
+            with patch("handlers.queueing.ownership._owner_alive", return_value=False):
                 queue2.recover_and_load()
             recovered = asyncio.run(check_recovered_job())
             if recovered is None or recovered.state != QueueJobState.INTERRUPTED:

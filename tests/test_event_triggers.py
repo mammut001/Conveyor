@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from conveyor.automation import event_triggers as hooks
+from conveyor.core import event_hooks
 from personal_tools import hooks as hook_tools
 from conveyor.automation import routines
 from handlers.job_queue import JobQueue
@@ -68,7 +69,7 @@ class EventTriggerTests(unittest.TestCase):
         self.settings.webhooks_enabled = False
         self.settings.routines_enabled = True
         routines.init_db(self.settings)
-        con = hooks._db(self.settings)
+        con = event_hooks._db(self.settings)
         try:
             with con:
                 con.execute("DELETE FROM routine_hooks")
@@ -223,7 +224,7 @@ class EventTriggerTests(unittest.TestCase):
     def test_global_cap_across_multiple_hooks(self):
         _, first = self.create()
         _, second = self.create()
-        with patch.object(hooks, "MAX_GLOBAL", 2):
+        with patch.object(event_hooks, "MAX_GLOBAL", 2):
             self.assertEqual(hooks.reserve_delivery(self.settings, first["hook_id"], "one"), "ok")
             self.assertEqual(hooks.reserve_delivery(self.settings, second["hook_id"], "two"), "ok")
             self.assertEqual(hooks.reserve_delivery(self.settings, first["hook_id"], "three"), "rate")
@@ -316,7 +317,7 @@ class EventTriggerTests(unittest.TestCase):
 
     def test_existing_policy_table_migrates_mode(self):
         _, hook = self.create()
-        conn = hooks._db(self.settings)
+        conn = event_hooks._db(self.settings)
         try:
             with conn:
                 conn.execute("DROP TABLE routine_hook_policies")

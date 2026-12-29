@@ -15,6 +15,7 @@ from conveyor.agents import agent_context as ac
 from conveyor.agents.agents import AgentStore
 from channel.telegram import TelegramChatOutbound, inbound_from_update, split_chat_thread
 from conveyor.core.config import Settings
+from conveyor.core.config import load_operator_profile, load_settings
 from personal_tools.long_term_memory import allowed_for
 from telegram.error import BadRequest
 from conveyor.channels import telegram_topics
@@ -124,6 +125,131 @@ class TelegramTopicsTests(unittest.IsolatedAsyncioTestCase):
                 patch("conveyor.entrypoints.bot.execute_confirmed", fake_execute), patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
             await bot.tool_callback(update, SimpleNamespace())
         self.assertEqual(seen, {"chat_id": "-100998877:topic:42", "token": "tok123"})
+
+    def _bot(self):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USER_ID": "1001"}):
+            from conveyor.entrypoints import bot
+        return bot
+
+    async def test_deep_button_in_bound_topic_uses_the_topic_session(self) -> None:
+        bot = self._bot()
+        telegram_topics.bind_topic(self.settings, chat_id=-100998877, thread_id=42,
+                                   operator="1001", agent_id=self.finance["id"])
+        update = self._fake_update("", thread_id=42)
+        update.callback_query = SimpleNamespace(data="deep", answer=AsyncMock(), message=update.effective_message)
+        dispatch = AsyncMock()
+        with patch("conveyor.entrypoints.bot.settings", self.settings), patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot.dispatch", dispatch), patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+            await bot.deep_callback(update, SimpleNamespace())
+        inbound = dispatch.await_args.args[0]
+        self.assertEqual((inbound.chat_id, inbound.text), ("-100998877:topic:42", "/deep"))
+
+    async def test_fix_and_memo_keep_newlines_and_indentation(self) -> None:
+        bot = self._bot()
+        body = "change foo\n    indented:\n      x = 1"
+        for handler, command, expected in (
+            (bot.fix_cmd, "/fix@ConveyorBot", "/fix " + body),
+            (bot.run_cmd, "/run", "/run " + body),
+            (bot.memo_cmd, "/memo", "记 " + body),
+        ):
+            update = self._fake_update(f"{command} {body}", thread_id=None, is_topic_message=False)
+            dispatch = AsyncMock()
+            with self.subTest(command=command), patch("conveyor.entrypoints.bot.settings", self.settings), \
+                    patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                    patch("conveyor.entrypoints.bot.dispatch", dispatch), patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+                # context.args is what the old code joined; it holds no newlines.
+                await handler(update, SimpleNamespace(args=body.split()))
+                self.assertEqual(dispatch.await_args.args[0].text, expected)
+
+    async def test_skip_saves_the_default_profile_so_messages_dispatch(self) -> None:
+        bot = self._bot()
+        replies = []
+
+        async def fake_reply(_update, text, **_k):
+            replies.append(text)
+
+        update = self._fake_update("/skip", chat_type="private", is_forum=False, is_topic_message=False, thread_id=None)
+        dispatch = AsyncMock()
+        with patch("conveyor.entrypoints.bot.settings", self.settings), patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot._reply", fake_reply), patch("conveyor.entrypoints.bot.dispatch", dispatch), \
+                patch("conveyor.entrypoints.bot.make_outbound", lambda u: None):
+            await bot.onboard_cancel(update, SimpleNamespace(user_data={}))
+            update.effective_message.text = "你好"
+            await bot.text_cmd(update, SimpleNamespace())
+        self.assertEqual(replies, ["Onboarding 取消。继续用 .env 默认值。"])
+        dispatch.assert_awaited_once()
+        self.assertEqual(dispatch.await_args.args[0].text, "你好")
+
+    async def test_skip_leaves_env_authoritative(self) -> None:
+        bot = self._bot()
+        update = self._fake_update("/skip", chat_type="private", is_forum=False, is_topic_message=False, thread_id=None)
+        env = {
+            "TELEGRAM_BOT_TOKEN": "test-token",
+            "TELEGRAM_ALLOWED_USER_ID": "12345",
+            "CODEX_WORKSPACE_ROOT": str(self.settings.codex_workspace_root),
+            "CODEX_TASK_ROOT": str(self.settings.codex_task_root),
+            "CODEX_MEMORY_ROOT": str(self.settings.codex_memory_root),
+            "OPERATOR_STYLE": "terse",
+        }
+        with patch("conveyor.entrypoints.bot.settings", self.settings), \
+                patch("conveyor.entrypoints.bot._guard", AsyncMock(return_value=True)), \
+                patch("conveyor.entrypoints.bot._reply", AsyncMock()), \
+                patch.dict(os.environ, env):
+            await bot.onboard_cancel(update, SimpleNamespace(user_data={}))
+            # /skip must not freeze the .env values it saw into operator.json.
+            self.assertEqual(load_operator_profile(self.settings.codex_memory_root), {})
+            os.environ["OPERATOR_STYLE"] = "detailed"
+            self.assertEqual(load_settings("/nonexistent").operator_style, "detailed")
+
+    async def test_multi_line_memo_stays_one_bullet(self) -> None:
+        """/memo keeps its newlines, but MEMORY.md is line-based: the note
+        must land as a single bullet, dedup, and move whole."""
+        from handlers.memo import handle_memo
+        from runner import CodexRunner
+        from tests.test_computer_dispatch import FakePort, _msg
+
+        body = "部署步骤\n先停服务\n## 注意\n再重启"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        worktree = Path(tmp.name) / "wt"
+        worktree.mkdir()
+        runner = CodexRunner(replace(
+            self.settings,
+            codex_task_root=Path(tmp.name) / "tasks",
+            codex_workspace_root=Path(tmp.name) / "ws",
+        ))
+
+        async def fake_classify(_text: str) -> str:
+            return "unfiled"
+
+        replies: list[str] = []
+        port = FakePort()
+
+        async def collect(_msg, text):
+            replies.append(text)
+            return "ph"
+
+        port.reply = collect
+        with patch.object(runner, "_ensure_today_worktree", AsyncMock(return_value=worktree)), \
+                patch.object(runner, "classify_memo", fake_classify):
+            await handle_memo(_msg(""), port, runner, text=f"记 {body}")
+            await handle_memo(_msg(""), port, runner, text=f"记 {body}")
+            await handle_memo(_msg(""), port, runner, text="记 另一条")
+        memory = (worktree / "MEMORY.md").read_text(encoding="utf-8")
+        self.assertTrue(replies[1].startswith("已存在"), replies)
+        self.assertEqual(memory.count("- 部署步骤"), 1, memory)
+        # A pasted "## " line stays inside the bullet, not a heading.
+        self.assertNotIn("\n## 注意", memory)
+        self.assertIn("再重启", runner._extract_section(memory, "unfiled"))
+
+        async def to_convention(text: str) -> str:
+            return "convention" if "部署" in text else "unfiled"
+
+        with patch.object(runner, "classify_memo", to_convention):
+            moved, count = await runner.reclassify_unfiled(memory)
+        self.assertEqual(count, 1)
+        self.assertIn("## convention\n- 部署步骤 先停服务 ## 注意 再重启", moved)
+        self.assertNotIn("先停服务", moved.split("## unfiled")[1])
 
     async def test_topics_bind_ignores_a_reply_thread_outside_a_forum_topic(self) -> None:
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USER_ID": "1001"}):
@@ -478,6 +604,109 @@ class TelegramTopicsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["ok"])
         self.assertIn("竖排话题栏", res["text"])
         self.assertIn("Finance", res["text"])
+
+
+class TelegramChatOutboundEditProgressTests(unittest.IsolatedAsyncioTestCase):
+    def _msg(self, chat_id: str = "-100998877:topic:102"):
+        from channel.types import InboundMessage
+        return InboundMessage(
+            channel="telegram",
+            operator_id="1001",
+            chat_id=chat_id,
+            message_id="1",
+            text="hi",
+        )
+
+    async def test_edit_progress_targets_split_chat_and_message(self) -> None:
+        from conveyor.core.redaction import truncate
+        long_text = "a" * 5000
+        bot = SimpleNamespace(edit_message_text=AsyncMock(return_value=True))
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        ok = await port.edit_progress(self._msg(), "42", long_text)
+        self.assertTrue(ok)
+        bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text=truncate(long_text),
+            disable_web_page_preview=True,
+        )
+
+        plain_bot = SimpleNamespace(edit_message_text=AsyncMock(return_value=True))
+        plain_port = TelegramChatOutbound(plain_bot, "1001")
+        ok_plain = await plain_port.edit_progress(self._msg("1001"), "9", "updated")
+        self.assertTrue(ok_plain)
+        plain_bot.edit_message_text.assert_awaited_once_with(
+            chat_id=1001,
+            message_id=9,
+            text="updated",
+            disable_web_page_preview=True,
+        )
+
+    async def test_edit_progress_treats_not_modified_as_success(self) -> None:
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message is not modified"))
+        )
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        ok = await port.edit_progress(self._msg(), "42", "same text")
+        self.assertTrue(ok)
+        bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text="same text",
+            disable_web_page_preview=True,
+        )
+
+    async def test_edit_progress_returns_false_on_error_and_bad_placeholder(self) -> None:
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message to edit not found"))
+        )
+        port = TelegramChatOutbound(bot, "-100998877:topic:102")
+        self.assertFalse(await port.edit_progress(self._msg(), "42", "text"))
+        bot.edit_message_text.assert_awaited_once()
+
+        bot.edit_message_text.reset_mock()
+        self.assertFalse(await port.edit_progress(self._msg(), "", "text"))
+        self.assertFalse(await port.edit_progress(self._msg(), "not-a-number", "text"))
+        bot.edit_message_text.assert_not_awaited()
+
+    async def test_deliver_final_shows_answer_once_on_edit_success_and_failure(self) -> None:
+        from handlers.chat import _deliver_final
+        msg = self._msg()
+        answer = "Final answer"
+
+        ok_bot = SimpleNamespace(
+            edit_message_text=AsyncMock(return_value=True),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)),
+        )
+        ok_port = TelegramChatOutbound(ok_bot, "-100998877:topic:102")
+        delivered = await _deliver_final(ok_port, msg, "42", answer)
+        if not delivered:
+            await ok_port.send_new(msg, answer)
+        self.assertTrue(delivered)
+        ok_bot.edit_message_text.assert_awaited_once_with(
+            chat_id=-100998877,
+            message_id=42,
+            text=answer,
+            disable_web_page_preview=True,
+        )
+        ok_bot.send_message.assert_not_awaited()
+
+        fail_bot = SimpleNamespace(
+            edit_message_text=AsyncMock(side_effect=BadRequest("Message to edit not found")),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)),
+        )
+        fail_port = TelegramChatOutbound(fail_bot, "-100998877:topic:102")
+        delivered = await _deliver_final(fail_port, msg, "42", answer)
+        if not delivered:
+            await fail_port.send_new(msg, answer)
+        self.assertFalse(delivered)
+        fail_bot.edit_message_text.assert_awaited_once()
+        fail_bot.send_message.assert_awaited_once_with(
+            chat_id=-100998877,
+            text=answer,
+            disable_web_page_preview=True,
+            message_thread_id=102,
+        )
 
 
 if __name__ == "__main__":

@@ -90,15 +90,16 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _make_repo_and_worktree(tmp: Path) -> tuple[Path, Path, str]:
+    from tests.git_repo_template import init_repo
+
     repo = tmp / "repo"
-    repo.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo)
-    _git("config", "user.email", "pi-exec@test.local", cwd=repo)
-    _git("config", "user.name", "PiExec", cwd=repo)
-    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git("add", "app.py", cwd=repo)
-    _git("commit", "-qm", "initial", cwd=repo)
-    head = _git("rev-parse", "HEAD", cwd=repo)
+    head = init_repo(
+        repo,
+        {"app.py": "VALUE = 1\n"},
+        "initial",
+        user_name="PiExec",
+        user_email="pi-exec@test.local",
+    )
     wt = tmp / "wt"
     _git("worktree", "add", "--detach", str(wt), head, cwd=repo)
     return repo, wt, head
@@ -578,7 +579,7 @@ while True:
         task = ags.create_task(self.settings, goal="analyze", repo_path=str(self.repo),
                                worktree_path=str(self.wt), base_sha=self.head)
         ags.dispatch_task(self.settings, task["id"], worktree_path=str(self.wt))
-        with patch.object(ags, "PI_RAW_STDOUT_LIMIT", 256 * 1024):
+        with patch("conveyor.agents.supervisor.runtime.spawn.PI_RAW_STDOUT_LIMIT", 256 * 1024):
             with patch.dict(os.environ, _clean_env(CONVEYOR_PI_BIN=str(fake_pi)), clear=True):
                 result = asyncio.run(PiExecutor(self.settings).run(
                     role=ANALYST, prompt="analyze", worktree_path=str(self.wt),
@@ -731,7 +732,7 @@ else:
                 return ags.ExecutionResult(success=True, output="a ok")
 
             ex = PiExecutor(self.settings)
-            with patch.object(ags, "_spawn_cli", fake_spawn):
+            with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", fake_spawn):
                 return await asyncio.wait_for(asyncio.gather(
                     ex.run(role=IMPLEMENTER, prompt="run-a", worktree_path=str(self.wt),
                            timeout_seconds=30),
@@ -758,7 +759,7 @@ else:
                 success=False, error="Request timed out.", evidence={"meta": {}}
             )
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=fake_spawn):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=fake_spawn):
             with patch.dict(os.environ, {"CONVEYOR_PI_TRANSIENT_RETRY_DELAY": "0"}):
                 result = asyncio.run(PiExecutor(self.settings).run(
                     role=IMPLEMENTER, prompt="do something", worktree_path=str(self.wt),
@@ -773,7 +774,7 @@ else:
                 success=False, error="Request timed out.", evidence={"meta": {}}
             )
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=fake_spawn):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=fake_spawn):
             with patch.dict(os.environ, {"CONVEYOR_PI_TRANSIENT_RETRY_DELAY": "0"}):
                 result = asyncio.run(PiExecutor(self.settings).run(
                     role=IMPLEMENTER, prompt="do something", worktree_path=str(self.wt),
@@ -792,9 +793,9 @@ else:
                                            evidence={"meta": {"error": "503 Service Unavailable"}})
             return ags.ExecutionResult(success=True, output="ok")
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=fake_spawn):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=fake_spawn):
             with patch.dict(os.environ, {"CONVEYOR_PI_TRANSIENT_RETRY_DELAY": "not-a-number"}), \
-                    patch("conveyor.agents.agent_supervisor.asyncio.sleep") as fake_sleep:
+                    patch("conveyor.agents.supervisor.runtime.executors.asyncio.sleep") as fake_sleep:
                 async def no_wait(_s):
                     return None
                 fake_sleep.side_effect = no_wait
@@ -809,7 +810,7 @@ else:
         async def fake_spawn(settings, *, role, prompt, **kw):
             return ags.ExecutionResult(success=False, error="Request timed out.", evidence={"meta": {}})
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=fake_spawn):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=fake_spawn):
             with patch.dict(os.environ, {"CONVEYOR_PI_TRANSIENT_RETRY_DELAY": "0"}):
                 result = asyncio.run(PiExecutor(self.settings).run(
                     role=IMPLEMENTER, prompt="do something", worktree_path=str(self.wt),
@@ -829,7 +830,7 @@ else:
             calls += 1
             return await fake_spawn(*args, **kw)
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=side_effect):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=side_effect):
             result = asyncio.run(PiExecutor(self.settings).run(
                 role=IMPLEMENTER, prompt="do something", worktree_path=str(self.wt),
                 timeout_seconds=30))
@@ -848,7 +849,7 @@ else:
             calls += 1
             return await fake_spawn(*args, **kw)
 
-        with patch("conveyor.agents.agent_supervisor._spawn_cli", side_effect=side_effect):
+        with patch("conveyor.agents.supervisor.runtime.spawn._spawn_cli", side_effect=side_effect):
             result = asyncio.run(PiExecutor(self.settings).run(
                 role=IMPLEMENTER, prompt="do something", worktree_path=str(self.wt),
                 timeout_seconds=30))

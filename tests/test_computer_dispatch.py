@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import tempfile
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -196,3 +196,51 @@ class ComputerDispatchTest(unittest.IsolatedAsyncioTestCase):
         reply = "\n".join(port.replies)
         self.assertIn("受限关键词", reply)
         self.assertNotIn("确认执行", reply)
+
+    async def test_human_takeover_stops_single_action_without_a_running_task(self) -> None:
+        from conveyor.desktop.desktop_computer_requests import get_active_task, list_recent_computer_tasks
+        from conveyor.desktop.human_takeover import HumanTakeoverStore
+        from handlers.tools.computer_tools import exec_computer_action
+
+        settings = replace(
+            _settings(self.root, always_direct=True),
+            conveyor_computer_backend="fake",
+        )
+        HumanTakeoverStore(settings).start(reason="operator_requested", ttl_seconds=300)
+        text = await exec_computer_action(settings, '{"action":"click","x":1,"y":2}')
+        self.assertIn("人工接管", text)
+        self.assertIn("控制桌面", text)
+        self.assertNotIn("KeyError", text)
+        self.assertIsNone(get_active_task(settings))
+        tasks = list_recent_computer_tasks(settings, limit=5)
+        self.assertTrue(tasks)
+        self.assertTrue(all(task.get("status") != "running" for task in tasks))
+
+    async def test_failed_step_is_not_reported_done(self) -> None:
+        from conveyor.desktop.desktop_computer_requests import list_recent_computer_tasks
+        from handlers.tools.computer_tools import exec_computer_action
+
+        class FailedBackend:
+            async def execute_step(self, settings, task_id, step_id, action):
+                return {"result_ok": False, "error": "target_app_not_found"}
+
+        settings = replace(
+            _settings(self.root, always_direct=True),
+            conveyor_computer_backend="fake",
+        )
+        with patch(
+            "conveyor.desktop.desktop_computer_loop.build_backend",
+            return_value=FailedBackend(),
+        ):
+            text = await exec_computer_action(settings, '{"action":"click","x":10,"y":20}')
+        self.assertNotIn("动作已执行", text)
+        self.assertIn("失败", text)
+        self.assertIn("target_app_not_found", text)
+        tasks = list_recent_computer_tasks(settings, limit=5)
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "error")
+        self.assertNotEqual(tasks[0]["status"], "done")
+        trajectory = tasks[0].get("trajectory") or []
+        self.assertTrue(trajectory)
+        self.assertFalse(trajectory[-1].get("result_ok"))
+        self.assertEqual(trajectory[-1].get("error"), "target_app_not_found")

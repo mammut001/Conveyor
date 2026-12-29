@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from channel.types import InboundMessage
+from conveyor.agents.agent_conversations import refinement_id
 from handlers.job_queue import JobQueue
 from conveyor.core.refinement_store import (
     APPLIED,
@@ -57,14 +58,10 @@ class MultiTurnRefinementTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
+        from tests.git_repo_template import init_repo
+
         self.repo = root / "repo"
-        self.repo.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.repo, check=True)
-        subprocess.run(["git", "config", "user.name", "Conveyor Test"], cwd=self.repo, check=True)
-        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
-        subprocess.run(["git", "add", "README.md"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-m", "base"], cwd=self.repo, check=True, capture_output=True)
+        init_repo(self.repo, {"README.md": "base\n"}, "base", user_name="Conveyor Test")
         self.settings = SimpleNamespace(
             codex_workspace_root=self.repo.resolve(),
             codex_task_root=(root / "tasks").resolve(),
@@ -235,6 +232,37 @@ class MultiTurnRefinementTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_queue_row_records_the_worktree_the_runner_created(self):
+        """The row is what tells a restarted process which folder a job owns."""
+        import json
+        queue = JobQueue()
+        queue.configure(self.settings, self.runner, recover=False)
+        msg = InboundMessage(
+            channel="web", operator_id="operator", chat_id="bound-chat",
+            message_id="m1", text="first", chat_type="p2p",
+        )
+
+        async def prepare():
+            _, _, queued = await queue.enqueue("fix", "first", msg, FakePort(), self.runner)
+            await queue.dequeue(require_idle=True)
+            return queued
+
+        queued = asyncio.run(prepare())
+        runtime = self._job("runtime-bound")
+        queue.bind_runtime_job(queued.id, runtime)
+
+        def recorded():
+            conn = queue._get_conn()
+            try:
+                row = conn.execute("SELECT metadata_json FROM queued_jobs WHERE id = ?", (queued.id,)).fetchone()
+                return json.loads(row[0]).get("worktree_path")
+            finally:
+                conn.close()
+
+        self.assertIsNone(recorded())
+        path = asyncio.run(self.runner._create_worktree(runtime))
+        self.assertEqual(recorded(), str(path))
+
     def test_stale_queued_refinement_fails_closed_instead_of_creating_new_worktree(self):
         queue = JobQueue()
         queue.configure(self.settings, self.runner, recover=False)
@@ -277,14 +305,10 @@ class MultiTurnRefinementTests(unittest.TestCase):
             asyncio.run(self.runner._validate_reuse_worktree(outside))
 
     def test_registered_worktree_from_other_repo_is_rejected(self):
+        from tests.git_repo_template import init_repo
+
         other = Path(self.temp.name) / "other-repo"
-        other.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=other, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=other, check=True)
-        subprocess.run(["git", "config", "user.name", "Conveyor Test"], cwd=other, check=True)
-        (other / "x.txt").write_text("x\n", encoding="utf-8")
-        subprocess.run(["git", "add", "x.txt"], cwd=other, check=True)
-        subprocess.run(["git", "commit", "-m", "base"], cwd=other, check=True, capture_output=True)
+        init_repo(other, {"x.txt": "x\n"}, "base", user_name="Conveyor Test")
         injected = self.settings.codex_task_root / "worktrees" / "other"
         subprocess.run(
             ["git", "worktree", "add", "--detach", str(injected), "HEAD"],
@@ -321,9 +345,9 @@ class MultiTurnRefinementTests(unittest.TestCase):
             channel="web", operator_id="operator", chat_id="chat-a",
             message_id="m3", text="为什么你刚才这么改？", chat_type="p2p",
         )
-        self.assertTrue(should_route_refinement(self.settings, active_msg))
-        self.assertFalse(should_route_refinement(self.settings, other_msg))
-        self.assertFalse(should_route_refinement(self.settings, question))
+        self.assertTrue(should_route_refinement(self.settings, active_msg, refinement_id))
+        self.assertFalse(should_route_refinement(self.settings, other_msg, refinement_id))
+        self.assertFalse(should_route_refinement(self.settings, question, refinement_id))
 
     def test_stable_session_identity_separates_channel_operator_and_chat(self):
         base = stable_session_id("web", "same", "operator-a")

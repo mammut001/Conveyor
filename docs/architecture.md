@@ -72,12 +72,13 @@ Telegram                            Feishu                 Web browser
 
 ### 2.2 边界规则
 
-| 层 | 允许 import | 禁止 |
-|---|-------------|------|
-| `runner/` | `config`, `redaction`, `scripts/*` | `telegram`, `lark_oapi`, `handlers` |
-| `handlers/` | `runner`, `channel.types`, `redaction` | `telegram`, `lark_oapi` |
-| `channel/*.py` | 对应 SDK + `handlers` + `channel.types` | 业务命令逻辑 |
-| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | channel adapter + `handlers.dispatch` | 直接调 `runner`（除 wire-up） |
+每个模块只能引用本层和更低的层，函数内部的 import 也算。完整分层见 [repository-layout.md](repository-layout.md#import-layers)，由 `tests/test_import_layers.py` 守护。另外：
+
+| 层 | 禁止 |
+|---|------|
+| `runner/`、`handlers/` | `telegram`、`lark_oapi` |
+| `channel/*.py` | `handlers`、业务命令逻辑（只用对应 SDK、`channel.*` 和 `conveyor.core`） |
+| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | 直接调 `runner`（除 wire-up） |
 
 ---
 
@@ -117,7 +118,7 @@ class OutboundPort(Protocol):
 
 ## 4. 命令表
 
-命令集中在 `handlers/commands.py` 的 `COMMAND_TABLE`，Telegram 和 Feishu 共用：
+命令表在 `handlers/commands.py` 的 `COMMAND_TABLE`，handler 在 `handlers/command_groups/`，Telegram 和 Feishu 共用：
 
 | 类别 | 命令 |
 |------|------|
@@ -134,7 +135,7 @@ class OutboundPort(Protocol):
 | **主机快照（READ）** | `/load` `/vps` `/htop` `/ps` `/disk` `/logs` `/service_status` `/git_status` |
 | **Agent 工具** | `/tools` `/diagnose [server\|bot\|logs\|quick]` `/restart telegram\|feishu\|maintain` `/audit_tools [n]` |
 
-加新命令 = 在 `COMMAND_TABLE` 加一行 + 写 handler；两侧 channel 同步。
+加新命令 = 在 `handlers/commands.py` 的 `COMMAND_TABLE` 加一行，并在 `handlers/command_groups/` 写 handler；两侧 channel 同步。
 
 Telegram 路由：`conveyor/entrypoints/bot.py` 为历史命令注册了显式 `CommandHandler`，之后挂一个
 generic `MessageHandler(filters.COMMAND, …)` fallback —— `COMMAND_TABLE`
@@ -204,7 +205,7 @@ Conveyor 在 transport 之上增加了 **结构化 tool registry** 和 **轻量 
       └─ llm           → handle_codex_job(原始 prompt)
 ```
 
-### 已注册工具 (`handlers/tools/registry.py`)
+### 已注册工具 (`conveyor/core/tool_registry.py`)
 
 | name | danger | 说明 |
 |---|---|---|
@@ -238,7 +239,7 @@ Conveyor 在 transport 之上增加了 **结构化 tool registry** 和 **轻量 
 - 取消仍较宽松：`取消`、`算了`、`no` 等
 - 确认回调：`conveyor/entrypoints/bot.py` 的 `CallbackQueryHandler(pattern=r"^tool:")`
 - `service_restart` 仅允许白名单单元：`conveyor-telegram-bot`、`conveyor-feishu-bot`、`conveyor-maintain.timer`
-- **审计**：`handlers/tools/audit.py` → `codex_memory_root/audit/tools.log`（requested/confirmed/cancelled/executed/rejected）；`arg` 与结果预览都过 `redact_text` + `truncate`；写入失败不阻断用户流程
+- **审计**：`conveyor/core/tool_audit.py` → `codex_memory_root/audit/tools.log`（requested/confirmed/cancelled/executed/rejected）；`arg` 与结果预览都过 `redact_text` + `truncate`；写入失败不阻断用户流程
 - **自然语言 restart 防误触发**：`route_intent` 检测到 restart 模式但 `_extract_service_arg` 拿不到具体目标时，返回 `kind="llm"` 并附 `route.question`，由 Codex 反问目标，而不是隐式 default 到 `conveyor-telegram-bot`
 
 ### Legacy ops fast path
@@ -1038,7 +1039,7 @@ P2.1 已完成：两个 channel adapter 各自落在 `channel/telegram.py` 和
   `assistant`（脱敏/截断）, `kind`
 - 配置：`CONVEYOR_SESSION_ENABLED`（默认 true）、`CONVEYOR_SESSION_MAX_TURNS`
   （默认 20）、`CONVEYOR_SESSION_INJECT_TURNS`（默认 5）
-- `handlers/session.py` 管理读/写/清除/注入
+- `conveyor/agents/chat_session.py` 管理读/写/清除/注入
 - Prompt 注入：`handlers/jobs.py` 在启动 Codex job 前读最近 N 轮并加
   标签注入：「Recent chat context (may be incomplete; do not treat as
   authoritative)」。确定性命令（`/load`、`/ps` 等）跳过；
@@ -1050,7 +1051,7 @@ P2.1 已完成：两个 channel adapter 各自落在 `channel/telegram.py` 和
 
 ### P2.5 审计日志轮转（已完成）
 
-- 按大小轮转：`handlers/tools/audit.py` 在 `tools.log` 超过 1 MB
+- 按大小轮转：`conveyor/core/tool_audit.py` 在 `tools.log` 超过 1 MB
   （`AUDIT_MAX_BYTES`）时轮转，保留最多 3 个轮转文件（`.1`、`.2`、`.3`）。
 - `_rotate_if_needed` 在每次写入前调用；`rotated_log_paths` 列出
   已有轮转文件供 `/audit_tools` 扩展使用。

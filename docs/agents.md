@@ -191,7 +191,7 @@ CONVEYOR_AGENT_PARALLEL_JOBS=2     # 1 (default) = one Codex job at a time
 ```
 
 Above 1, every agent **with its own project folder** gets a lane
-(`conveyor/core/job_lanes.py`). Jobs in one lane never overlap; jobs in different lanes
+(`conveyor/core/job_lanes.py`, `conveyor/agents/agent_lanes.py`). Jobs in one lane never overlap; jobs in different lanes
 may, up to the limit. Everything else — the default agent, Telegram, Feishu,
 agents without a folder — shares the `default` lane, because those jobs all
 work in the configured workspace.
@@ -205,6 +205,7 @@ work in the configured workspace.
 - Cancelling from the Web Console finds the job on whichever lane runs it.
 - The limit is capped at 4. Two is a sensible ceiling on a 2-core host.
 - Desktop tasks were already independent: one per desktop.
+- 执行环境忙时，只有简短的问候和致谢由对话模型直接回答；上一条回复在提问或发了卡片时也排队；模型回答里声称或承诺做了动作时同样退回排队。
 
 ## Safety notes
 

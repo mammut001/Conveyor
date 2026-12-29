@@ -30,7 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-import handlers  # noqa: E402,F401  (registers handlers.dispatch)
+import handlers.dispatch  # noqa: E402,F401  (registers handlers.dispatch)
 from channel.types import Attachment, InboundMessage, ReplyContext  # noqa: E402
 from conveyor.core.config import load_settings  # noqa: E402
 from handlers import chat  # noqa: E402

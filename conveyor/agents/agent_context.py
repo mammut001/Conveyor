@@ -10,8 +10,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
 import json
-import os
 import re
+
+from conveyor.core.env_flags import env_flag
 
 _ID = re.compile(r"^[a-z0-9]{1,32}$")
 _CHANNELS = frozenset({"web", "telegram", "feishu"})
@@ -44,8 +45,7 @@ class AgentContext:
 def enabled(settings) -> bool:
     from conveyor.agents import named_agents
     return (settings is not None and
-            os.environ.get("CONVEYOR_AGENT_CONTEXT", "").lower() in
-            ("1", "true", "yes", "on") and named_agents.enabled(settings))
+            env_flag("CONVEYOR_AGENT_CONTEXT") and named_agents.enabled(settings))
 
 
 def resolve(settings, channel: str, chat_id: str, operator_id: str,

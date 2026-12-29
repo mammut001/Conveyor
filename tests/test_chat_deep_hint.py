@@ -93,11 +93,13 @@ class DeepHintTests(unittest.TestCase):
 class AskChatWebAnswerTests(unittest.TestCase):
     """End to end: what the web console is told to show carries no slash command."""
 
-    def _ask(self, payload: dict) -> str:
+    def _ask(self, payload: dict, *, stream=None, payload_mock=None, cold: bool = True) -> str:
         from handlers import chat as chat_handlers
 
         async def fake_stream(_config, _messages):
             yield "据我所知大约 6 万美元。\n[[CONFIDENCE: medium]]"
+
+        payload_mock = payload_mock or AsyncMock(return_value=payload)
 
         port = MagicMock()
         port.reply = AsyncMock(return_value="placeholder-1")
@@ -107,14 +109,15 @@ class AskChatWebAnswerTests(unittest.TestCase):
             text="今天比特币价格多少",
         )
         with patch("runner.chat_client.config_from_settings", return_value=SimpleNamespace()), \
-                patch("runner.chat_client.stream_chat", new=fake_stream), \
+                patch("runner.chat_client.stream_chat", new=stream or fake_stream), \
+                patch("conveyor.agents.workers.detections_cached", return_value=not cold), \
                 patch.object(chat_handlers, "history", return_value=[]), \
                 patch.object(chat_handlers, "remember"), \
                 patch("conveyor.agents.agent_context.enabled", return_value=False), \
                 patch("personal_tools.long_term_memory.allowed_for", return_value=False), \
                 patch("personal_tools.long_term_memory.owner_for_chat", return_value=None), \
                 patch("conveyor.agents.agents.instructions_for_chat", return_value=("", "")), \
-                patch("conveyor.agents.workers.async_get_workers_payload", new=AsyncMock(return_value=payload)):
+                patch("conveyor.agents.workers.async_get_workers_payload", new=payload_mock):
             outcome, _checked = asyncio.run(chat_handlers.ask_chat(
                 msg, port, _settings(), question="今天比特币价格多少"))
         self.assertEqual(outcome, "answered")
@@ -132,6 +135,32 @@ class AskChatWebAnswerTests(unittest.TestCase):
         self.assertIn("未联网核实", final)
         self.assertNotIn("/deep", final)
         self.assertNotIn("更深入地查证", final)
+
+    def test_hint_accepts_a_stale_worker_probe(self):
+        mock = AsyncMock(return_value=_payload([READY_WORKER]))
+        self._ask(_payload([READY_WORKER]), payload_mock=mock)
+        self.assertEqual(mock.await_count, 1)
+        self.assertIs(mock.await_args.kwargs.get("stale_ok"), True)
+
+    def _probe_seen_while_streaming(self, *, cold: bool) -> bool:
+        mock = AsyncMock(return_value=_payload([READY_WORKER]))
+        seen: list[bool] = []
+
+        async def stream(_config, _messages):
+            await asyncio.sleep(0)
+            seen.append(mock.call_count > 0)
+            yield "据我所知大约 6 万美元。\n[[CONFIDENCE: medium]]"
+
+        final = self._ask(_payload([READY_WORKER]), stream=stream, payload_mock=mock, cold=cold)
+        self.assertIn("执行者", final)  # the hint still lands
+        self.assertEqual(mock.call_count, 1)
+        return seen[0]
+
+    def test_cold_probe_starts_before_the_model_answers(self):
+        self.assertTrue(self._probe_seen_while_streaming(cold=True))
+
+    def test_warm_cache_waits_until_the_hint_is_needed(self):
+        self.assertFalse(self._probe_seen_while_streaming(cold=False))
 
 
 class RoutinesOffConsoleContractTests(unittest.TestCase):

@@ -7,6 +7,7 @@ X-Forwarded-Host is never used as that authority.
 """
 from __future__ import annotations
 
+import gzip
 import http.client
 import json
 import socket
@@ -18,6 +19,7 @@ UPSTREAM_PORT = 18787
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 18788
 ENV_FILE = "/opt/conveyor/.env"
+UPSTREAM_TIMEOUT = 60
 _HOST_UNSAFE = ("\r", "\n", "\x00", " ", "\t")
 
 
@@ -137,17 +139,27 @@ class PortalProxyHandler(BaseHTTPRequestHandler):
             self.headers.get("Host"),
             f"{UPSTREAM_HOST}:{UPSTREAM_PORT}",
         )
-        fwd_headers["Accept-Encoding"] = "identity"
-        if token and "Authorization" not in fwd_headers and "authorization" not in fwd_headers:
+        # Pass the browser's encodings through so JSON/JS/CSS arrive gzip'd; an HTML
+        # page that comes back compressed is decompressed below before injection.
+        fwd_headers["Accept-Encoding"] = self.headers.get("Accept-Encoding") or "identity"
+        # Never trust a client-supplied Authorization: a stale or wrong one would
+        # reach the app and count as a failed login against the rate limiter.
+        for hk in [k for k in fwd_headers if k.lower() == "authorization"]:
+            del fwd_headers[hk]
+        if token:
             fwd_headers["Authorization"] = f"Bearer {token}"
 
-        conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=60)
+        conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=UPSTREAM_TIMEOUT)
         try:
             conn.request(self.command, self.path, body=body, headers=fwd_headers)
+            # Capture before getresponse(), which clears conn.sock on Connection: close.
+            upstream_sock = conn.sock
             resp = conn.getresponse()
             ctype = (resp.getheader("Content-Type") or "").lower()
 
             if "text/event-stream" in ctype:
+                if upstream_sock is not None:
+                    upstream_sock.settimeout(None)
                 self.send_response(resp.status)
                 for hk, hv in resp.getheaders():
                     if hk.lower() in ("transfer-encoding", "connection", "content-length"):
@@ -157,7 +169,7 @@ class PortalProxyHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.close_connection = True
                 while True:
-                    chunk = resp.read(1024)
+                    chunk = resp.read1(1024)
                     if not chunk:
                         break
                     self.wfile.write(chunk)
@@ -165,6 +177,10 @@ class PortalProxyHandler(BaseHTTPRequestHandler):
                 return
 
             data = resp.read()
+            drop_encoding = False
+            if self.command == "GET" and "text/html" in ctype and (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+                data = gzip.decompress(data)
+                drop_encoding = True
             if self.command == "GET" and "text/html" in ctype and b'<script type="module"' in data:
                 inject = b'<script src="/conveyor-tailnet-boot.js"></script>\n    <script type="module"'
                 data = data.replace(b'<script type="module"', inject, 1)
@@ -173,6 +189,8 @@ class PortalProxyHandler(BaseHTTPRequestHandler):
             has_cache_control = False
             for hk, hv in resp.getheaders():
                 if hk.lower() in ("content-length", "transfer-encoding", "connection"):
+                    continue
+                if drop_encoding and hk.lower() == "content-encoding":
                     continue
                 if hk.lower() == "cache-control":
                     has_cache_control = True

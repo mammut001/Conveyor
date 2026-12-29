@@ -56,14 +56,16 @@ from conveyor.agents.agent_supervisor import (
 
 def _init_git_repo(path: Path) -> Path:
     """Initialize a disposable git repository with canonical config and an initial commit."""
+    from tests.git_repo_template import init_repo
+
     repo = path.resolve()
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Contract Test"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "contract@example.com"], check=True, capture_output=True)
-    readme = repo / "README.md"
-    readme.write_text("# Initial Repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial commit"], check=True, capture_output=True)
+    init_repo(
+        repo,
+        {"README.md": "# Initial Repo\n"},
+        "initial commit",
+        user_name="Contract Test",
+        user_email="contract@example.com",
+    )
     return repo
 
 

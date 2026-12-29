@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from conveyor.browser.workflow_browser_g2 import G2Browser, enabled as g2_enabled
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied, canonical_url
-from personal_tools.browser_read import _requested_url
+from conveyor.browser.browser_read_store import _requested_url
 from conveyor.browser.workflow_browser_g3_store import digest
 from conveyor.browser.browser_g3_form_policy import sensitive_form
 

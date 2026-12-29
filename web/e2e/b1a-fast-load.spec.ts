@@ -8,8 +8,6 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 // 界面上看到的字都是简体中文。
 
 const TOKEN = 'b1a-fast-load-e2e-token-not-a-secret-0001'
-// 冷服务器探一遍 CLI 的时间：远长于一次解锁可以等的时间。
-const WORKERS_DELAY_MS = 5000
 // 解锁可以等的最长时间：essentials 都是本地 mock，本该瞬间回来。
 const UNLOCK_BUDGET_MS = 1500
 
@@ -25,10 +23,18 @@ const systemStatus = () => ({
   features: { agents: false, long_term_memory: false, routines: false, teammate: true, workers: true },
 })
 
-type Trackers = { workersRequests: number; workersAnswered: boolean }
+type Trackers = {
+  workersRequests: number
+  workersAnswered: boolean
+  jobsRequests: number
+  releaseWorkers: () => void
+}
 
 async function install(page: Page): Promise<Trackers> {
-  const trackers: Trackers = { workersRequests: 0, workersAnswered: false }
+  // Hold /api/workers on a deferred promise so tests decide exactly when it settles.
+  let releaseWorkers!: () => void
+  const workersGate = new Promise<void>(resolve => { releaseWorkers = resolve })
+  const trackers: Trackers = { workersRequests: 0, workersAnswered: false, jobsRequests: 0, releaseWorkers }
   await page.route('**/api/**', async (route: Route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -43,13 +49,16 @@ async function install(page: Page): Promise<Trackers> {
     }
     // Essentials：解锁和每一次轮询都等它们，所以这里都快。
     if (path === '/api/sessions' && method === 'GET') return json({ sessions: [] })
-    if (path === '/api/jobs' && method === 'GET') return json({ jobs: [] })
+    if (path === '/api/jobs' && method === 'GET') {
+      trackers.jobsRequests += 1
+      return json({ jobs: [] })
+    }
     if (path === '/api/approvals') return json({ approvals: [] })
     if (path === '/api/agents') return json({ enabled: false, agents: [] })
     // Extras：冷服务器上最慢的一个，解锁绝不等它。
     if (path === '/api/workers' && method === 'GET') {
       trackers.workersRequests += 1
-      await new Promise(resolve => setTimeout(resolve, WORKERS_DELAY_MS))
+      await workersGate
       trackers.workersAnswered = true
       return json({ enabled: true, workers: [], active: null })
     }
@@ -102,23 +111,28 @@ test('提交令牌后不等最慢的 /api/workers：输入框立刻能用，「�
   await expect(page.locator('.setup-checklist-card')).toHaveCount(0)
 
   // 慢答案最后自己到了，界面一直好用（解锁没有等它，也没有闪过错状态）。
-  await expect.poll(() => trackers.workersAnswered, { timeout: WORKERS_DELAY_MS + 2000 }).toBe(true)
+  trackers.releaseWorkers()
+  await expect.poll(() => trackers.workersAnswered, { timeout: 2000 }).toBe(true)
   await expect(composer(page)).toBeVisible()
 })
 
 test('extras 还在飞时，轮询加入同一组，不再打一次 /api/workers', async ({ page }) => {
+  await page.clock.install()
   const trackers = await install(page)
   await page.goto('/#chat')
 
   await submitToken(page)
   await expect(composer(page)).toBeVisible({ timeout: UNLOCK_BUDGET_MS })
 
-  // 轮询每 3s 一次：等到第二次轮询之后（/api/workers 的 5s 还没到），
+  // 轮询每 3s 一次：等到轮询真正发出（/api/workers 仍被挂起），
   // 它仍然只发起过一次——慢的那一组被复用，没有被重启。
-  await page.waitForTimeout(4000)
+  const jobsBefore = trackers.jobsRequests
+  await page.clock.runFor(4000)
+  await expect.poll(() => trackers.jobsRequests).toBeGreaterThan(jobsBefore)
   expect(trackers.workersRequests).toBe(1)
 
   // 慢答案落地后清单才拿到数据：此前「没有可用方式」绝不闪出来。
-  await expect.poll(() => trackers.workersAnswered, { timeout: WORKERS_DELAY_MS + 2000 }).toBe(true)
+  trackers.releaseWorkers()
+  await expect.poll(() => trackers.workersAnswered, { timeout: 2000 }).toBe(true)
   await expect(composer(page)).toBeVisible()
 })

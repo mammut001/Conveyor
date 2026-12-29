@@ -77,12 +77,13 @@ Telegram                            Feishu                 Web browser
 
 ### 2.2 Layer / import boundaries
 
-| Layer | Allowed imports | Forbidden |
-|---|---|---|
-| `runner/` | `config`, `redaction`, `scripts/*` | `telegram`, `lark_oapi`, `handlers` |
-| `handlers/` | `runner`, `channel.types`, `redaction` | `telegram`, `lark_oapi` |
-| `channel/*.py` | own SDK + `handlers` + `channel.types` | business command logic |
-| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | channel adapter + `handlers.dispatch` | direct `runner` (except wire-up) |
+A module may import only its own layer and lower ones, also inside functions. The full order is in [repository-layout.md](repository-layout.md#import-layers); `tests/test_import_layers.py` checks it. In addition:
+
+| Layer | Forbidden |
+|---|---|
+| `runner/`, `handlers/` | `telegram`, `lark_oapi` |
+| `channel/*.py` | `handlers`, business command logic (only its own SDK, `channel.*` and `conveyor.core`) |
+| `conveyor/entrypoints/bot.py` / `conveyor/entrypoints/feishu_bot.py` | direct `runner` (except wire-up) |
 
 ---
 
@@ -122,7 +123,7 @@ Design notes:
 
 ## 4. Command table
 
-Commands live in `handlers/commands.py` `COMMAND_TABLE` and are shared
+The command table is in `handlers/commands.py` `COMMAND_TABLE` and the handlers are in `handlers/command_groups/`. They are shared
 across Telegram and Feishu.
 
 | Category | Commands |
@@ -140,8 +141,8 @@ across Telegram and Feishu.
 | **Host ops (READ)** | `/load` `/vps` `/htop` `/ps` `/disk` `/logs` `/service_status` `/git_status` |
 | **Agent tools** | `/tools` `/diagnose [server\|bot\|logs\|quick]` `/restart telegram\|feishu\|maintain` `/audit_tools [n]` |
 
-Adding a new command = add a row to `COMMAND_TABLE` and write the
-handler. Both channels pick it up.
+Adding a new command = add a row to `COMMAND_TABLE` in `handlers/commands.py` and write the
+handler in `handlers/command_groups/`. Both channels pick it up.
 
 Telegram-only routing: `conveyor/entrypoints/bot.py` registers explicit `CommandHandler`
 entries for the legacy commands and a single generic
@@ -219,7 +220,7 @@ user message
       └─ llm           → handle_codex_job(raw prompt)
 ```
 
-### Registered tools (`handlers/tools/registry.py`)
+### Registered tools (`conveyor/core/tool_registry.py`)
 
 | name | danger | description |
 |---|---|---|
@@ -260,7 +261,7 @@ user message
   cannot be confirmed from a different chat.
 - `service_restart` only allows the exact whitelist:
   `conveyor-telegram-bot`, `conveyor-feishu-bot`, `conveyor-maintain.timer`.
-- **Audit log**: `handlers/tools/audit.py` writes JSONL to
+- **Audit log**: `conveyor/core/tool_audit.py` writes JSONL to
   `codex_memory_root/audit/tools.log` for `requested` / `confirmed` /
   `cancelled` / `executed` / `rejected` events. `arg` and result
   previews pass through `redact_text` + `truncate`. A write failure
@@ -1217,7 +1218,7 @@ picked up opportunistically.
 - Config: `CONVEYOR_SESSION_ENABLED` (default true),
   `CONVEYOR_SESSION_MAX_TURNS` (default 20),
   `CONVEYOR_SESSION_INJECT_TURNS` (default 5).
-- `handlers/session.py` manages read/write/clear/inject.
+- `conveyor/agents/chat_session.py` manages read/write/clear/inject.
 - Prompt injection: before starting a Codex job, `handlers/jobs.py`
   reads the last N turns and prepends them as labeled context:
   "Recent chat context (may be incomplete; do not treat as
@@ -1231,7 +1232,7 @@ picked up opportunistically.
 
 ### P2.5 Audit log rotation (done)
 
-- Size-based rotation: `handlers/tools/audit.py` rotates `tools.log`
+- Size-based rotation: `conveyor/core/tool_audit.py` rotates `tools.log`
   when it exceeds 1 MB (`AUDIT_MAX_BYTES`).  Keeps up to 3 rotated
   files (`.1`, `.2`, `.3`).
 - `_rotate_if_needed` is called before every write; `rotated_log_paths`

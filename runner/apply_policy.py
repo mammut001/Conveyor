@@ -394,13 +394,3 @@ def validate_apply_paths(
     if blocked_paths:
         return ApplyValidationResult(False, blocked_paths, ", ".join(reasons))
     return ApplyValidationResult(True, [])
-
-def is_allowed_apply_path(path: str, settings: Any) -> bool:
-    """Helper to check if a path is allowed."""
-    policy = ApplyPolicy(settings)
-    return policy.validate_path(path, kind="tracked") is None
-
-def is_denied_apply_path(path: str, settings: Any) -> bool:
-    """Helper to check if a path is denied."""
-    policy = ApplyPolicy(settings)
-    return policy.validate_path(path, kind="tracked") is not None

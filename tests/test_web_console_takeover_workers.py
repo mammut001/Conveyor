@@ -67,7 +67,7 @@ class TakeoverAgentWorkersTests(unittest.TestCase):
                 mock.patch("conveyor.entrypoints.web_console.start_extra_listeners"),
                 mock.patch("conveyor.entrypoints.web_console.asyncio.new_event_loop", side_effect=new_loop),
                 mock.patch("conveyor.automation.routines.start_routines_worker", return_value=None),
-                mock.patch("conveyor.channels.approval_relay.start_relay_worker", return_value=None),
+                mock.patch("conveyor.web.approval_relay_consumer.start_relay_worker", return_value=None),
                 mock.patch("conveyor.agents.agent_context.enabled", return_value=enabled),
                 mock.patch("conveyor.agents.agent_mailbox.enabled", return_value=enabled),
                 mock.patch("agent_coordination.agent_delegation_worker.Worker.run", new=delegation_poll),

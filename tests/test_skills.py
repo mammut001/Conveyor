@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from channel.types import InboundMessage
-from conveyor.core.config import Settings
+from conveyor.core.config import Settings, load_runtime_settings
 from handlers import chat
 from handlers.chat_tools import is_exposed
 from handlers.tools.confirm import (
@@ -85,8 +85,18 @@ class TestSkillsStore(unittest.TestCase):
     def test_flag_defaults_off(self) -> None:
         field = Settings.__dataclass_fields__["skills_enabled"]
         self.assertFalse(field.default)
+        base_env = {k: v for k, v in os.environ.items() if k != "CONVEYOR_SKILLS_ENABLED"}
+        base_env.update({
+            "CONVEYOR_ENV_FILE": os.devnull,
+            "CODEX_WORKSPACE_ROOT": self.tmp.name,
+            "CODEX_TASK_ROOT": self.tmp.name,
+            "CODEX_MEMORY_ROOT": self.tmp.name,
+        })
+        with patch.dict(os.environ, base_env, clear=True):
+            self.assertFalse(load_runtime_settings(os.devnull).skills_enabled)
+        with patch.dict(os.environ, {**base_env, "CONVEYOR_SKILLS_ENABLED": "true"}, clear=True):
+            self.assertTrue(load_runtime_settings(os.devnull).skills_enabled)
         root = Path(__file__).resolve().parents[1]
-        self.assertIn('CONVEYOR_SKILLS_ENABLED", "false"', (root / "conveyor/core/config.py").read_text(encoding="utf-8"))
         self.assertIn("CONVEYOR_SKILLS_ENABLED=false", (root / ".env.example").read_text(encoding="utf-8"))
 
     def test_create_and_get_skill(self) -> None:

@@ -21,6 +21,6 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 # Project root (/opt/conveyor on VPS), not the runner/ package dir.
 RUNNER_HOME = Path(__file__).resolve().parent.parent

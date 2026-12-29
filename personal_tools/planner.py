@@ -159,26 +159,6 @@ PLANNER_PROFILES: dict[str, PlannerProfile] = {
     "schedule_review": SCHEDULE_REVIEW,
 }
 
-# Command name → profile name mapping
-PLANNER_COMMAND_MAP: dict[str, str] = {
-    profile.command.lstrip("/"): profile.name
-    for profile in PLANNER_PROFILES.values()
-}
-
-
-def get_profile(name: str) -> PlannerProfile | None:
-    """Get a planner profile by name."""
-    return PLANNER_PROFILES.get(name)
-
-
-def get_profile_by_command(command: str) -> PlannerProfile | None:
-    """Get a planner profile by slash command name (without leading /)."""
-    profile_name = PLANNER_COMMAND_MAP.get(command)
-    if profile_name:
-        return PLANNER_PROFILES[profile_name]
-    return None
-
-
 def list_profiles() -> list[PlannerProfile]:
     """List all available planner profiles."""
     return list(PLANNER_PROFILES.values())

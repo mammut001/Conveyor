@@ -27,9 +27,10 @@ from channel.auth import is_allowed
 from channel.feishu import FeishuOutbound, fetch_reply, inbound_from_event
 from channel.feishu_cards import action_to_command, extract_card_action
 from channel.feishu_audio import audio_enabled, handle_audio, is_audio_message
+from channel import feishu_live
 from channel.types import InboundMessage
 from conveyor.core.config import load_feishu_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from handlers.context import is_addressed_to_bot
 from handlers.tools.runner import cancel_pending, execute_confirmed
 from conveyor.core.logging_setup import configure_logging
@@ -142,6 +143,12 @@ async def _handle_card_action(msg: Any) -> None:
                 return
             approve = action in ("relay_approve", "relay_confirm")
             from conveyor.channels import approval_relay
+            from conveyor.web.approval_relay_consumer import lane_busy_text
+            row = approval_relay.get_relay_row(settings, token) or {}
+            busy = lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+            if busy:
+                await port.send_new(inbound, busy)
+                return
             outcome = await asyncio.to_thread(
                 approval_relay.decide,
                 settings,
@@ -190,7 +197,7 @@ def _stale_card_job(runner: Any, inbound: Any, action: str, card_job_id: Any) ->
     if action not in ("apply", "discard", "diff", "cancel") or not card_job_id:
         return ""
     try:
-        from conveyor.core.job_lanes import runner_for_chat
+        from conveyor.agents.agent_lanes import runner_for_chat
         lane_runner = runner_for_chat(runner, settings, inbound.channel, inbound.chat_id)
         if action == "cancel":
             current = getattr(getattr(lane_runner, "current_job", None), "id", None)
@@ -210,13 +217,11 @@ def _stale_card_job(runner: Any, inbound: Any, action: str, card_job_id: Any) ->
 # ---- Shared channel holder -------------------------------------------------
 
 # FeishuChannel is created in main(); the card callback handler is
-# registered before the channel is connected, so we expose the
-# channel through a module-level holder for late binding.
-_channel_holder: dict[str, Any] = {}
-
-
+# registered before the channel is connected, so the channel is exposed
+# through channel.feishu_live for late binding. It lives outside this
+# entrypoint so importing it elsewhere never re-runs the entrypoint.
 def _get_channel() -> Any:
-    return _channel_holder.get("channel")
+    return feishu_live.get_channel()
 
 
 class ConfigurationError(RuntimeError):
@@ -241,7 +246,7 @@ async def main() -> None:
         app_id=settings.lark_app_id,
         app_secret=settings.lark_app_secret,
     )
-    _channel_holder["channel"] = channel
+    feishu_live.set_channel(channel)
     port = FeishuOutbound(channel)
 
     async def on_message(msg) -> None:
@@ -323,10 +328,10 @@ async def main() -> None:
     consumer = None
     if getattr(settings, "approval_relay_enabled", False):
         try:
-            from conveyor.channels import approval_relay
+            from conveyor.web.approval_relay_consumer import RelayConsumer
             def make_feishu_port(chat_id: str):
                 return FeishuOutbound(_get_channel())
-            consumer = approval_relay.RelayConsumer(settings, channel="feishu", port_factory=make_feishu_port)
+            consumer = RelayConsumer(settings, channel="feishu", port_factory=make_feishu_port)
             consumer.start()
         except Exception:
             logger.exception("Failed to start approval relay consumer in feishu bot")

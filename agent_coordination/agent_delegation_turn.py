@@ -37,9 +37,9 @@ async def execute(settings, row):
     from handlers.chat_tools import (_get_tool_spec, build_tool_schemas,
                                      format_tool_result, func_to_tool_name,
                                      _parse_tool_arg)
-    from handlers.tools.registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     from handlers.tools.runner import run_tool, _request_confirmation
-    from conveyor.web.web_chat import CollectingPort
+    from conveyor.core.collecting_port import CollectingPort
     from conveyor.browser import egress_taint
     delegated, task_body, available = agent_delegation.resolve_child(settings, row)
     if not agent_delegation.enabled(settings):

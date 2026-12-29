@@ -439,8 +439,3 @@ export function describeJobError(error?: string | null): JobErrorInfo {
 
   return { message: '任务没能完成，可以补充说明后重新发送。' }
 }
-
-/** Raw job error (English, technical) → one short Chinese sentence for the failed-task card. */
-export function jobErrorSummary(error?: string | null): string {
-  return describeJobError(error).message
-}

@@ -4,7 +4,7 @@ from __future__ import annotations
 from channel.auth import is_allowed
 from channel.telegram import inbound_from_update
 from handlers.context import is_addressed_to_bot
-from conveyor.channels.voice_transcription import (
+from conveyor.core.voice_transcription import (
     VoiceError, enabled, max_bytes, max_seconds, temporary_audio, transcribe_async,
 )
 
@@ -31,7 +31,7 @@ async def handle_voice(update, context, *, settings, dispatch_text) -> None:
             raise VoiceError("Audio exceeds the STT upload size limit", 413)
         suffix = ".ogg" if getattr(message, "voice", None) else ".mp3"
         if getattr(message, "audio", None):
-            from conveyor.channels.voice_transcription import suffix_for
+            from conveyor.core.voice_transcription import suffix_for
             suffix = suffix_for(getattr(audio, "mime_type", "") or "audio/mpeg")
         with temporary_audio(suffix) as path:
             remote = await context.bot.get_file(audio.file_id)

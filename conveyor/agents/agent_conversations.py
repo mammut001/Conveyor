@@ -268,10 +268,20 @@ def _clean_ids(conversation_ids):
     return chosen
 
 
+def conversation_status(session, waiting, session_id):
+    """Same words as an agent row: waiting, working, or idle. Per this conversation."""
+    latest = (session or {}).get('latest_job') or {}
+    if session_id in waiting:
+        return 'waiting'
+    if latest.get('state') in ('running', 'queued'):
+        return 'working'
+    return 'idle'
+
+
 def _waiting_session_ids():
     """Session ids with a live tool approval. Same set list_recent passes to conversation_status."""
     try:
-        from handlers.tools.confirm import list_pending
+        from conveyor.core.tool_confirm import list_pending
         from conveyor.core.transcript_store import session_identity
         return {
             session_identity(action.channel, action.chat_id, action.operator_id)
@@ -282,7 +292,6 @@ def _waiting_session_ids():
 
 
 def _row_status(db, row):
-    from conveyor.web.web_agent_conversations_api import conversation_status
     session_id = transcript_id(row)
     latest = None
     try:

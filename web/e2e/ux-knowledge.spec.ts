@@ -300,6 +300,46 @@ async function openConsole(page: Page, options: Options = {}): Promise<Api> {
   return api
 }
 
+async function failBothCopyWays(page: Page) {
+  await page.evaluate(() => {
+    let rejectWrite: (error: Error) => void = () => {}
+    let markStarted: () => void = () => {}
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const writeText = () => {
+      markStarted()
+      return new Promise<void>((_, reject) => { rejectWrite = reject })
+    }
+    const clipboard = { writeText }
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, writable: true, value: clipboard })
+    } catch { /* the assignment below covers a writable clipboard object */ }
+    if (navigator.clipboard?.writeText !== writeText) navigator.clipboard.writeText = writeText
+    if (navigator.clipboard?.writeText !== writeText) throw new Error('could not stub clipboard.writeText')
+    const deny = () => false
+    try { document.execCommand = deny } catch { Object.defineProperty(document, 'execCommand', { configurable: true, value: deny }) }
+    if (document.execCommand !== deny) throw new Error('could not stub execCommand')
+    const host = window as unknown as { __copyStarted: Promise<void>; __rejectCopy: () => void }
+    host.__copyStarted = started
+    host.__rejectCopy = () => rejectWrite(new Error('denied'))
+  })
+}
+
+async function rejectHeldCopy(page: Page) {
+  await page.evaluate(() => (window as unknown as { __copyStarted: Promise<void> }).__copyStarted)
+  await page.evaluate(() => { (window as unknown as { __rejectCopy: () => void }).__rejectCopy() })
+}
+
+async function watchForCopied(button: Locator) {
+  await button.evaluate(node => {
+    const host = window as unknown as { __sawCopied: boolean }
+    const saw = () => (node.textContent || '').includes('已复制')
+    host.__sawCopied = saw()
+    new MutationObserver(() => { if (saw()) host.__sawCopied = true }).observe(node, {
+      subtree: true, characterData: true, childList: true,
+    })
+  })
+}
+
 async function openInbox(page: Page) {
   // 收件箱 lives under 待处理 (top bar on a desktop, bottom bar on a phone).
   await openPage(page, '收件箱')
@@ -654,6 +694,25 @@ test('收件箱 webhooks (when enabled) are Chinese and confirm before rotating'
   await expect(routine.getByRole('button', { name: '确定更换' })).toBeVisible()
   await routine.getByRole('button', { name: '取消' }).click()
   expect(await englishLeftovers(panel)).toEqual([])
+})
+
+test('webhook secret copy fails both ways: the secret stays visible and the button never says 已复制', async ({ page }) => {
+  await openConsole(page, { webhooks: true })
+  await openInbox(page)
+  const panel = page.locator('.kn-inbox')
+  await panel.locator('.kn-routine').first().getByRole('button', { name: '创建 Webhook' }).click()
+  const card = panel.getByRole('region', { name: 'Webhook 信息' })
+  const secret = 'whsec_test_only_not_real_0000'
+  await expect(card.locator('code', { hasText: secret })).toBeVisible()
+  const copyBtn = card.getByRole('button', { name: '复制密钥' })
+  await failBothCopyWays(page)
+  await watchForCopied(copyBtn)
+  await copyBtn.click()
+  await rejectHeldCopy(page)
+  await expect(card.getByRole('alert')).toHaveText('复制没有成功，请选中后手动复制。')
+  await expect(copyBtn).toHaveText('复制密钥')
+  await expect(card.locator('code', { hasText: secret })).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as { __sawCopied: boolean }).__sawCopied)).toBe(false)
 })
 
 test.describe('收件箱: timezone handling', () => {

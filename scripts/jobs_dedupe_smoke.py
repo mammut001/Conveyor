@@ -58,7 +58,7 @@ import handlers.jobs as _jobs_mod  # noqa: E402
 _jobs_mod._normalize_mode = lambda _m: "verbose"  # type: ignore[assignment]
 
 
-HANDLERS_JOBS_PY = Path(__file__).resolve().parents[1] / "handlers" / "jobs.py"
+HANDLERS_JOB_DELIVERY_PY = Path(__file__).resolve().parents[1] / "handlers" / "job_delivery.py"
 
 
 # ---- Fake harness --------------------------------------------------------
@@ -131,7 +131,7 @@ def _fake_runner(*, summary: str | None, progress_text: str | None) -> mock.Mock
 # ---- AST tests -----------------------------------------------------------
 
 def _parse() -> ast.Module:
-    return ast.parse(HANDLERS_JOBS_PY.read_text(encoding="utf-8"))
+    return ast.parse(HANDLERS_JOB_DELIVERY_PY.read_text(encoding="utf-8"))
 
 
 def _function_def(tree: ast.Module, name: str):
@@ -142,28 +142,26 @@ def _function_def(tree: ast.Module, name: str):
 
 
 def _test_summary_branch_uses_strip_compare():
-    name = "AST: post-loop if job.summary branch uses .strip() comparison to dedupe"
+    name = "AST: deliver_result if job.summary branch uses .strip() comparison to dedupe"
     try:
         tree = _parse()
-        # The summary dedup logic is now in _execute_codex_job
-        func = _function_def(tree, "_execute_codex_job")
+        func = _function_def(tree, "deliver_result")
         if not isinstance(func, ast.AsyncFunctionDef):
             return CheckResult(name, False, "function missing")
         body_src = ast.unparse(func)
         if "if job.summary:" not in body_src:
             return CheckResult(name, False, "if job.summary branch missing")
-        # Look for a guard line that compares strip() of summary vs last_progress.
         guard_lines = [
             line for line in body_src.splitlines()
             if "summary" in line
-            and "last_progress" in line
+            and "shown" in line
             and ".strip()" in line
             and "!=" in line
         ]
         if not guard_lines:
             return CheckResult(
                 name, False,
-                "expected a line that compares summary and last_progress via .strip() and !=",
+                "expected a line that compares summary and shown via .strip() and !=",
             )
         return CheckResult(
             name, True,

@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any
 
+from conveyor.core.edit_imperative import host_edit_imperative
+
 _FENCE_RE = re.compile(
     r"```[ \t]*conveyor-task[ \t]*\r?\n(.*?)```",
     re.IGNORECASE | re.DOTALL,
@@ -124,8 +126,6 @@ def build_supervisor_task_suggestion(
     the goal. An ordinary edit request keeps the operator's words so older
     clients still receive ``prompt``.
     """
-    from handlers.chat import host_edit_imperative
-
     visible = strip_task_draft_fence(assistant_text if isinstance(assistant_text, str) else "")
     draft = parse_task_draft(assistant_text if isinstance(assistant_text, str) else "")
     read_only = is_non_authorization(prompt if isinstance(prompt, str) else "")

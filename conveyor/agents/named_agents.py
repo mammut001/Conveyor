@@ -7,11 +7,11 @@ CONVEYOR_NAMED_AGENTS is off.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 from pathlib import Path
 
+from conveyor.core.env_flags import env_flag
 from conveyor.core.redaction import redact_text
 
 _TOOL = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
@@ -20,7 +20,7 @@ _SCHEMA_READY = set()
 
 
 def enabled(settings=None):
-    on = os.environ.get("CONVEYOR_NAMED_AGENTS", "").lower() in ("1", "true", "yes", "on")
+    on = env_flag("CONVEYOR_NAMED_AGENTS")
     return on and (settings is None or getattr(settings, "agents_enabled", False) is True)
 
 
@@ -151,7 +151,7 @@ def routine_belongs(settings, channel, chat_id, routine):
 
 def message_spec():
     from types import SimpleNamespace
-    from handlers.tools.registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     # Requires operator approval before writing to a different transcript.
     return SimpleNamespace(summary="Send an approved agent-to-agent transcript message (JSON: to, text)",
                            danger=DangerLevel.WRITE)

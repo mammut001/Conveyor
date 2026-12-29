@@ -11,7 +11,13 @@ from typing import Any
 
 from channel.types import InboundMessage
 from conveyor.core.config import Settings
-from runner.file_lock import file_lock
+from conveyor.core.file_lock import file_lock
+from conveyor.desktop.desktop_computer_util import (
+    _iso_z,
+    _parse_iso,
+    _truncate_text,
+    _utc_now,
+)
 
 _lock = threading.Lock()
 
@@ -55,39 +61,6 @@ def observe_requests_path(settings: Settings) -> Any:
 
 def observe_requests_lock_path(settings: Settings) -> Path:
     return settings.codex_memory_root / "state" / "desktop_observe_requests.lock"
-
-
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
-
-
-def _iso_z(dt: datetime) -> str:
-    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _parse_iso(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip().replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _truncate_text(text: str, limit: int = 500) -> str:
-    text = (text or "").strip()
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)] + "…"
 
 
 def _new_request_id(now: datetime | None = None) -> str:

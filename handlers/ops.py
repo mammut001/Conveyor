@@ -121,14 +121,6 @@ async def _run(argv: list[str], timeout: float = _PER_CMD_TIMEOUT) -> str:
     return (stdout or b"").decode("utf-8", errors="replace").strip()
 
 
-async def _read_first(path: str) -> str:
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read().strip()
-    except OSError:
-        return ""
-
-
 def _safe_truncate(text: str, limit: int = 3500) -> str:
     return redact_text(truncate(text, limit))
 

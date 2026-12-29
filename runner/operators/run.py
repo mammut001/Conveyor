@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -26,9 +27,10 @@ from uuid import uuid4
 from runner._paths import RUNNER_HOME
 from runner.attachments import prompt_images
 from runner.file_lock import file_lock, async_gate
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, JobState, ProgressCallback, sandbox_network_enabled
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 logger = logging.getLogger("conveyor.worktree")
 
@@ -127,6 +129,20 @@ async def validate(self) -> None:
     (self.settings.codex_task_root / "worktrees").mkdir(parents=True, exist_ok=True)
 
 
+class LaneBusyError(RuntimeError):
+    """A job is already running in this runner's lane."""
+
+
+def running_job_id(self) -> str | None:
+    """Id of the job holding this runner's lane, or None. `start` refuses while it is set."""
+    if self.current_job and self.current_job.state == JobState.RUNNING:
+        return self.current_job.id
+    for record in self.job_records(100, lane=getattr(self, "lane", "default")):
+        if record.state == "running":
+            return record.id
+    return None
+
+
 async def start(
     self,
     mode: JobMode,
@@ -149,17 +165,13 @@ async def start(
         workspace_root = await _validated_workspace(self, workspace_root)
 
     async with self._lock:
-        if self.current_job and self.current_job.state == JobState.RUNNING:
-            raise RuntimeError(f"Job {self.current_job.id} is already running.")
-        
         lock_path = self.settings.codex_task_root / "locks" / "run.lock"
         with file_lock(lock_path):
-            # Check other running jobs across processes
             # Another process may be running a job in this lane; other lanes
             # work in other repositories and do not block this one.
-            for record in self.job_records(100, lane=getattr(self, "lane", "default")):
-                if record.state == "running":
-                    raise RuntimeError(f"Job {record.id} is already running.")
+            busy = self.running_job_id()
+            if busy:
+                raise LaneBusyError(f"Job {busy} is already running.")
 
             sandbox = mode.sandbox
             job = Job(id=self._new_job_id(), mode=mode, prompt=prompt, sandbox=sandbox)
@@ -189,11 +201,7 @@ async def cancel(self) -> str:
     job.last_event = "cancelling"
     if not job.process:
         return f"Cancellation requested for job {job.id}."
-    job.process.terminate()
-    try:
-        await asyncio.wait_for(job.process.wait(), timeout=10)
-    except asyncio.TimeoutError:
-        job.process.kill()
+    await stop_group(job.process, 10)
     return f"Cancellation requested for job {job.id}."
 
 
@@ -232,16 +240,18 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
             job.rate_limited = self._is_rate_limited(job)
             self._write_job_metadata(job)
 
+            if job.error == "cancelled" or job.cancel_requested:
+                job.state = JobState.CANCELLED
+                if not job.error:
+                    job.error = "cancelled"
+                self._write_job_metadata(job)
+                await on_progress(f"Cancelled job {job.id}.")
+                return
             if job.return_code == 0 and not job.error:
                 job.state = JobState.COMPLETED
                 job.summary = self._read_final_message(job)
                 self._write_job_metadata(job)
                 await on_progress(self._completed_message(job))
-                return
-            if job.error == "cancelled" or job.cancel_requested:
-                job.state = JobState.CANCELLED
-                self._write_job_metadata(job)
-                await on_progress(f"Cancelled job {job.id}.")
                 return
             if not self._is_rate_limited(job) or attempt_index >= len(delays):
                 job.state = JobState.FAILED
@@ -305,7 +315,7 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
                         )
                         if closed:
                             try:
-                                from conveyor.agents.agent_events import emit_event
+                                from conveyor.core.agent_events import emit_event
                                 q_id = str(closed.get("latest_queue_job_id") or closed.get("root_queue_job_id") or "")
                                 if q_id:
                                     emit_event(
@@ -351,7 +361,7 @@ def job_child_env(self, job: Job, *, claude: bool = False) -> dict[str, str]:
         env = self._child_env()
     if job.worktree_path is not None:
         env["CODEX_WORKSPACE_ROOT"] = str(job.worktree_path)
-    from conveyor.browser.egress_proxy import proxy_env
+    from conveyor.core.egress_proxy import proxy_env
     return proxy_env(env, self.settings)
 
 
@@ -366,8 +376,11 @@ async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> N
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
+        start_new_session=True,
     )
     job.process = process
+    if await cancel_after_spawn(job, process):
+        return
     assert process.stdin is not None
     payload = (job.mode.stdin_prefix + self._prefetch_memory(job) + job.prompt).encode("utf-8")
     process.stdin.write(payload)
@@ -377,12 +390,18 @@ async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> N
     stdout_task = asyncio.create_task(self._read_jsonl_stdout(job, process, on_progress))
     stderr_task = asyncio.create_task(self._read_stderr(job, process))
     try:
-        job.return_code = await asyncio.wait_for(process.wait(), timeout=self.settings.codex_timeout_seconds)
-    except asyncio.TimeoutError:
-        job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-        process.kill()
-        job.return_code = await process.wait()
-    await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+        try:
+            job.return_code = await asyncio.wait_for(
+                wait_leader(process), timeout=self.settings.codex_timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+            job.return_code = await stop_group(process)
+        await drain_readers([stdout_task, stderr_task])
+    finally:
+        if process.returncode is None:
+            await stop_group(process)
+        signal_group(process, signal.SIGKILL)
     job.process = None
 
 
@@ -392,6 +411,9 @@ async def _wait_until_cancelled(self, job: Job) -> None:
 
 
 def _is_rate_limited(self, job: Job) -> bool:
+    if job.tool_limit_hit:
+        # The text may quote a command that mentions 429; the stop was ours, not the provider's.
+        return False
     text = f"{job.error}\n{job.last_event}".lower()
     return "429" in text or "too many requests" in text or "rate limit" in text or "high demand" in text
 

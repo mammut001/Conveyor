@@ -6,7 +6,9 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import sys
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,9 +23,10 @@ from runner.pi_agent import (
     normalize_pi_model,
     pi_api_key_env,
 )
+from conveyor.core.redaction import redact_text
 from runner.operators import run as run_ops
 from runner.providers import create_agent_backend, create_runtime_runner
-from runner.types import Job, JobMode, JobState
+from runner.types import Job, JobMode, JobState, RedactedProseBuffer, StreamedProse
 from conveyor.web.web_chat import WebChatPort, run_web_chat
 
 
@@ -791,6 +794,18 @@ class PiBackendTests(unittest.TestCase):
             self.assertEqual(job.final_message_path.read_text(encoding="utf-8"), "done")
             self.assertEqual(job.error, "")
 
+    def test_parse_pi_event_flattens_a_multiline_grep_pattern(self) -> None:
+        """A progress label is one line: the web port reads a newline as prose."""
+        with tempfile.TemporaryDirectory() as raw:
+            backend = PiBackend(_make_settings(Path(raw)))
+            parsed = backend._parse_pi_event({
+                "type": "tool_execution_start",
+                "toolName": "grep",
+                "toolCallId": "call-1",
+                "args": {"pattern": "def foo\n    return"},
+            })
+            self.assertEqual(parsed.progress, "🔧 grep: def foo return")
+
     def test_parse_pi_event_thinking_marker(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             backend = PiBackend(_make_settings(Path(raw)))
@@ -819,6 +834,466 @@ class PiBackendTests(unittest.TestCase):
             self.assertEqual(end.progress, "")
             self.assertEqual(end.kind, "")
 
+
+class RedactedProseBufferTests(unittest.TestCase):
+    """The buffer redacts what it stores and still returns every character."""
+
+    SECRET = "sk-abcdefghijklmnopqrstuvwxyz012345"
+
+    def test_secret_split_at_every_position_is_redacted(self) -> None:
+        text = f"key {self.SECRET} done"
+        for cut in range(1, len(self.SECRET)):
+            with self.subTest(cut=cut):
+                buffer = RedactedProseBuffer()
+                stored = buffer.feed(text[: cut + 4]) + buffer.feed(text[cut + 4:])
+                stored += buffer.flush()
+                self.assertNotIn("abcdefghijklmnop", stored)
+                self.assertEqual(stored, redact_text(text))
+
+    # (text, secret value, words that must survive)
+    LABELLED = (
+        ("password: hunter2secret ok", "hunter2secret", ("password", "ok")),
+        ("Authorization: Bearer abcdefghijklmnop1234 ok", "abcdefghijklmnop1234", ("Authorization", "ok")),
+        ("API_KEY = sk-abcdefghijklmnopqrstuvwxyz123456 done", "abcdefghijklmnop", ("API_KEY", "done")),
+        ("use sk-abcdefghijklmnopqrstuvwxyz123456 now", "abcdefghijklmnop", ("use", "now")),
+        (
+            "password: hunter2secret ok\nthen Bearer abcdefghijklmnop1234 end\n",
+            "hunter2secret",
+            ("password", "ok", "then", "end"),
+        ),
+    )
+
+    @staticmethod
+    def _stream(pieces: list[str]) -> str:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed(piece) for piece in pieces)
+        return stored + buffer.flush()
+
+    def test_secret_labelled_by_the_words_before_it_is_redacted(self) -> None:
+        for text, secret, words in self.LABELLED:
+            splits = [[text[:cut], text[cut:]] for cut in range(len(text) + 1)]
+            for pieces in [*splits, list(text)]:
+                with self.subTest(text=text, pieces=pieces[:2]):
+                    stored = self._stream(pieces)
+                    self.assertNotIn(secret, stored)
+                    self.assertNotIn("abcdefghijklmnop1234", stored)
+                    for word in words:
+                        self.assertIn(word, stored)
+                    self.assertEqual(stored, redact_text(text))
+
+    def test_prose_comes_out_unchanged(self) -> None:
+        for text in ("今天天气很好，我们去公园玩。\n\n第二段 has English too.\n  indented\n", "Plain words, one by one.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._stream(list(text)), text)
+                self.assertEqual(self._stream([text[:7], text[7:]]), text)
+
+    def test_long_paragraph_starts_to_come_out_before_it_ends(self) -> None:
+        buffer = RedactedProseBuffer()
+        paragraph = "lorem ipsum dolor sit amet " * 400
+        stored = "".join(buffer.feed(paragraph[i:i + 10]) for i in range(0, len(paragraph), 10))
+        self.assertGreater(len(stored), len(paragraph) // 2)
+        self.assertEqual(stored + buffer.flush(), paragraph)
+
+    def test_context_stays_bounded_on_a_long_line(self) -> None:
+        seen: list[int] = []
+
+        def counting_redact(text: str) -> str:
+            seen.append(len(text))
+            return redact_text(text)
+
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", counting_redact):
+            for _ in range(2000):
+                buffer.feed("word ")
+        self.assertLessEqual(max(seen), buffer.CONTEXT_CHARS + len("word "))
+
+    def test_changed_redaction_is_never_repeated(self) -> None:
+        # Redaction that rewrites text released earlier: only the part after
+        # the common prefix comes out.
+        buffer = RedactedProseBuffer()
+        with patch("runner.types.redact_text", lambda text: text.replace("a b", "X")):
+            self.assertEqual(buffer.feed("a "), "a ")
+            self.assertEqual(buffer.feed("b "), "X ")
+
+    def test_text_without_spaces_is_released_immediately(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = "".join(buffer.feed("中" * 100) for _ in range(10))
+        tail = buffer.flush()
+        self.assertEqual(stored, "中" * 1000)
+        self.assertEqual(tail, "")
+
+    def test_secrets_inside_long_unspaced_text_and_bearer_tokens_are_redacted(self) -> None:
+        tg_token = "1234567890:AAHabcdefghijklmnopqrstuvwxyz0123"
+        gh_token = "ghp_" + "a1B2c3D4" * 5
+        long_bearer = "A" * 2603
+        cases = (
+            ("中" * 420 + f"（{tg_token}）" + "中" * 420, tg_token, 4),
+            ("中" * 420 + f"{{{gh_token}}}" + "中" * 420, gh_token, 4),
+            ('{"a":"' + "x" * 420 + '","k":"' + gh_token + '","b":"ok"}', gh_token, 4),
+            (f"Authorization: Bearer {long_bearer} done", long_bearer, 20),
+            ("password: secret!with@symbols ok", "secret!with@symbols", 3),
+            ('password: "quoted!value" ok', "quoted!value", 2),
+            ("https://example.com?access_key=中文密钥&ok=1", "中文密钥", 2),
+            ("Authorization: abc中文def ok", "abc中文def", 2),
+        )
+        for text, secret, step in cases:
+            with self.subTest(secret=secret[:16], step=step):
+                pieces = [text[i:i + step] for i in range(0, len(text), step)]
+                stored = self._stream(pieces)
+                self.assertEqual(stored, redact_text(text))
+                self.assertNotIn(secret[:12], stored)
+
+    def test_random_streaming_redaction_and_holdback(self) -> None:
+        import random
+
+        rng = random.Random(20261223)
+        cjk_chunks = ("今天天气很好，", "我先检查一下配置文件，", "然后再修改登录逻辑。", "结果如下：", "没有发现问题。")
+        eng_chunks = ("hello world ", "config.py ", "value = 42, ", "status: ok\n", "check the logs ")
+        json_chunks = ('{"a":1,"b":"测试"},', '{"msg":"完成","count":3}', '{"items":["甲","乙"]}')
+        token_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-"
+        token_chars_plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        token_tail_re = re.compile(r"[A-Za-z0-9._~+/=:-]+\Z")
+        key_re = re.compile(
+            r"(?:authorization:\s*)?bearer\s*\Z"
+            r"|authorization:\s*\Z"
+            r"|\b(?:token|secret|password|api[_-]?key)\s*(?:[:=]\s*['\"]?)?\Z"
+            r"|[?&](?:access_key|ticket)=\Z",
+            re.IGNORECASE,
+        )
+
+        def make_secret() -> tuple[str, str]:
+            length = rng.randint(20, 3000)
+            kind = rng.choice(("tg", "ghp", "sk", "bearer", "password", "query"))
+            if kind == "tg":
+                body = "".join(rng.choices(token_chars_plain, k=max(30, length)))
+                raw = f"12345678:{body}"
+                return f"（{raw}）", raw[:16]
+            if kind == "ghp":
+                body = "".join(rng.choices(token_chars_plain, k=max(20, length)))
+                raw = f"ghp_{body}"
+                return f'"{raw}"', body[:16]
+            if kind == "sk":
+                body = "".join(rng.choices(token_chars_plain, k=max(20, length)))
+                raw = f"sk-{body}"
+                return f" {raw} ", body[:16]
+            if kind == "bearer":
+                body = "".join(rng.choices(token_chars, k=length))
+                return f"Authorization: Bearer {body} end", body[:16]
+            if kind == "password":
+                body = "".join(rng.choices(token_chars_plain + "!@", k=min(length, 200)))
+                return f"password: {body} ok", body[:12]
+            body = "".join(rng.choices(token_chars_plain, k=min(length, 200)))
+            return f"https://example.com?access_key={body}&ok=1", body[:12]
+
+        for case_idx in range(600):
+            parts: list[str] = []
+            secrets: list[str] = []
+            include_secret = (case_idx % 2 == 0)
+            for _ in range(rng.randint(2, 6)):
+                parts.append(rng.choice(cjk_chunks + eng_chunks + json_chunks))
+            if include_secret:
+                wrapped, needle = make_secret()
+                pos = rng.randint(0, len(parts))
+                parts.insert(pos, wrapped)
+                secrets.append(needle)
+            elif rng.random() < 0.3:
+                # Non-secret long token run (up to 3000 chars) to test holdback bound.
+                parts.append(" " + "z" * rng.randint(20, 3000) + " ")
+            text = "".join(parts)
+            piece_size = rng.randint(1, 50)
+            buffer = RedactedProseBuffer()
+            out_parts: list[str] = []
+            seen_so_far = ""
+            for i in range(0, len(text), piece_size):
+                piece = text[i:i + piece_size]
+                seen_so_far += piece
+                out_parts.append(buffer.feed(piece))
+                held = len(buffer._line) - buffer._cut
+                line = seen_so_far.rsplit("\n", 1)[-1]
+                # When no non-token secret value is open, held text must never
+                # exceed the trailing token run plus its preceding key context.
+                tok = token_tail_re.search(line)
+                tok_start = tok.start() if tok else len(line)
+                key = key_re.search(line, 0, tok_start)
+                bound = len(line) - (key.start() if key else tok_start)
+                if not include_secret:
+                    self.assertLessEqual(held, bound, (case_idx, line[tok_start - 30:]))
+            out_parts.append(buffer.flush())
+            stored = "".join(out_parts)
+            expected = redact_text(text)
+            if not include_secret:
+                self.assertEqual(stored, expected, f"case {case_idx}")
+            else:
+                for needle in secrets:
+                    self.assertNotIn(needle, stored, f"case {case_idx}")
+                self.assertEqual(stored, expected, f"case {case_idx}")
+
+    def test_newline_only_pieces_survive(self) -> None:
+        buffer = RedactedProseBuffer()
+        stored = buffer.feed("第一行\n") + buffer.feed("\n") + buffer.feed("\n第二行\n")
+        self.assertEqual(stored + buffer.flush(), "第一行\n\n\n第二行\n")
+
+    def test_final_flush_returns_the_held_word_once(self) -> None:
+        buffer = RedactedProseBuffer()
+        self.assertEqual(buffer.feed("hello wor"), "hello ")
+        self.assertEqual(buffer.flush(), "wor")
+        self.assertEqual(buffer.flush(), "")
+
+
+class PiStreamedProsePersistenceTests(unittest.TestCase):
+    """One assistant.delta row per batch, and the live text is not repeated."""
+
+    def _job(self, tmp: Path, settings: Settings) -> Job:
+        return Job(
+            "job-streamed",
+            JobMode.RUN,
+            "写一段话",
+            "unused",
+            state=JobState.RUNNING,
+            worktree_path=settings.codex_workspace_root,
+            log_path=settings.codex_task_root / "job.log",
+            final_message_path=settings.codex_task_root / "final.txt",
+            external_id="queue-job-1",
+        )
+
+    @staticmethod
+    def _delta(text: str) -> dict:
+        return {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": text}}
+
+    def _rows(self, settings: Settings) -> list[sqlite3.Row]:
+        db = Path(settings.codex_memory_root) / "state" / "job_queue.sqlite3"
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            return conn.execute(
+                "SELECT kind, payload_json FROM agent_events WHERE job_id = ? ORDER BY sequence",
+                ("queue-job-1",),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    def _delta_rows(self, settings: Settings) -> list[str]:
+        return [
+            json.loads(row["payload_json"])["text"]
+            for row in self._rows(settings)
+            if row["kind"] == "assistant.delta"
+        ]
+
+    def test_deltas_around_a_tool_are_stored_once_and_in_order(self) -> None:
+        before = "先检查一下" + "，然后继续" * 18
+        after = "，再看这里" + "，最后收尾" * 18
+        pieces_before = [before[i:i + 3] for i in range(0, len(before), 3)]
+        pieces_after = [after[i:i + 3] for i in range(0, len(after), 3)]
+        pieces = pieces_before + pieces_after
+        self.assertGreaterEqual(len(pieces), 50)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            events = [
+                *(self._delta(piece) for piece in pieces_before),
+                {
+                    "type": "tool_execution_start", "toolName": "bash",
+                    "toolCallId": "call-1", "args": {"command": "ls"},
+                },
+                {"type": "tool_execution_end", "toolCallId": "call-1"},
+                *(self._delta(piece) for piece in pieces_after),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": before + after}]}]},
+            ]
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-streamed", events))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.0):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            rows = self._rows(settings)
+            deltas = [json.loads(row["payload_json"])["text"] for row in rows
+                      if row["kind"] == "assistant.delta"]
+            self.assertLess(len(deltas), len(pieces))
+            tool_at = next(i for i, row in enumerate(rows) if row["kind"] == "tool.started")
+            before_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[:tool_at]
+                                  if row["kind"] == "assistant.delta")
+            after_text = "".join(json.loads(row["payload_json"])["text"] for row in rows[tool_at + 1:]
+                                 if row["kind"] == "assistant.delta")
+            self.assertEqual(before_text, before)
+            self.assertEqual(after_text, after)
+
+    def test_killed_run_stores_the_last_piece(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            script = tmp / "fake-pi-killed"
+            script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, signal, sys, time\n"
+                "sys.stdin.read()\n"
+                "def delta(text):\n"
+                "    print(json.dumps({'type': 'message_update', "
+                "'assistantMessageEvent': {'type': 'text_delta', 'delta': text}}), flush=True)\n"
+                "delta('写到一半')\n"
+                "time.sleep(0.05)\n"
+                "delta('，最后一句')\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            backend.pi_bin = str(script)
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, -9)
+            # Whatever the throttle did, the tail must be in the stored rows.
+            deltas = self._delta_rows(settings)
+            self.assertEqual("".join(deltas), "写到一半，最后一句")
+            self.assertTrue(deltas[-1].endswith("最后一句"))
+
+    def test_secret_split_across_deltas_is_redacted_in_stored_events(self) -> None:
+        pieces = ["先看这个密钥 sk-ab", "cdefghijklmnopqrstuvwxyz0123 然后继续"]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            # The gap makes the throttle flush between the two halves, which
+            # is where a secret used to end up stored in pieces.
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-split-secret", [
+                self._delta(pieces[0]),
+                0.15,
+                self._delta(pieces[1]),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": full}]}]},
+            ]))
+            job = self._job(tmp, settings)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            stored = "".join(self._delta_rows(settings))
+            self.assertEqual(stored, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", stored)
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            self.assertNotIn("abcdefghijklmnop", logged)
+
+    def test_split_secrets_never_reach_log_or_live_preview(self) -> None:
+        pieces = [
+            "password: ",
+            "hunter2secret",
+            " and ghp_ABCDEFGHIJ",
+            "KLMNOPQRSTUVWXYZ0123456789",
+        ]
+        full = "".join(pieces)
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            # The gap lets the throttle tick while the ghp_ token is still open.
+            backend.pi_bin = str(_write_fake_pi_timeline(tmp, "fake-pi-live-split-secret", [
+                self._delta(pieces[0]),
+                self._delta(pieces[1]),
+                0.15,
+                self._delta(pieces[2]),
+                self._delta(pieces[3]),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": full}]}]},
+            ]))
+            job = self._job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            self.assertTrue(any("password[REDACTED] and " in u for u in updates))
+            for fragment in ("hunter2secret", "ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ0123456789"):
+                for update in updates:
+                    self.assertNotIn(fragment, update)
+                self.assertNotIn(fragment, job.last_event)
+                self.assertNotIn(fragment, job.log_path.read_text(encoding="utf-8"))
+            self.assertEqual("".join(self._delta_rows(settings)), redact_text(full))
+            logged = "".join(
+                json.loads(line)["payload"]["text"]
+                for line in job.log_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line).get("kind") == "assistant.delta"
+            )
+            self.assertEqual(logged, redact_text(full))
+            parsed = PiBackend._parse_pi_event(self._delta("hunter2secret"))
+            self.assertIsNone(PiBackend._safe_log_record(parsed))
+
+    def test_thinking_indicator_flushes_held_prose_first(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            events = [
+                self._delta("the config "),
+                self._delta("file."),
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_start"}},
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "secret"}},
+                {"type": "message_update", "assistantMessageEvent": {"type": "thinking_end"}},
+                self._delta("after"),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": "the config file.after"}]}]},
+            ]
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-think-order", events))
+            job = self._job(tmp, settings)
+
+            from conveyor.agents.agent_events import emit_event
+
+            async def on_progress(text: str) -> None:
+                if not isinstance(text, StreamedProse):
+                    emit_event(settings, "assistant.delta", str(job.external_id), {"text": text})
+
+            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+                asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            self.assertEqual(
+                "".join(self._delta_rows(settings)),
+                "the config file." + run_ops.THINKING_INDICATOR + "after",
+            )
+
+    def test_progress_text_is_a_streamed_prose_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            backend.pi_bin = str(_write_fake_pi_events(tmp, "fake-pi-marker", [
+                self._delta(" 缩进保留"),
+                {"type": "agent_end", "messages": [{"role": "assistant", "content": [
+                    {"type": "text", "text": " 缩进保留"}]}]},
+            ]))
+            job = self._job(tmp, settings)
+            updates: list[str] = []
+
+            async def on_progress(text: str) -> None:
+                updates.append(text)
+
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+            self.assertEqual(job.return_code, 0, job.error)
+            prose = [u for u in updates if u.endswith(" ▍")]
+            self.assertTrue(prose)
+            for update in prose:
+                self.assertIsInstance(update, StreamedProse)
+                self.assertEqual(update, " 缩进保留 ▍")
+            # The cursor text is unchanged: the web port strips exactly " ▍".
+            self.assertEqual(updates[-1], " 缩进保留 ▍")
+
+
 class PiSystemPromptTests(unittest.TestCase):
     def test_system_prompt_names_the_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -830,6 +1305,22 @@ class PiSystemPromptTests(unittest.TestCase):
             prompt = backend._pi_system_prompt(job)
             self.assertIn(f"The project workspace is {job.worktree_path}", prompt)
             self.assertIn("SAFETY POLICY", prompt)
+
+    def test_system_prompt_sets_shell_timeouts_and_bans_whole_tree_searches(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            backend = PiBackend(_make_settings(Path(raw)))
+            for confirmed in (False, True):
+                job = Job(id="j1", mode=JobMode.RUN, prompt="hi", sandbox="workspace-write",
+                          destructive_confirmed=confirmed)
+                prompt = backend._pi_system_prompt(job)
+                self.assertIn("bash tool's `timeout`", prompt)
+                self.assertIn("up to 1800 for downloads, installs, clones, copies", prompt)
+                if confirmed:
+                    # The approved-deletion prompt keeps only the timeout sentence.
+                    self.assertNotIn("Never search whole trees", prompt)
+                else:
+                    self.assertIn("Never search whole trees such as /, /srv, /root or /home", prompt)
+                    self.assertIn("skip node_modules, .git, worktrees and caches", prompt)
 
 class PiProviderErrorTests(unittest.TestCase):
     _thinking_job = PiBackendTests._thinking_job
@@ -964,6 +1455,321 @@ class PiTimeoutStopTests(unittest.TestCase):
                     Path(raw), "trap '' TERM\ncat >/dev/null\nwhile true; do sleep 0.1; done\n")
             self.assertIn("Timed out", job.error)
             self.assertEqual(job.return_code, -9)
+
+    def test_accepted_stop_with_exit_zero_ends_cancelled(self) -> None:
+        from runner.operators import run as run_ops
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            logs_dir = tmp / "logs" / "j-stop-zero"
+            logs_dir.mkdir(parents=True)
+            job = Job(
+                "j-stop-zero", JobMode.RUN, "p", "unused",
+                state=JobState.RUNNING, worktree_path=tmp,
+                metadata_path=logs_dir / "job.json", max_attempts=1,
+            )
+            progress: list[str] = []
+
+            async def fake_validate() -> None:
+                pass
+
+            async def fake_worktree(_job: Job) -> Path:
+                return tmp
+
+            async def fake_attempt(j: Job, _on_progress: Any) -> None:
+                # Simulate a cancel accepted right before the CLI exits 0.
+                j.cancel_requested = True
+                j.last_event = "cancelling"
+                j.return_code = 0
+                j.error = ""
+
+            async def on_progress(text: str) -> None:
+                progress.append(text)
+
+            backend.validate = fake_validate  # type: ignore[method-assign]
+            backend._create_worktree = fake_worktree  # type: ignore[method-assign]
+            backend._run_codex_attempt = fake_attempt  # type: ignore[method-assign]
+            asyncio.run(run_ops._run_job(backend, job, on_progress))
+
+            self.assertEqual(job.state, JobState.CANCELLED)
+            self.assertEqual(job.error, "cancelled")
+            self.assertEqual(job.summary, "")
+            self.assertIn("Cancelled job j-stop-zero.", progress)
+
+    def test_stop_requested_during_pi_spawn_stops_process_and_cancels_job(self) -> None:
+        from runner.pi_agent import PiProviderSelection
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = _make_settings(tmp)
+            backend = PiBackend(settings)
+            marker = tmp / "got-term"
+            script = tmp / "fake-pi"
+            script.write_text(
+                f"#!/bin/sh\ntrap 'touch {marker}; exit 143' TERM\n"
+                "echo started > '" + str(tmp / "started") + "'\n"
+                "while true; do sleep 0.05; done\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            job = Job(
+                "j-spawn-cancel", JobMode.RUN, "p", "unused",
+                state=JobState.RUNNING, worktree_path=tmp,
+                log_path=tmp / "attempt.jsonl",
+                final_message_path=tmp / "final.txt",
+            )
+            real_create = asyncio.create_subprocess_exec
+            stop_calls: list[int] = []
+            real_stop = backend._stop_pi
+
+            async def create_and_cancel(*args: Any, **kwargs: Any) -> Any:
+                proc = await real_create(*args, **kwargs)
+                job.cancel_requested = True
+                job.last_event = "cancelling"
+                return proc
+
+            async def spy_stop(proc: Any) -> int | None:
+                stop_calls.append(proc.pid)
+                return await real_stop(proc)
+
+            async def on_progress(_text: str) -> None:
+                pass
+
+            selection = PiProviderSelection(
+                provider="deepseek", model="deepseek-chat", api_key_env="DEEPSEEK_API_KEY",
+                api_key="", models_json=None,
+            )
+            with patch("runner.pi_agent.asyncio.create_subprocess_exec", side_effect=create_and_cancel), \
+                    patch.object(backend, "_stop_pi", side_effect=spy_stop):
+                asyncio.run(backend._run_pi_attempt(job, [str(script)], dict(os.environ), selection, on_progress))
+
+            self.assertEqual(len(stop_calls), 1)
+            self.assertIsNone(job.process)
+            self.assertEqual(job.error, "cancelled")
+            self.assertIsNotNone(job.return_code)
+            self.assertFalse((tmp / "final.txt").exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(stop_calls[0], 0)
+
+_TOOL_FAKE_PI_HEAD = (
+    "#!/usr/bin/env python3\n"
+    "import json, os, signal, subprocess, sys, time\n"
+    "def emit(obj):\n"
+    "    print(json.dumps(obj), flush=True)\n"
+    "sys.stdin.read()\n"
+)
+_TOOL_AGENT_END = (
+    "emit({'type': 'agent_end', 'messages': [{'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok'}]}]})\n"
+)
+
+
+def _tool_start(call_id: str, name: str, args: dict) -> str:
+    return f"emit({{'type': 'tool_execution_start', 'toolName': {name!r}, 'toolCallId': {call_id!r}, 'args': {args!r}}})\n"
+
+
+def _tool_end(call_id: str) -> str:
+    return f"emit({{'type': 'tool_execution_end', 'toolCallId': {call_id!r}, 'isError': False}})\n"
+
+
+def _term_marker(marker: Path) -> str:
+    return (
+        f"def on_term(*_):\n    open({str(marker)!r}, 'w').close()\n    sys.exit(143)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+    )
+
+
+class PiToolTimeLimitTests(unittest.TestCase):
+    """A shell or search call that runs past its limit stops the job."""
+
+    def _run(self, tmp: Path, body: str, mode: JobMode = JobMode.RUN) -> tuple[Job, float]:
+        import dataclasses
+        settings = dataclasses.replace(_make_settings(tmp), codex_timeout_seconds=5)
+        backend = PiBackend(settings)
+        script = tmp / f"fake-pi-{mode.value}"
+        script.write_text(_TOOL_FAKE_PI_HEAD + body, encoding="utf-8")
+        script.chmod(0o755)
+        backend.pi_bin = str(script)
+        job = Job(
+            "job-tool-limit", mode, "p", "unused", state=JobState.RUNNING,
+            worktree_path=settings.codex_workspace_root,
+            log_path=settings.codex_task_root / "job.log",
+            final_message_path=settings.codex_task_root / "final.txt",
+        )
+
+        async def on_progress(text: str) -> None:
+            pass
+
+        started = time.monotonic()
+        with patch("runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
+            asyncio.run(backend._run_codex_attempt(job, on_progress))
+        return job, time.monotonic() - started
+
+    def test_silent_command_without_timeout_stops_the_job(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+            tmp = Path(raw)
+            marker = tmp / "got-term"
+            job, elapsed = self._run(
+                tmp, _term_marker(marker) + _tool_start("t1", "bash", {"command": "grep -rIl x /srv"})
+                + "time.sleep(5)\n")
+            got_term = marker.exists()
+        self.assertIn("任务已停止", job.error)
+        self.assertIn("grep -rIl x /srv", job.error)
+        self.assertIn("此前已做的修改会保留", job.error)
+        self.assertTrue(got_term, "pi got no SIGTERM")
+        self.assertLess(elapsed, 3)
+        self.assertNotEqual(job.return_code, 0)
+
+    def test_command_that_keeps_printing_is_still_stopped(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+            job, elapsed = self._run(
+                Path(raw), _tool_start("t1", "bash", {"command": "rg x /srv/log"})
+                + "while True:\n    emit({'type': 'tool_execution_update', 'toolCallId': 't1'})\n    time.sleep(0.01)\n")
+        self.assertIn("任务已停止", job.error)
+        self.assertLess(elapsed, 3)
+
+    def test_declared_timeout_longer_than_the_default_is_respected(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, \
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.02), \
+                patch("runner.pi_agent.TOOL_TIMEOUT_GRACE_SECONDS", 0.0):
+            job, elapsed = self._run(
+                Path(raw), _tool_start("t1", "bash", {"command": "make test", "timeout": 0.2})
+                + "time.sleep(5)\n")
+        self.assertIn("超过 0.2 秒", job.error)
+        self.assertGreaterEqual(elapsed, 0.15)
+
+    def test_tool_that_ends_in_time_is_not_stopped_by_a_later_silence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05):
+            job, _ = self._run(
+                Path(raw), _tool_start("t1", "bash", {"command": "ls -R src"}) + _tool_end("t1")
+                + "time.sleep(0.2)\n" + _TOOL_AGENT_END)
+        self.assertEqual(job.error, "")
+        self.assertEqual(job.return_code, 0)
+
+    def test_parallel_calls_keep_their_own_timers(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+            job, _ = self._run(
+                Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl slow-one /srv"})
+                + _tool_start("t2", "grep", {"pattern": "quick"}) + _tool_end("t2")
+                + "time.sleep(5)\n")
+        self.assertIn("slow-one", job.error)
+        self.assertNotIn("quick", job.error)
+
+    def test_non_search_commands_keep_the_default_limit_in_every_mode(self) -> None:
+        body = _tool_start("t1", "bash", {"command": "make test"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
+        with tempfile.TemporaryDirectory() as raw, \
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
+            fix_job, _ = self._run(Path(raw), body, JobMode.FIX)
+            run_job, _ = self._run(Path(raw), body, JobMode.RUN)
+        self.assertEqual(fix_job.error, "")
+        self.assertEqual(run_job.error, "")
+
+    def test_bash_search_in_fix_mode_gets_the_default_limit(self) -> None:
+        body = _tool_start("t1", "bash", {"command": "grep -rIl x src"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
+        with tempfile.TemporaryDirectory() as raw, \
+                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
+            job, _ = self._run(Path(raw), body, JobMode.FIX)
+        self.assertEqual(job.error, "")
+
+    def test_hanging_grep_is_stopped_and_leaves_no_child(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+            tmp = Path(raw)
+            child_file = tmp / "child.pid"
+            job, _ = self._run(
+                tmp, _tool_start("g1", "grep", {"pattern": "x", "path": "/"})
+                + "child = subprocess.Popen(['sleep', '30'])\n"
+                + f"open({str(child_file)!r}, 'w').write(str(child.pid))\n"
+                + "time.sleep(5)\n")
+            child_pid = int(child_file.read_text(encoding="utf-8"))
+            for _ in range(40):
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("grep's child process is still alive")
+        self.assertIn("任务已停止", job.error)
+        self.assertIn("grep", job.error)
+
+    def test_limit_stop_is_flagged_and_never_a_rate_limit(self) -> None:
+        # The quoted command text contains 429, so only the flag can keep this from a retry.
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+            job, _ = self._run(
+                Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl '429 rate limit' /srv"})
+                + "time.sleep(5)\n")
+            backend = PiBackend(_make_settings(Path(raw)))
+        self.assertIn("任务已停止", job.error)
+        self.assertIn("429 rate limit", job.error)
+        self.assertTrue(job.tool_limit_hit)
+        self.assertFalse(backend._is_rate_limited(job))
+
+    def test_tool_time_limit_values(self) -> None:
+        from runner.pi_agent import _tool_time_limit
+
+        run = Job("j", JobMode.RUN, "p", "unused")
+        fix = Job("j", JobMode.FIX, "p", "unused")
+        # Searches: grep and find tools, and bash search commands in RUN mode.
+        self.assertEqual(_tool_time_limit(run, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "find", None), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "rg x src"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "cat a | grep b"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la && ls -R src"}), 180.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "FOO=1 du -sh ."}), 180.0)
+        self.assertEqual(_tool_time_limit(fix, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "grep -r x src"}), 900.0)
+        # Everything else gets the default, in every mode.
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "git clone https://x/y.git"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "echo grep"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la"}), 900.0)
+        self.assertEqual(_tool_time_limit(run, "bash", None), 900.0)
+        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "make test"}), 900.0)
+        # A declared timeout wins; numeric strings count as declared.
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": 60}), 75.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": "600"}), 615.0)
+        self.assertEqual(_tool_time_limit(run, "grep", {"timeout": 60}), 75.0)
+        self.assertEqual(_tool_time_limit(run, "bash", {"timeout": 99999}), 1815.0)
+        for bad in (True, -5, 0, "soon", "nan", float("nan"), float("inf")):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": bad}), 900.0, bad)
+
+    def test_search_limit_needs_only_searches_and_harmless_readers(self) -> None:
+        from runner.pi_agent import _tool_time_limit
+
+        run = Job("j", JobMode.RUN, "p", "unused")
+        search = 180.0
+        default = 900.0
+        # A search with harmless readers, redirections and &-free plumbing is still a search.
+        for command in (
+            'grep -rIl "x" /srv /root /home 2>/dev/null --exclude-dir=.git | head',
+            "cd /srv && find . -name '*.py' | wc -l",
+            "ls -d a b | head -50; grep -ril 'abc' /srv -s 2>/dev/null | head",
+            "ls -R /",
+            "grep x /srv >out.txt 2>&1",
+            "grep x /srv &>/dev/null",
+        ):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), search, command)
+        # Any other command in the line, or a find that deletes or runs things, means the normal limit.
+        for command in (
+            "npm test | grep fail",
+            "docker build . 2>&1 | tee log | grep Step",
+            "npm ci 2>&1 | grep -v warn",
+            "cargo build && du -sh target",
+            "find /srv/old -type f -delete",
+            "find /srv -name x -exec rm {} \\;",
+            "grep x /srv | xargs rm",
+            "grep x $(echo /srv)",
+            "grep x /srv; cat <<EOF\nhi\nEOF",
+            "grep 'unclosed /srv",
+        ):
+            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), default, command)
+        # A deletion job never gets the search limit, not even for a plain search.
+        approved = Job("j", JobMode.RUN, "p", "unused", destructive_confirmed=True)
+        self.assertEqual(_tool_time_limit(approved, "bash", {"command": "grep -r x /srv"}), default)
+        self.assertEqual(_tool_time_limit(approved, "grep", {"pattern": "x"}), default)
+
 
 class PiProviderErrorTextTests(unittest.TestCase):
     def test_common_provider_errors_get_a_chinese_hint_and_keep_the_raw_text(self) -> None:

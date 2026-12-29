@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import json
-from conveyor.automation import event_triggers
+from conveyor.core import event_hooks
 from personal_tools.base import ToolResult
 
 
 async def hook_list(settings, arg="", **kwargs):
-    if not event_triggers.enabled(settings):
+    if not event_hooks.enabled(settings):
         return ToolResult(False, "Hooks disabled (CONVEYOR_HOOKS_ENABLED=1).")
-    rows = event_triggers.list_hooks(settings)
+    rows = event_hooks.list_hooks(settings)
     if not rows:
         return ToolResult(True, "No hooks configured.")
     return ToolResult(True, "\n".join(
@@ -20,7 +20,7 @@ async def hook_list(settings, arg="", **kwargs):
 
 async def hook_manage(settings, arg="", **kwargs):
     """add <routine id> [github] [| JSON filter]; rotate|pause|resume|delete <hook id>."""
-    if not event_triggers.enabled(settings):
+    if not event_hooks.enabled(settings):
         return ToolResult(False, "Hooks disabled (CONVEYOR_HOOKS_ENABLED=1).")
     action, _, rest = (arg or "").strip().partition(" ")
     subject, _, filter_text = rest.partition("|")
@@ -34,17 +34,17 @@ async def hook_manage(settings, arg="", **kwargs):
                 raise ValueError("mode must be github or omitted (generic)")
             mode = "github" if len(tokens) == 2 else "generic"
             filt = json.loads(filter_text.strip()) if filter_text.strip() else {}
-            item = event_triggers.create_hook(settings, int(tokens[0]), filt, mode,
+            item = event_hooks.create_hook(settings, int(tokens[0]), filt, mode,
                                               claim_in_web=True)
             return ToolResult(True, f"Hook: {item['path']} ({mode}). Secret available once in Web Console via authenticated GET /api/hooks/{item['hook_id']}/secret.")
         if action == "rotate":
-            item = event_triggers.rotate_hook(settings, subject, claim_in_web=True)
+            item = event_hooks.rotate_hook(settings, subject, claim_in_web=True)
             return ToolResult(True, f"Rotated hook: {item['path']}. Secret available once in Web Console via authenticated GET /api/hooks/{item['hook_id']}/secret.")
         if action in ("pause", "resume"):
-            item = event_triggers.set_paused(settings, subject, action == "pause")
+            item = event_hooks.set_paused(settings, subject, action == "pause")
             return ToolResult(True, f"{item['hook_id']}: {'paused' if item['paused'] else 'active'}")
         if action == "delete":
-            if not event_triggers.delete_hook(settings, subject):
+            if not event_hooks.delete_hook(settings, subject):
                 raise KeyError("hook not found")
             return ToolResult(True, "Hook deleted.")
         return ToolResult(False, "Usage: add <routine id> [github] [| JSON filter]; rotate|pause|resume|delete <hook id>")

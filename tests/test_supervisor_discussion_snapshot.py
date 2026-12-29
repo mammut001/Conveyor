@@ -79,19 +79,9 @@ def _make_settings(root: Path) -> Settings:
 
 
 def _init_git_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Supervisor Test"], check=True)
-    (repo_dir / "README.md").write_text("# Test Repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "initial commit"], check=True, capture_output=True)
-    return subprocess.run(
-        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"README.md": "# Test Repo\n"}, "initial commit")
 
 
 class FakeRunner:
@@ -441,7 +431,7 @@ class SupervisorDiscussionSnapshotTests(unittest.TestCase):
         self.store.append(sid, "user", "Critical specification that must not be lost")
 
         with patch.object(self.store, "recent_messages", side_effect=sqlite3.OperationalError("disk I/O error")):
-            with patch("conveyor.agents.supervisor_service.get_transcript_store", return_value=self.store):
+            with patch("conveyor.agents.supervisor.service.discussion.get_transcript_store", return_value=self.store):
                 with self.assertRaises(SupervisorServiceError) as cm:
                     create_scoped_task(self.settings, {
                         "repo_id": self.repo["id"],

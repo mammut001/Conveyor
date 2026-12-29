@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 _DEDUP_TIMESTAMP_PREFIX_RE = re.compile(r"^\s*\[[^\]]*\]\s*")
 
 
@@ -138,6 +138,9 @@ async def append_memo(
     content = (content or "").strip()
     if not content:
         raise ValueError("Memo content is empty.")
+    # MEMORY.md is line-based: a pasted multi-line note has to stay one
+    # bullet, or de-dup, reclassify_unfiled and _extract_section all break.
+    content = " ".join(content.split())
     worktree = await self._ensure_today_worktree()
     memory_path = self._memory_path(worktree)
     existing = ""

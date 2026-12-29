@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from conveyor.browser.browser_login_credentials import enabled, put, public_list, remove
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied
-from conveyor.web.console_secrets import SecretStoreError
+from conveyor.core.secret_store import SecretStoreError
 
 
 def get(handler, path):

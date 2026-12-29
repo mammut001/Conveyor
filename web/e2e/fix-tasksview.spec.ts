@@ -93,6 +93,24 @@ test('draft is restored when the submitted run fails', async ({ page }) => {
   await expect(box).toHaveValue('重新整理按钮样式', { timeout: 15_000 })
 })
 
+test('draft and 改代码 mode come back when the submitted run fails', async ({ page }) => {
+  const submitted: unknown[] = []
+  const old = job('q0', 'completed', 'run', '之前的问题', 30)
+  await install(page, [old], { submitted })
+  await openTasks(page)
+  const box = page.getByLabel('任务内容')
+  await page.getByRole('button', { name: '改代码', exact: true }).click()
+  await box.fill('把登录按钮改成蓝色')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect.poll(() => submitted.length).toBe(1)
+  expect(submitted[0]).toMatchObject({ mode: 'fix' })
+  await page.getByRole('button', { name: '提问', exact: true }).click()
+  await expect(page.getByRole('button', { name: '提问', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await install(page, [old, job('q-new', 'failed', 'fix', '把登录按钮改成蓝色', 0, { error: RAW })], { submitted })
+  await expect(box).toHaveValue('把登录按钮改成蓝色', { timeout: 15_000 })
+  await expect(page.getByRole('button', { name: '改代码', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('one failed agents poll does not move the owner off 任务', async ({ page }) => {
   // CI (run 44605614824): /api/agents failed once, refresh() read that as "agents off", the
   // next good poll flipped them back on and the land-on-对话 effect left 任务.

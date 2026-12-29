@@ -5,13 +5,13 @@ const origin = `http://127.0.0.1:${port}`
 
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: false,
+  fullyParallel: true,
   reporter: 'list',
   use: {
     baseURL: origin,
     headless: true,
     viewport: { width: 1440, height: 1000 },
-    screenshot: 'on',
+    screenshot: 'only-on-failure',
   },
   webServer: {
     command: `npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,

@@ -259,12 +259,17 @@ def _parse_cn_next_month_day(
     return _strip_anchor_and_time(text, next_month_m, time_m), due
 
 
+def _after(now_local: datetime, delta: timedelta) -> datetime:
+    """Add real elapsed time across DST changes instead of wall-clock arithmetic."""
+    return (now_local.astimezone(timezone.utc) + delta).astimezone(now_local.tzinfo)
+
+
 def _parse_chinese(text: str, now_local: datetime) -> tuple[str, datetime] | None:
     """明天早上8点 / 下午3点半 / 今晚九点十五分 / 10分钟后 / 2小时后 / 10:30."""
     m = _CN_IN.search(text)
     if m:
         delta = _parse_cn_in(m)
-        return None if delta is None else (_strip_match(text, m), now_local + delta)
+        return None if delta is None else (_strip_match(text, m), _after(now_local, delta))
     days_m = _CN_DAYS_LATER.search(text)
     if days_m:
         return _parse_cn_days_later(text, days_m, now_local)
@@ -335,14 +340,14 @@ def parse_reminder_text(
     if m:
         minutes = int(m.group(1))
         body = _strip_match(text, m)
-        due = now_local + timedelta(minutes=minutes)
+        due = _after(now_local, timedelta(minutes=minutes))
         return body, due.astimezone(timezone.utc)
 
     m = _IN_HOURS.search(text)
     if m:
         hours = int(m.group(1))
         body = _strip_match(text, m)
-        due = now_local + timedelta(hours=hours)
+        due = _after(now_local, timedelta(hours=hours))
         return body, due.astimezone(timezone.utc)
 
     m = _TOMORROW.search(text)

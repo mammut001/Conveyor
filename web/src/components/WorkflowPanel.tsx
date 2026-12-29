@@ -110,6 +110,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
   const [title, setTitle] = useState('New personal workflow')
   const [draftSteps, setDraftSteps] = useState('documents|Prepare materials checklist\nbrowser|Complete a draft in a test portal\nhuman|Identity / MFA checkpoint\nwork|Review all fields\nsubmission|User-controlled final submission checkpoint')
   const [error, setError] = useState('')
+  const [disabled, setDisabled] = useState(false)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [formOpen, setFormOpen] = useState(false)
@@ -146,13 +147,21 @@ export function WorkflowPanel({ token, focusId }: Props) {
   const refresh = useCallback(async () => {
     try {
       const data = await request<{ items: Workflow[] }>('/api/workflows')
+      setDisabled(false)
       setItems(data.items)
       setSelectedId(prev => {
         const preferred = focusId || prev
         return data.items.some(item => item.id === preferred) ? preferred : data.items[0]?.id || ''
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load workflows')
+      if ((err as Error & { status?: number } | null)?.status === 409) {
+        setDisabled(true)
+        setError('')
+        setItems([])
+      } else {
+        setDisabled(false)
+        setError(err instanceof Error ? err.message : 'Failed to load workflows')
+      }
     } finally {
       setLoading(false)
     }
@@ -254,6 +263,16 @@ export function WorkflowPanel({ token, focusId }: Props) {
     }
     rememberAction(pending)
     await sendPendingAction(pending)
+  }
+
+  if (disabled) {
+    return (
+      <div className="workflow-panel">
+        <p role="status">
+          工作流没有开启。需要的话，在服务器上设置 CONVEYOR_WORKFLOWS_ENABLED=true 后重启。
+        </p>
+      </div>
+    )
   }
 
   return (

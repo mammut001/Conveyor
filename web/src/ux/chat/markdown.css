@@ -1,0 +1,42 @@
+/* ---------- Markdown: tables and code scroll inside their own box ---------- */
+
+.primary-interface .formatted-text-flow { min-width: 0; max-width: 100%; }
+.primary-interface .formatted-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 8px; }
+.primary-interface .formatted-table { font-size: 13px; }
+.primary-interface .formatted-table th { background: #f6f7f9; color: #1f2328; white-space: nowrap; }
+.primary-interface .formatted-table td { color: #1f2328; }
+
+.primary-interface .code-block-container {
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0 6px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f8f9fb;
+  box-shadow: none;
+  overflow: hidden;
+}
+.primary-interface .code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 2px 6px 2px 12px;
+  border-bottom: 1px solid #eceef1;
+  background: #f2f4f7;
+}
+.primary-interface .code-lang-tag { color: #646b78; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-transform: none; }
+.primary-interface .code-block-header .code-copy-btn { background: transparent; color: #4b5563; }
+.primary-interface .code-block-header .code-copy-btn:hover { background: #e5e7eb; color: #1f2328; }
+.primary-interface .code-block-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: transparent;
+  color: #1f2328;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.primary-interface .inline-code { border-color: #e5e7eb; background: #f2f4f7; color: #a94c34; font-size: 13px; }

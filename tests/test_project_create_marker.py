@@ -1,6 +1,7 @@
 """R19: the `.conveyor-project-create` rollback marker must not stay in the owner's repo."""
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -36,7 +37,7 @@ class ProjectCreateMarkerTests(unittest.TestCase):
         self.assertFalse((path / MARKER).exists())
 
     def test_failed_create_still_rolls_back(self) -> None:
-        with patch.object(svc, "register_repository", side_effect=RuntimeError("boom")):
+        with patch("conveyor.agents.supervisor.service.repositories.register_repository", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 svc.create_managed_project(self.settings, name="marker-fail")
         self.assertFalse(self._project_dir("marker-fail").exists())
@@ -70,7 +71,7 @@ class ProjectCreateMarkerTests(unittest.TestCase):
         self.assertTrue((unregistered / MARKER).exists())
 
     def test_cleanup_never_raises_and_never_creates_projects_root(self) -> None:
-        with patch.object(svc, "list_repositories", side_effect=RuntimeError("db down")):
+        with patch("conveyor.agents.supervisor.service.repositories.list_repositories", side_effect=RuntimeError("db down")):
             self.assertEqual(svc.clear_stale_project_create_markers(self.settings), 0)
         fresh = _make_settings(self.root / "fresh")
         self.assertEqual(svc.clear_stale_project_create_markers(fresh), 0)
@@ -78,8 +79,24 @@ class ProjectCreateMarkerTests(unittest.TestCase):
 
     def test_startup_recovery_survives_a_cleanup_failure(self) -> None:
         from conveyor.agents import agent_supervisor as ags
-        with patch.object(svc, "clear_stale_project_create_markers", side_effect=RuntimeError("boom")):
-            self.assertIsInstance(ags.recover_on_startup(self.settings), list)
+        from conveyor.agents.supervisor.service import projects, worker
+
+        calls = []
+
+        def cleanup(_settings):
+            calls.append("cleanup")
+            raise RuntimeError("boom")
+
+        async def start_worker() -> None:
+            manager = worker.SupervisorWorkerManager(asyncio.get_running_loop())
+            manager._settings = self.settings
+            manager._closed = True  # only the start-up step, no claiming
+            await manager._run_loop()
+
+        with patch.object(projects, "clear_stale_project_create_markers", side_effect=cleanup), \
+                patch.object(ags, "recover_on_startup", side_effect=lambda _s: calls.append("tasks") or []):
+            asyncio.run(start_worker())
+        self.assertEqual(calls, ["cleanup", "tasks"])
 
 
 if __name__ == "__main__":

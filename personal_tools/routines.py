@@ -5,7 +5,7 @@ from typing import Any
 
 from conveyor.core.config import Settings
 from personal_tools.base import ToolResult
-from conveyor.automation import routines
+from conveyor.core import routines_store as routines
 
 
 async def routine_list(

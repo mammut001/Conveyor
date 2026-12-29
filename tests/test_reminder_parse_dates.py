@@ -382,5 +382,48 @@ class ChineseRelativeAndBareTimeParseTests(unittest.TestCase):
         self.assertIn("下个月3号", REMIND_USAGE)
 
 
+class RelativeReminderDstTests(unittest.TestCase):
+    def test_relative_reminders_add_real_time_across_dst(self) -> None:
+        cases = [
+            (
+                datetime(2027, 3, 14, 4, 0, tzinfo=timezone.utc),
+                "8小时后 吃药",
+                "吃药",
+                datetime(2027, 3, 14, 12, 0, tzinfo=timezone.utc),
+            ),
+            (
+                datetime(2027, 3, 14, 4, 0, tzinfo=timezone.utc),
+                "in 8h take meds",
+                "take meds",
+                datetime(2027, 3, 14, 12, 0, tzinfo=timezone.utc),
+            ),
+            (
+                datetime(2026, 11, 1, 3, 0, tzinfo=timezone.utc),
+                "in 8h wake up",
+                "wake up",
+                datetime(2026, 11, 1, 11, 0, tzinfo=timezone.utc),
+            ),
+            (
+                datetime(2026, 11, 1, 5, 50, tzinfo=timezone.utc),
+                "in 20m check oven",
+                "check oven",
+                datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc),
+            ),
+            (
+                datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc),
+                "10分钟后 关火",
+                "关火",
+                datetime(2026, 11, 1, 6, 20, tzinfo=timezone.utc),
+            ),
+        ]
+        for now_utc, text, expected_body, expected_utc in cases:
+            with self.subTest(now=now_utc.isoformat(), text=text):
+                got = parse_reminder_text(text, tz_name="America/Toronto", now=now_utc)
+                self.assertIsNotNone(got)
+                body, due = got
+                self.assertEqual(body, expected_body)
+                self.assertEqual(due.astimezone(timezone.utc), expected_utc)
+
+
 if __name__ == "__main__":
     unittest.main()

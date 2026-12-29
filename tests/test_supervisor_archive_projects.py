@@ -50,13 +50,9 @@ def _git(repo_dir: Path, *args: str) -> str:
 
 
 def _init_repo(repo_dir: Path) -> None:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git(repo_dir, "init", "-b", "main")
-    _git(repo_dir, "config", "user.email", "test@example.com")
-    _git(repo_dir, "config", "user.name", "Supervisor Test")
-    (repo_dir / "README.md").write_text("# Test Repo\n", encoding="utf-8")
-    _git(repo_dir, "add", "-A")
-    _git(repo_dir, "commit", "-qm", "initial commit")
+    from tests.git_repo_template import init_repo
+
+    init_repo(repo_dir, {"README.md": "# Test Repo\n"}, "initial commit")
 
 
 class _FakeHandler:
@@ -75,6 +71,9 @@ class _FakeHandler:
 
     def _json(self, status: Any, payload: dict[str, Any]) -> None:
         self.response = (int(status), payload)
+
+    def _json_poll(self, status: Any, payload: dict[str, Any]) -> None:
+        self._json(status, payload)
 
 
 class ArchiveServiceAndApiTests(unittest.TestCase):
@@ -106,6 +105,20 @@ class ArchiveServiceAndApiTests(unittest.TestCase):
         handle_get(handler, path, path.strip("/").split("/"), query or {})
         assert handler.response is not None
         return handler.response
+
+    def test_task_finds_its_repository_after_the_folder_moved(self) -> None:
+        def resolve() -> str:
+            return ags._resolve_task_repo_id(self.settings, {}, str(moved))
+
+        self.assertEqual(ags._resolve_task_repo_id(self.settings, {}, str(self.repo_dir)), self.repo_id)
+        moved = self.root / "moved-repo"
+        self.repo_dir.rename(moved)
+        self.repo_dir.symlink_to(moved)
+        with patch.object(svc.subprocess, "run", side_effect=AssertionError("no git call for a lookup")):
+            self.assertEqual(resolve(), self.repo_id)
+        with svc._connect(self.settings) as conn:
+            conn.execute("UPDATE supervisor_repositories SET archived_at = '2026-01-01T00:00:00Z'")
+        self.assertEqual(resolve(), "", "an archived repository only counts under its registered path")
 
     def test_schema_migration_adds_archived_at_column(self) -> None:
         legacy_root = self.root / "legacy"

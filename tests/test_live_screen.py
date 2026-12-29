@@ -145,6 +145,16 @@ class DisabledTests(unittest.TestCase):
 
 
 class FrameTests(LiveScreenCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # One tenth of the production waits; the ratios between them stay the same.
+        for name, value in (("SETTLE_INTERVAL_SECONDS", 0.015),
+                            ("SETTLE_MAX_SECONDS", 0.15),
+                            ("DISMISS_SETTLE_SECONDS", 0.08)):
+            patcher = mock.patch.object(live_screen, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_frame_then_no_content_until_the_screen_changes(self) -> None:
         seq, data, size, pointer = self.screen.frame(since=0, wait=3)
         self.assertEqual((data, size, pointer), (JPEG_A, (1024, 768), (400, 300)))

@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 
 from conveyor.agents import agent_context as ac
+from conveyor.core.env_flags import env_flag
 from agent_coordination import agent_delegation
 
 log = logging.getLogger("main_router")
@@ -63,15 +63,14 @@ class Decision:
 def enabled(settings):
     from conveyor.agents.agent_security import killed
     return (not killed(settings) and agent_delegation.enabled(settings) and
-            os.environ.get("CONVEYOR_MAIN_ROUTER", "").lower()
-            in ("1", "true", "yes", "on"))
+            env_flag("CONVEYOR_MAIN_ROUTER"))
 
 
 def spec(settings):
     """Internal confirmation-only action: deliberately absent from model tools."""
     if not enabled(settings):
         return None
-    from handlers.tools.registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     from types import SimpleNamespace
     return SimpleNamespace(
         summary="Route a task to a named Agent after explicit owner approval.",
@@ -252,8 +251,11 @@ async def choose(settings, msg, *, model=None):
         return Decision(None, reason="ambiguous")
 
 
-async def maybe_route(msg, port, settings):
-    """Intercept the owner's normal main chat only when a safe target exists."""
+async def maybe_route(msg, port, settings, *, request_confirmation):
+    """Intercept the owner's normal main chat only when a safe target exists.
+
+    ``request_confirmation`` shows the approval card; nothing is delegated here.
+    """
     if not enabled(settings):
         return False
     decision = await choose(settings, msg)
@@ -265,38 +267,38 @@ async def maybe_route(msg, port, settings):
         agent_id=decision.agent_id or "default", reason=decision.reason)
     if decision.agent_id is None:
         return False
-    from handlers.tools.runner import _request_confirmation
     payload = json.dumps({"to": decision.agent_id, "task": decision.task,
                           "tools_subset": list(decision.tools)}, ensure_ascii=True)
-    await _request_confirmation(msg, port, settings, "main.route_delegate", payload)
+    await request_confirmation(msg, port, settings, "main.route_delegate", payload)
     return True
 
 
 def confirm(settings, action, token):
     """Original human-confirmation path; remap only authenticated owner to Web."""
+    from conveyor.core.action_result import ActionResult
     from conveyor.agents import agents
     from conveyor.agents import main_router_results as results
     from channel.auth import is_allowed
     from channel.types import InboundMessage
     from conveyor.core.transcript_store import session_identity
     if not enabled(settings) or action.tool_name != "main.route_delegate":
-        return "main route disabled"
+        return ActionResult("main route disabled", ok=False)
     inbound = InboundMessage(channel=action.channel, chat_id=action.chat_id,
                              operator_id=action.operator_id, message_id=None,
                              text="confirm", chat_type="p2p")
     if not is_allowed(inbound, settings):
-        return "main route denied"
+        return ActionResult("main route denied", ok=False)
     if action.channel == "feishu" and not getattr(settings, "lark_allowed_open_id", None):
-        return "main route denied"
+        return ActionResult("main route denied", ok=False)
     if ac.resolve(settings, action.channel, action.chat_id,
                   action.operator_id).agent_id != agents.DEFAULT_AGENT_ID:
-        return "main route denied"
+        return ActionResult("main route denied", ok=False)
     try:
         request = agent_delegation.parse_request(action.arg)
         target = ac.resolve(settings, "web", agents.chat_id_for(request["to"]),
                             agents.WEB_OPERATOR)
         if target.agent_id != request["to"] or target.agent_id == agents.DEFAULT_AGENT_ID:
-            return "main route denied"
+            return ActionResult("main route denied", ok=False)
         ctx = ac.resolve(settings, "web",
                          agents.chat_id_for(agents.DEFAULT_AGENT_ID), agents.WEB_OPERATOR)
         # Store owner-only routing metadata before enqueue, so a fast worker
@@ -311,8 +313,9 @@ def confirm(settings, action, token):
             answer = agent_delegation.enqueue(settings, approved_arg,
                 channel="web", chat_id=agents.chat_id_for(agents.DEFAULT_AGENT_ID),
                 operator_id=agents.WEB_OPERATOR, approved=True)
-        if not answer.startswith("agent task queued: "):
+        queued = answer.startswith("agent task queued: ")
+        if not queued:
             results.remove(settings, key)
-        return answer
+        return ActionResult(answer, ok=queued)
     except (ac.AgentContextDenied, ValueError, TypeError, KeyError):
-        return "main route denied"
+        return ActionResult("main route denied", ok=False)

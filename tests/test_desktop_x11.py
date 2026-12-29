@@ -586,7 +586,7 @@ class LoopTests(Case):
 
         async def scenario():
             with mock.patch("conveyor.desktop.desktop_linux_browser.LinuxBrowserController.ensure", ensure), \
-                    mock.patch("conveyor.entrypoints.agent_desktops.request_browser", side_effect=AssertionError("supervisor")):
+                    mock.patch("conveyor.core.agent_desktop_files.request_browser", side_effect=AssertionError("supervisor")):
                 failed = await backend.execute_step(
                     self.settings, task["task_id"], ensure_step,
                     {"action": "observe", "ensure_browser": True},
@@ -614,7 +614,7 @@ class LoopTests(Case):
 
         async def retry():
             with mock.patch("conveyor.desktop.desktop_linux_browser.LinuxBrowserController.ensure", ensure), \
-                    mock.patch("conveyor.entrypoints.agent_desktops.request_browser", side_effect=AssertionError("supervisor")):
+                    mock.patch("conveyor.core.agent_desktop_files.request_browser", side_effect=AssertionError("supervisor")):
                 return await backend.execute_step(
                     self.settings, task["task_id"], again,
                     {"action": "observe", "ensure_browser": True},
@@ -650,7 +650,7 @@ class LoopTests(Case):
         )["step_id"]
 
         async def after():
-            with mock.patch("conveyor.entrypoints.agent_desktops.request_browser", side_effect=AssertionError("supervisor")):
+            with mock.patch("conveyor.core.agent_desktop_files.request_browser", side_effect=AssertionError("supervisor")):
                 return await backend.execute_step(
                     self.settings, task["task_id"], resumed, {"action": "observe"},
                 )
@@ -682,7 +682,7 @@ class LoopTests(Case):
         backend.desktop.env["XAUTHORITY"] = str(auth)
 
         async def scenario():
-            with mock.patch.object(desktop_x11, "BROWSER_WAIT_SECONDS", 1.5):
+            with mock.patch.object(desktop_x11, "BROWSER_WAIT_SECONDS", 0.2):
                 await backend._prepare()
 
         asyncio.run(scenario())

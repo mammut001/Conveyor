@@ -93,29 +93,6 @@
   overflow-wrap: anywhere;
 }
 
-.worker-runnable {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
-.worker-runnable.is-runnable {
-  background: #ecfdf3;
-  color: #15803d;
-  border: 1px solid #bbf7d0;
-}
-
-.worker-runnable.is-not-runnable {
-  background: #f2f4f7;
-  color: #646b78;
-  border: 1px solid #e5e7eb;
-}
-
 .worker-controls {
   display: flex;
   align-items: center;

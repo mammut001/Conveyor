@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from conveyor.core.atomic_file import write_text_atomic
 from mcp_client.types import ServerConfig
 from mcp_client.toml_support import parse_toml, normalize_toml_server, strict_server
 
@@ -420,25 +421,8 @@ def save_disabled_servers(memory_root: Path, disabled: set[str]) -> None:
     """Save disabled server names to 0600 state file atomically."""
     path = state_file_path(memory_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps({"disabled": sorted(disabled)}, indent=2).encode("utf-8")
-    tmp_path = path.with_suffix(".tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(tmp_path, flags, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-        tmp_path.replace(path)
-    except Exception:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-        raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    content = json.dumps({"disabled": sorted(disabled)}, indent=2)
+    write_text_atomic(path, content, mode=0o600)
 
 
 def is_server_effective_enabled(server: ServerConfig, disabled_set: set[str]) -> bool:

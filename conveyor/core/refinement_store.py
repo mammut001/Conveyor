@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from conveyor.core.transcript_store import session_identity
 
@@ -412,6 +412,17 @@ class RefinementStore:
         finally:
             conn.close()
 
+    def active_session_ids(self) -> set[str]:
+        """Ids of sessions that currently have an active refinement chain."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT session_id FROM session_worktrees WHERE state = 'active'"
+            ).fetchall()
+            return {str(row["session_id"]) for row in rows if row["session_id"]}
+        finally:
+            conn.close()
+
 
 _EXPLANATION_RE = re.compile(
     r"(?:为什么|为啥|怎么回事|解释|原因|风险|分别干嘛|做了什么|是什么|什么是|\?|？|"
@@ -440,10 +451,10 @@ def stable_session_id(channel: str, chat_id: str, operator_id: str) -> str:
     return session_identity(channel, chat_id, operator_id)
 
 
-def should_route_refinement(settings: Any, msg: Any) -> bool:
+def should_route_refinement(settings: Any, msg: Any,
+                            session_id_for: Callable[[Any, Any], str]) -> bool:
     if not is_refinement_feedback(getattr(msg, "text", "")):
         return False
-    from conveyor.agents.agent_conversations import refinement_id
-    session_id = refinement_id(settings, msg)
+    session_id = session_id_for(settings, msg)
     store = RefinementStore(settings)
     return store.active(session_id) is not None or store.pending_or_running(session_id)

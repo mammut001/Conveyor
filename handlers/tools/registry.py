@@ -1,60 +1,13 @@
-"""handlers/tools/registry.py — structured tool registry.
+"""The tool table with the built-in tools in it.
 
-Each ToolSpec describes a deterministic capability the bot can invoke
-without Codex. Dangerous tools require explicit operator confirmation
-before execution (see handlers/tools/confirm.py).
+The table itself lives in conveyor.core.tool_registry and starts empty; the
+built-in tools are added when the handlers.tools package loads. Code that looks
+a tool up (get_tool, TOOL_REGISTRY, requires_confirmation) must import from
+here, which loads the package first. Code that only needs a type can import
+conveyor.core directly.
 """
-from __future__ import annotations
+import sys
 
-from dataclasses import dataclass
-from enum import Enum
-from typing import Awaitable, Callable
+from conveyor.core import tool_registry
 
-from conveyor.core.config import Settings
-
-ToolExecutor = Callable[[Settings, str], Awaitable[str]]
-
-
-class DangerLevel(str, Enum):
-    READ = "read"           # safe: host snapshots, logs tail, git status
-    WRITE_SAFE = "write_safe"  # mutates state but low-risk/soft: audit, no confirmation
-    WRITE = "write"         # mutates state: restart service, apply changes
-    DESTRUCTIVE = "destructive"  # irreversible: clean, discard
-
-
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    summary: str
-    danger: DangerLevel
-    executor: ToolExecutor
-    # Natural-language keywords used by the intent router (conservative).
-    keywords: tuple[str, ...] = ()
-
-
-TOOL_REGISTRY: dict[str, ToolSpec] = {}
-
-
-def register_tool(spec: ToolSpec) -> ToolSpec:
-    TOOL_REGISTRY[spec.name] = spec
-    return spec
-
-
-def get_tool(name: str) -> ToolSpec | None:
-    return TOOL_REGISTRY.get(name)
-
-
-def safe_tool_names() -> tuple[str, ...]:
-    return tuple(
-        name for name, spec in TOOL_REGISTRY.items()
-        if spec.danger == DangerLevel.READ
-    )
-
-
-def requires_confirmation(spec: ToolSpec) -> bool:
-    return spec.danger in (DangerLevel.WRITE, DangerLevel.DESTRUCTIVE)
-
-
-def requires_audit(spec: ToolSpec) -> bool:
-    """WRITE_SAFE + WRITE + DESTRUCTIVE are audit-logged."""
-    return spec.danger in (DangerLevel.WRITE_SAFE, DangerLevel.WRITE, DangerLevel.DESTRUCTIVE)
+sys.modules[__name__] = tool_registry

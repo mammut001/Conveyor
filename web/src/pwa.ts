@@ -2,7 +2,6 @@
 export type PushConfig = { enabled: boolean; public_key: string }
 const WORKER_URL = '/sw.js'
 const prefix = 'conveyor-static-pwa-'
-let currentId: string | null = null
 
 async function discardCaches() {
   if (!('caches' in window)) return
@@ -39,8 +38,8 @@ export async function enablePush(token: string): Promise<boolean> {
     body: JSON.stringify({ subscription: subscription.toJSON() }), cache: 'no-store',
   })
   if (!response.ok) return false
-  const { id } = await response.json() as { id: string }
-  currentId = id
+  // A 200 that is not JSON is still a failure.
+  await response.json()
   return true
 }
 
@@ -66,12 +65,9 @@ export async function leavePwa(token: string) {
     }
   }
   await discardCaches()
-  currentId = null
 }
 
 export async function disablePwa() {
   // Used when the server flag is off (including after a deployment).
   await leavePwa('')
 }
-
-export function pushSubscriptionId(): string | null { return currentId }

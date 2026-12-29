@@ -30,6 +30,7 @@ from conveyor.agents import goal_notify
 from conveyor.agents import supervisor_diff as diff_mod
 from conveyor.agents import supervisor_goals as goals
 from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.diff import exec_risk
 from conveyor.core.config import Settings
 
 _ENV_KEYS_TO_CLEAR = (
@@ -91,16 +92,17 @@ def _head(worktree: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git(repo_dir, "init", "-b", "main")
-    _git(repo_dir, "config", "user.email", "test@example.com")
-    _git(repo_dir, "config", "user.name", "Supervisor Test")
-    (repo_dir / "README.md").write_text("# Disposable Diff Repo\n", encoding="utf-8")
-    (repo_dir / "doomed.txt").write_text("this file is going away\n", encoding="utf-8")
-    (repo_dir / "tracked.txt").write_text("tracked baseline\n", encoding="utf-8")
-    _git(repo_dir, "add", "-A")
-    _git(repo_dir, "commit", "-qm", "initial commit")
-    return _head(repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(
+        repo_dir,
+        {
+            "README.md": "# Disposable Diff Repo\n",
+            "doomed.txt": "this file is going away\n",
+            "tracked.txt": "tracked baseline\n",
+        },
+        "initial commit",
+    )
 
 
 class FakeChatExecutor:
@@ -327,14 +329,10 @@ class TaskDiffPayloadTests(_DiffFixture):
 
     def test_worktree_outside_managed_root_is_refused(self) -> None:
         # The main repository root is a real git repo, but not a managed worktree.
+        from tests.git_repo_template import init_repo
+
         outside = self.root / "outside"
-        outside.mkdir()
-        _git(outside, "init", "-b", "main")
-        _git(outside, "config", "user.email", "test@example.com")
-        _git(outside, "config", "user.name", "Supervisor Test")
-        (outside / "keep.txt").write_text("outside\n", encoding="utf-8")
-        _git(outside, "add", "-A")
-        _git(outside, "commit", "-qm", "outside repo")
+        init_repo(outside, {"keep.txt": "outside\n"}, "outside repo")
 
         for raw_path in (self.repo_dir, outside):
             task_id = self._create_task(worktree_path=raw_path)
@@ -377,12 +375,36 @@ class TaskDiffPayloadTests(_DiffFixture):
             svc.get_task_diff(self.settings, task_id)
 
         diff_calls = [args for args in seen if args[:1] == ["diff"]]
-        self.assertEqual(len(diff_calls), 3, seen)
+        self.assertEqual(len(diff_calls), 2, seen)
         for args in diff_calls:
             self.assertIn("--no-ext-diff", args)
-        self.assertTrue(any("--name-status" in args for args in diff_calls), seen)
+        self.assertTrue(any("--raw" in args for args in diff_calls), seen)
         self.assertTrue(any("--numstat" in args for args in diff_calls), seen)
         self.assertTrue(any("--no-color" in args for args in diff_calls), seen)
+
+
+class SyntheticSectionTests(unittest.TestCase):
+    """Untracked content becomes a `new file` diff without inventing line breaks."""
+
+    def test_control_characters_stay_inside_one_added_line(self) -> None:
+        # Only \n ends a line for git; a CR must survive in the shown line.
+        section, count = diff_mod._synthetic_section("notes.txt", "a\x0cb\u2028c\r\n")
+        self.assertEqual(count, 1)
+        self.assertIn("@@ -0,0 +1,1 @@\n", section)
+        self.assertIn("+a\x0cb\u2028c\r\n", section)
+        self.assertNotIn("\\ No newline at end of file", section)
+
+    def test_multiple_lines_and_a_missing_final_newline(self) -> None:
+        section, count = diff_mod._synthetic_section("notes.txt", "one\ntwo")
+        self.assertEqual(count, 2)
+        self.assertIn("@@ -0,0 +1,2 @@\n", section)
+        self.assertIn("+one\n+two\n", section)
+        self.assertIn("\\ No newline at end of file", section)
+
+    def test_empty_file_has_no_hunk(self) -> None:
+        section, count = diff_mod._synthetic_section("empty.txt", "")
+        self.assertEqual(count, 0)
+        self.assertNotIn("@@", section)
 
 
 class GoalDiffTests(_DiffFixture):
@@ -390,7 +412,8 @@ class GoalDiffTests(_DiffFixture):
         super().setUp()
         self.responder = self._continue_responder
         self.fake = FakeChatExecutor(self.settings, lambda prompt: self.responder(prompt))
-        self._executor_patch = patch.object(ags, "get_executor", lambda _s, _n: self.fake)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._executor_patch = patch_get_executor(lambda _s, _n: self.fake)
         self._executor_patch.start()
         self.addCleanup(self._executor_patch.stop)
 
@@ -583,7 +606,7 @@ class RepoExecRiskTests(_DiffFixture):
             seen.append(list(args))
             return real_git(settings, worktree, args, **kwargs)
 
-        with patch.object(diff_mod, "_git", _recording_git):
+        with patch.object(diff_mod, "_git", _recording_git), patch.object(exec_risk, "_git", _recording_git):
             with self.assertRaises(svc.SupervisorServiceError):
                 svc.get_task_diff(self.settings, task_id)
         self.assertTrue(seen)
@@ -644,6 +667,47 @@ class RepoExecRiskTests(_DiffFixture):
         outside.write_text("# harmless looking\n", encoding="utf-8")
         os.symlink(str(outside), str(self.wt_path / ".gitattributes"))
         self.assertIn(".gitattributes", diff_mod.repo_exec_risks(self.settings, str(self.wt_path)))
+
+    def _many_attributes(self, count: int, risky_last: bool = False) -> list[Path]:
+        """`count` harmless `.gitattributes` in one ignored directory."""
+        exclude = self._common_dir() / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("bulk/\n", encoding="utf-8")
+        made = []
+        for index in range(count):
+            directory = self.wt_path / "bulk" / f"d{index:03d}"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / ".gitattributes"
+            path.write_text("*.txt text eol=lf\n", encoding="utf-8")
+            made.append(path)
+        if risky_last:
+            made[-1].write_text("*.txt filter=pwn\n", encoding="utf-8")
+        return made
+
+    def test_many_harmless_ignored_attributes_are_accepted(self) -> None:
+        self._many_attributes(202)
+        self.assertEqual(diff_mod.repo_exec_risks(self.settings, str(self.wt_path)), [])
+
+    def test_a_dangerous_attribute_among_many_is_still_reported(self) -> None:
+        self._many_attributes(202, risky_last=True)
+        risks = diff_mod.repo_exec_risks(self.settings, str(self.wt_path))
+        self.assertEqual(risks, ["bulk/d201/.gitattributes"])
+
+    def test_too_many_attributes_are_refused(self) -> None:
+        # A tracked file is both a worktree path and an index entry; it must
+        # count once, so two files pass a limit of three.
+        for index in range(2):
+            path = self.wt_path / f"d{index}" / ".gitattributes"
+            path.parent.mkdir()
+            path.write_text("*.txt text eol=lf\n", encoding="utf-8")
+        _git(self.wt_path, "add", "-A")
+        _git(self.wt_path, "commit", "-qm", "tracked attributes")
+
+        with patch.object(exec_risk, "_MAX_ATTRIBUTE_FILES", 3):
+            self.assertEqual(diff_mod.repo_exec_risks(self.settings, str(self.wt_path)), [])
+        with patch.object(exec_risk, "_MAX_ATTRIBUTE_FILES", 1):
+            risks = diff_mod.repo_exec_risks(self.settings, str(self.wt_path))
+        self.assertEqual(risks, [".gitattributes（数量太多，无法逐个检查）"])
 
     def test_benign_repository_still_diffs(self) -> None:
         base = _head(self.wt_path)

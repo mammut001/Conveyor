@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from channel.types import InboundMessage
 from conveyor.agents import agent_conversations as conversations
+from conveyor.agents.agent_conversations import conversation_status
 from conveyor.core.transcript_store import get_transcript_store
 
 
@@ -32,16 +33,6 @@ def _public(settings, row):
     return {'id': row['id'], 'title': row['title'], 'origin_channel': row['origin_channel'],
             'session_id': session_id, 'created_at': created,
             'last_activity': (last or {}).get('created_at') or created}
-
-
-def conversation_status(session, waiting, session_id):
-    """Same words as an agent row: waiting, working, or idle. Per this conversation."""
-    latest = (session or {}).get('latest_job') or {}
-    if session_id in waiting:
-        return 'waiting'
-    if latest.get('state') in ('running', 'queued'):
-        return 'working'
-    return 'idle'
 
 
 def _preview(control, settings, session_id):

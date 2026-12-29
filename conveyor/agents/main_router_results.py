@@ -120,7 +120,7 @@ def deliver(settings, task, text):
         metadata={"agent_id": route["agent_id"], "task_id": task["id"],
                   "untrusted": True, "approval_authority": False})
     try:
-        from conveyor.agents.agent_events import emit_event
+        from conveyor.core.agent_events import emit_event
         emit_event(settings, "assistant.completed", task["id"],
                    {"text": output, "agent_id": route["agent_id"]},
                    session_id=route["origin_chat"])

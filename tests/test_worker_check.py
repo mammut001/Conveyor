@@ -402,13 +402,9 @@ GOAL_OUTCOME = "在托管工作目录里新增 feature.txt，内容为 hello-goa
 
 
 def _init_repo(repo_dir: Path) -> None:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Worker Check Test"], check=True)
-    (repo_dir / "README.md").write_text("# Disposable Goal Repo\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo_dir), "add", "README.md"], check=True)
-    subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "initial commit"], check=True, capture_output=True)
+    from tests.git_repo_template import init_repo
+
+    init_repo(repo_dir, {"README.md": "# Disposable Goal Repo\n"}, "initial commit")
 
 
 def _goal_settings(root: Path) -> Settings:
@@ -502,7 +498,8 @@ class GoalPreflightTests(unittest.TestCase):
             def available(self):
                 return True, "ok"
 
-        with patch.object(ags, "get_executor", lambda _settings, _name: _FakeExecutor()):
+        from tests.supervisor_patch_helpers import patch_get_executor
+        with patch_get_executor(lambda _settings, _name: _FakeExecutor()):
             goal = goals.create_goal(
                 None,
                 self.settings,

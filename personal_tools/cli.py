@@ -16,7 +16,7 @@ import argparse
 import asyncio
 import sys
 
-from handlers.tools.registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 
 ALLOWED_TOOLS = ("reminders.create", "reminders.list", "reminders.due")
 # Belt and braces: an allowlisted tool must also be one that needs no confirmation.
@@ -43,7 +43,8 @@ def run(tool: str, arg: str, settings=None) -> tuple[int, str]:
     if spec is None:
         return 2, f"unknown tool: {tool} (see --list)"
     if tool not in ALLOWED_TOOLS or spec.danger not in ALLOWED_DANGER:
-        return 3, f"{tool} cannot run from the command line (allowed: {', '.join(ALLOWED_TOOLS)})"
+        hint = "；请让用户发送「取消提醒 <编号>」，会弹出确认卡" if tool == "reminders.cancel" else ""
+        return 3, f"{tool} cannot run from the command line (allowed: {', '.join(ALLOWED_TOOLS)}){hint}"
     if settings is None:
         from conveyor.core.config import load_settings
 
@@ -51,7 +52,16 @@ def run(tool: str, arg: str, settings=None) -> tuple[int, str]:
     owner = getattr(settings, "telegram_allowed_user_id", None)
     if not owner:
         return 4, "TELEGRAM_ALLOWED_USER_ID is not set; personal tools have no owner"
-    text = asyncio.run(registry.execute_personal_tool(settings, tool, arg, operator_id=str(owner)))
+    text = asyncio.run(
+        registry.execute_personal_tool(
+            settings,
+            tool,
+            arg,
+            operator_id=str(owner),
+            channel="telegram",
+            chat_id=str(owner),
+        )
+    )
     return 0, text
 
 

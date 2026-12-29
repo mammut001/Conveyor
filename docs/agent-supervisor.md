@@ -101,7 +101,7 @@ AGY read roles use a session-scoped permission deny profile; these tool permissi
 
 ## 执行者池 / pool executor
 
-`pool` is a Supervisor executor that chooses a worker from the 执行者 pool (`conveyor/agents/workers.py`) for each role call. It does not run an agent of its own. It hands the call to the matching Supervisor adapter, so that adapter's read-only and sandbox rules still apply.
+`pool` is a Supervisor executor that chooses a worker from the 执行者 pool (`conveyor/core/workers.py`) for each role call. It does not run an agent of its own. It hands the call to the matching Supervisor adapter, so that adapter's read-only and sandbox rules still apply.
 
 ### Selecting it
 
@@ -127,7 +127,7 @@ AGY read roles use a session-scoped permission deny profile; these tool permissi
 - Each attempt is a separate execution record with its own executor and model. The web console shows a switch note between a failed attempt and the next one.
 - CLI workers (`claude-code`, `agy`, `cmd`) run with their own saved model (`/api/workers/<id>/model`). Pi resolves its provider and model via `resolve_pi_provider` (`CONVEYOR_PI_*` > saved 模型设置 > chat-model bridge > Pi default), so a pool worker model is never passed to Pi. The Supervisor role model is never passed to pool workers.
 - Cooling is shared with the chat pool (`runner/pooled.py`). If every candidate hits a quota, the error starts with "执行者池里的执行者额度都用完了：".
-- Usage readers live in `conveyor/agents/worker_usage.py`. Antigravity usage needs a running local Antigravity language server; without one, the pool relies on quota errors alone. See also the [worker pool notes](workers.md).
+- Usage readers live in `conveyor/core/worker_usage.py`. Antigravity usage needs a running local Antigravity language server; without one, the pool relies on quota errors alone. See also the [worker pool notes](workers.md).
 - `scripts/supervisor_pool_smoke.py` runs the real flow with fake `claude`, `agy` and `pi` binaries and stubbed detection.
 
 ## Host Validation Commands (`CONVEYOR_AGENT_SUPERVISOR_VALIDATION_COMMANDS_JSON`)
@@ -226,7 +226,7 @@ python3 scripts/seed_antigravity_supervisor_skill.py --state-dir /tmp/isolated-s
 
 ## Web API, 202 Dispatch & Cancellation UI
 
-Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor_service.py`). The worker claims queued tasks and runs `run_supervisor_flow`, at most 2 flows at a time:
+Supervisor actions are accessible over authenticated HTTP endpoints. Dispatch wakes a server-owned worker (`SupervisorWorkerManager` in `conveyor/agents/supervisor/service/` (`conveyor/agents/supervisor_service.py` still imports)). The worker claims queued tasks and runs `run_supervisor_flow` (实现在 `conveyor/agents/supervisor/runtime/`，`conveyor/agents/agent_supervisor.py` 仍可导入), at most 2 flows at a time:
 
 - `POST /api/supervisor/tasks`: Creates a task in `pending_dispatch`.
 - `POST /api/supervisor/tasks/<id>/dispatch`: Claims the task, acquires worktree lock, and enqueues supervisor execution. Returns `202 Accepted`:
@@ -507,7 +507,9 @@ Rules (all enforced in code, each failure is a blocker with a Chinese message):
    git config is never touched); (b) nothing ahead → `409 nothing_to_merge`; (c) in the main checkout
    `git merge --no-ff --no-verify --no-edit -m "合并 <source_branch>（Conveyor）" <source_branch>` — on a
    non-zero exit the merge is aborted, the main checkout is verified back at its previous HEAD and clean, and
-   `409 merge_conflict` is returned together with the conflicting paths; (d) an audit row is written to
+   `409 merge_conflict` is returned together with the conflicting paths — or, when git reported no conflicting
+   path (an untracked file in the way, a lock, …), the matching honest code (`target_untracked_files`,
+   `merge_failed` with git's first line); (d) an audit row is written to
    `supervisor_merges` (`id`, `worktree_id`, `repo_id`, `source_branch`, `target_branch`, `merge_commit`,
    `created_at`) in `supervisor_web.sqlite3`.
 8. Merges are serialized per repository (module-level lock registry) and hold the worktree's runtime lock for

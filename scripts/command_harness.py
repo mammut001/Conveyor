@@ -55,7 +55,7 @@ os.environ["USER_TIMEZONE"] = "UTC"
 
 from channel import InboundMessage
 from conveyor.core.config import load_settings
-from handlers import dispatch
+from handlers.dispatch import dispatch
 from conveyor.core.redaction import truncate
 from runner import JobMode
 from scripts.harness_common import CheckResult, print_results
@@ -199,19 +199,19 @@ class FakeRunner:
         return list(self._journal_text.keys())[:limit]
 
 
-# ---- module patches for handlers/commands.py dependencies -----------------
+# ---- module patches for handlers/command_groups/host_reports.py -----------
 
 def _ok_result(name: str) -> CheckResult:
     return CheckResult(name, True, "OK")
 
 
 def _install_module_fakes() -> list[Callable[[], None]]:
-    """Patch scripts.* in handlers.commands so reports return canned data.
+    """Patch scripts.* in handlers.command_groups.host_reports so reports return canned data.
 
-    handlers.commands imports the script functions at module load, so
-    monkey-patching handlers.commands.<name> is what the runtime sees.
+    host_reports imports the script functions at module load, so
+    monkey-patching host_reports.<name> is what the runtime sees.
     """
-    import handlers.commands as hc
+    import handlers.command_groups.host_reports as hc
 
     async def fake_maintain(*_: Any, **__: Any) -> Any:
         return SimpleNamespace(summary="MAINTAIN_OK")

@@ -124,6 +124,7 @@ def _fake_runner(*, summary: str, progress_text: str | None,
         async def start(self, mode, prompt, on_progress):
             if progress_text is not None:
                 await on_progress(progress_text)
+            await on_progress(summary)
             return job
 
     return _Stub(), job
@@ -386,6 +387,7 @@ def _test_compact_tool_indicator_fallback() -> CheckResult:
             await on_progress("🔧 curl...")
             await on_progress("🔧 curl...")
             await on_progress("🔧 curl...")
+            await on_progress(job.summary)
             return job
 
     _run(handle_codex_job(_msg(), port, _Stub(), mode=JobMode.RUN, prompt="x"))
@@ -419,6 +421,7 @@ def _test_quiet_no_fallback_after_edit_failure() -> CheckResult:
         async def start(self, mode, prompt, on_progress):
             await on_progress("🔧 curl...")
             await on_progress("🔧 curl...")
+            await on_progress(job.summary)
             return job
 
     _run(handle_codex_job(_msg(), port, _Stub(), mode=JobMode.RUN, prompt="x"))

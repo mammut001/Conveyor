@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { SupervisorRepo } from './SupervisorWorkspace'
+import type { SupervisorRepo } from '../supervisor/types'
 
 // ---------------------------------------------------------------------------
 // 自动检查 contract types — mirrors supervisor_validation.py payloads.

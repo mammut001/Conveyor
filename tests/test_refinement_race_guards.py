@@ -50,14 +50,10 @@ class RefinementRaceGuardTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
+        from tests.git_repo_template import init_repo
+
         self.repo = root / "repo"
-        self.repo.mkdir()
-        subprocess.run(["git", "init", "-b", "main"], cwd=self.repo, check=True, capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.repo, check=True)
-        subprocess.run(["git", "config", "user.name", "Conveyor Test"], cwd=self.repo, check=True)
-        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
-        subprocess.run(["git", "add", "README.md"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-m", "base"], cwd=self.repo, check=True, capture_output=True)
+        init_repo(self.repo, {"README.md": "base\n"}, "base", user_name="Conveyor Test")
         self.settings = SimpleNamespace(
             codex_workspace_root=self.repo.resolve(),
             codex_task_root=(root / "tasks").resolve(),

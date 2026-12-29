@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from conveyor.agents import agents
@@ -17,14 +18,14 @@ from runner.types import Job, JobMode
 
 
 def _repo(path: Path, marker: str) -> Path:
-    path.mkdir(parents=True)
-    run = lambda *args: subprocess.run(["git", *args], cwd=path, check=True, capture_output=True)  # noqa: E731
-    run("init", "-b", "main")
-    run("config", "user.email", "test@example.com")
-    run("config", "user.name", "Conveyor Test")
-    (path / "README.md").write_text(f"{marker}\n", encoding="utf-8")
-    run("add", "README.md")
-    run("commit", "-m", "initial")
+    from tests.git_repo_template import init_repo
+
+    init_repo(
+        path,
+        {"README.md": f"{marker}\n"},
+        "initial",
+        user_name="Conveyor Test",
+    )
     return path.resolve()
 
 
@@ -75,6 +76,29 @@ class AgentWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         off = dataclasses.replace(self.settings, agents_enabled=False)
         self.assertIsNone(agents.workspace_for_chat(off, "web", chat))
         self.assertEqual(self.runner._known_workspace_roots(), {self.host_repo, self.agent_repo})
+
+    def test_registered_folders_follow_the_agents_table(self) -> None:
+        """The runner reads the table itself; it must see what the agents module wrote."""
+        from conveyor.core.agent_workspaces import workspace_roots
+        self.assertEqual(workspace_roots(self.settings), {self.agent_repo})
+        self.store.create({"name": "NoFolder"})
+        second = self.store.create({"name": "Second", "workspace_path": str(self.stray_repo)})
+        self.assertEqual(workspace_roots(self.settings), {self.agent_repo, self.stray_repo})
+        self.store.archive(second["id"])
+        self.assertEqual(workspace_roots(self.settings), {self.agent_repo})
+        self.assertEqual({Path(a["workspace_path"]) for a in self.store.list() if a.get("workspace_path")},
+                         {self.agent_repo})
+        # Nothing readable means no extra folder, and asking creates nothing.
+        self.assertEqual(workspace_roots(dataclasses.replace(self.settings, agents_enabled=False)), set())
+        nowhere = SimpleNamespace(agents_enabled=True, codex_memory_root=self.root / "nowhere")
+        self.assertEqual(workspace_roots(nowhere), set())
+        self.assertFalse((self.root / "nowhere").exists())
+        # Settings alone already create the shared database, without an agents table.
+        self.assertEqual(workspace_roots(dataclasses.replace(self.settings, codex_memory_root=self.root / "fresh")), set())
+        broken = self.root / "broken" / "state"
+        broken.mkdir(parents=True)
+        (broken / "job_queue.sqlite3").write_text("not a database, but long enough to look like one")
+        self.assertEqual(workspace_roots(SimpleNamespace(agents_enabled=True, codex_memory_root=self.root / "broken")), set())
 
     async def test_only_registered_git_roots_are_accepted(self) -> None:
         self.assertEqual(await self.runner._validated_workspace(self.agent_repo), self.agent_repo)

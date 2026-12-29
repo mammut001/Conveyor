@@ -205,6 +205,7 @@ test('N10: a chat-only conversation never joins the 任务 list', async ({ page 
 })
 
 test('N2: checklist step ③ ticks from stored sessions and the card stays while steps are open', async ({ page }) => {
+  await page.clock.install()
   await install(page, { sessions: [chatSession()], providerConfigured: false, workerReady: false })
   await page.goto('/#tasks')
   const checklist = page.locator('.setup-checklist-card')
@@ -215,7 +216,9 @@ test('N2: checklist step ③ ticks from stored sessions and the card stays while
   // ① and ② are still open, so the checklist must not vanish (not even after a poll).
   await expect(checklist.locator('li[data-step="1"]')).not.toHaveClass(/is-done/)
   await expect(checklist.locator('li[data-step="2"]')).not.toHaveClass(/is-done/)
-  await page.waitForTimeout(3400)
+  const pollResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/sessions')
+  await page.clock.runFor(3400)
+  await pollResponse
   await expect(checklist).toBeVisible()
   await expect(checklist.locator('li[data-step="3"]')).toHaveClass(/is-done/)
 })

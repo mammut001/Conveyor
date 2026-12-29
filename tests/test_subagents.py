@@ -420,13 +420,15 @@ class TestSubagentsSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(max_seen, 2)
 
     async def test_timeout_of_one_subagent_while_others_succeed(self) -> None:
+        # Never set, so the slow child blocks until wait_for cancels it.
+        slow_gate = asyncio.Event()
+
         async def fake_complete(config, messages, tools=None):
             # Inspect prompt to see which task this is
             prompt = str(messages[-1].get("content") or "")
             if "slow" in prompt:
-                await asyncio.sleep(0.3)
+                await slow_gate.wait()
                 return {"role": "assistant", "content": "slow finished"}
-            await asyncio.sleep(0.01)
             return {"role": "assistant", "content": "fast finished"}
 
         settings = _make_settings(self.tmp_path, subagents_timeout_seconds=10)  # clamped, will override in test
@@ -441,8 +443,8 @@ class TestSubagentsSuite(unittest.IsolatedAsyncioTestCase):
         real_wait_for = asyncio.wait_for
 
         async def custom_wait_for(coro, timeout):
-            # Use small 0.05s timeout: 0.01s tasks succeed, 0.3s task times out
-            return await real_wait_for(coro, timeout=0.05)
+            # Fixed bound: fast children return immediately, so only the blocked child times out.
+            return await real_wait_for(coro, timeout=0.5)
 
         with patch("handlers.subagents.complete_chat", side_effect=fake_complete):
             with patch("handlers.subagents.asyncio.wait_for", side_effect=custom_wait_for):
@@ -576,22 +578,40 @@ class TestSubagentsSuite(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(transcript)
 
     async def test_queue_wait_does_not_count_against_timeout(self) -> None:
-        # max_parallel=1, three tasks of 0.05s each with a 0.08s timeout: each
-        # run fits, though the last one waits ~0.1s for its slot.
+        # max_parallel=1 and three subagents. The first holds the only slot until
+        # the test opens the gate, so the others queue. Each timeout must be
+        # armed only once its subagent holds the slot, with the full value.
+        from handlers.subagents import get_subagent_semaphore
+
+        gate = asyncio.Event()
+
         async def fake_complete(config, messages, tools=None):
-            await asyncio.sleep(0.05)
+            await gate.wait()
             return {"role": "assistant", "content": "done"}
 
-        settings = _make_settings(self.tmp_path, subagents_max_parallel=1)
+        settings = _make_settings(self.tmp_path, subagents_max_parallel=1, subagents_timeout_seconds=30)
         arg = json.dumps({"tasks": [{"title": f"T{i}", "prompt": f"p{i}"} for i in range(3)]})
+        sem = get_subagent_semaphore(1)
+        armed: list[tuple[float, bool]] = []
         real_wait_for = asyncio.wait_for
 
         async def custom_wait_for(coro, timeout):
-            return await real_wait_for(coro, timeout=0.08)
+            armed.append((timeout, sem.locked()))
+            return await real_wait_for(coro, timeout=timeout)
 
         with patch("handlers.subagents.complete_chat", side_effect=fake_complete):
             with patch("handlers.subagents.asyncio.wait_for", side_effect=custom_wait_for):
-                res = await execute_parallel_subagents(settings, arg, config=self.cfg)
+                run = asyncio.create_task(execute_parallel_subagents(settings, arg, config=self.cfg))
+                for _ in range(100):
+                    if armed:
+                        break
+                    await asyncio.sleep(0.01)
+                for _ in range(10):
+                    await asyncio.sleep(0)
+                self.assertEqual(len(armed), 1, "queued subagents must not start their timeout")
+                gate.set()
+                res = await run
+        self.assertEqual(armed, [(30, True)] * 3)
         self.assertEqual(res.count(" — ok "), 3, res)
 
     async def test_web_port_gets_no_plain_progress_edits(self) -> None:

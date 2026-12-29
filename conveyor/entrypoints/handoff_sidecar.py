@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from conveyor.core.atomic_file import write_text_atomic
 from conveyor.core.config import load_runtime_settings
 from conveyor.desktop.human_takeover import HumanTakeoverStore
 from conveyor.core.logging_setup import configure_logging
@@ -166,18 +167,7 @@ def _write_status(
         if age < STATUS_HEARTBEAT_SECONDS:
             return
 
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    old_umask = os.umask(0o077)
-    try:
-        tmp.write_text(json.dumps(value, separators=(",", ":")), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        os.umask(old_umask)
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
+    write_text_atomic(path, json.dumps(value, separators=(",", ":")), mode=0o600)
 
 
 def _recent_failure(previous: dict[str, Any], phase: str, delay: float) -> bool:

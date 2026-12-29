@@ -453,3 +453,16 @@ test('phone 390px: notes, search results and 项目笔记 fit without horizontal
   expect(rect!.x + rect!.width).toBeLessThanOrEqual(PHONE.width + 1)
   await page.screenshot({ path: `${OUT}/project-notes-390.png`, fullPage: true })
 })
+
+test('记忆: note box label is visually hidden without visiting 项目 first', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  await install(page)
+  await page.goto('/#memory')
+  const section = notesSection(page)
+  await expect(section).toBeVisible()
+  const label = section.locator('label', { hasText: '写一条笔记' })
+  await expect(label).toHaveCSS('position', 'absolute')
+  await expect(label).toHaveCSS('width', '1px')
+  await expect(label).toHaveCSS('height', '1px')
+  await expect(label).toHaveCSS('overflow', 'hidden')
+})

@@ -61,7 +61,7 @@ Two mitigations:
   capped at 16384 tokens) — for streaming and non-streaming calls alike.
   Reasoning text is never shown to the operator.
 
-## Routing rules (`handlers/chat.py`)
+## Routing rules (`handlers/chat_rules.py`)
 
 1. Mentions of the operator's own systems (我的项目 / 这台机器 / my repo …)
    → Codex: only tools can know those facts.

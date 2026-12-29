@@ -83,7 +83,7 @@ class WebControlSecurityTests(unittest.TestCase):
                 connection.close()
 
             result = asyncio.run(control.decide_approval("expired", True))
-            self.assertEqual(result, {"id": "expired", "status": "expired"})
+            self.assertEqual(result, {"id": "expired", "status": "expired", "executed": False})
 
     def test_artifact_identifier_rejects_path_syntax(self):
         control = object.__new__(WebControl)

@@ -262,6 +262,44 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         result = await engine_for(self.store, driver).run(state)
         self.assertEqual((result.status, result.failures), ("stopped", 0))
 
+    async def test_stop_during_acceptance_checks_is_honoured(self):
+        state = make_state(self.store, max_iterations=3)
+        rounds = []
+
+        def request_stop(s):
+            rounds.append(s.iteration)
+            stored = self.store.load(s.id)
+            stored.status = "stopping"
+            self.store.save(stored)
+            return [CheckResult("pytest", True, 0)]
+
+        driver = FakeDriver([])
+        engine = engine_for(self.store, driver, request_stop, fingerprints=["a", "b", "c"])
+        result = await engine.run(state)
+
+        self.assertEqual(rounds, [1])
+        self.assertEqual(result.status, "stopped")
+        self.assertEqual(self.store.load(state.id).status, "stopped")
+
+    async def test_stop_during_checks_is_not_overwritten_by_the_save(self):
+        state = make_state(self.store, max_iterations=3)
+
+        async def stop_while_checks_run(_s, _w):
+            stored = self.store.load(state.id)
+            stored.status = "stopping"
+            self.store.save(stored)
+            return []
+
+        async def fingerprint(_wt, _results):
+            return "a"
+
+        engine = GoalEngine(self.store, FakeDriver([]), verifier=stop_while_checks_run,
+                            fingerprint=fingerprint, sleep=no_sleep)
+        await engine.run(state)
+
+        # The in-memory "running" must never land on disk over the owner's stop.
+        self.assertEqual(self.store.load(state.id).status, "stopped")
+
     async def test_crash_is_reported_as_failed(self):
         state = make_state(self.store)
 

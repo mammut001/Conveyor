@@ -335,7 +335,7 @@ IMG = Attachment(kind="image", ref="f1")
 
 
 def check_dispatch_captionless_photo():
-    import handlers  # noqa: F401  (registers handlers.dispatch)
+    import handlers.dispatch  # noqa: F401  (registers handlers.dispatch)
 
     jobs = _dispatch(_msg("", [IMG]), _Port())
     prompt = jobs[0]["prompt"] if jobs else ""

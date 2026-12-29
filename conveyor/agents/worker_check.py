@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents import workers
+from conveyor.core import workers
 from conveyor.core.redaction import redact_text
 
 # 只支持内置 Pi：别的执行者没有「模型设置」这一层，测不了。
@@ -228,7 +228,7 @@ def _probe_child_env(settings: Any) -> dict[str, str]:
         env["CODEX_TELEGRAM_JOB"] = "1"
         env["CODEX_RUNNER_HOME"] = str(run_ops.RUNNER_HOME)
     try:
-        from conveyor.browser.egress_proxy import proxy_env
+        from conveyor.core.egress_proxy import proxy_env
 
         env = proxy_env(env, settings)
     except Exception:  # pragma: no cover - defensive: proxy is optional
@@ -500,11 +500,12 @@ def save_worker_check(settings: Any, result: dict[str, Any]) -> dict[str, Any]:
     worker_id = str(result.get("worker_id") or "")
     if not worker_id:
         return result
-    state = workers.load_workers_state(settings)
-    last_check = state.setdefault("last_check", {})
-    last_check[worker_id] = result
     try:
-        workers.save_workers_state(settings, state)
+        with workers.workers_state_lock(settings):
+            state = workers.load_workers_state(settings)
+            last_check = state.setdefault("last_check", {})
+            last_check[worker_id] = result
+            workers.save_workers_state(settings, state)
     except Exception as exc:  # pragma: no cover - defensive
         workers.logger.warning("Failed saving worker check for %s: %s", worker_id, type(exc).__name__)
     return result

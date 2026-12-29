@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from conveyor.core.redaction import redact_text, truncate
+
+logger = logging.getLogger(__name__)
 
 COMMAND_CANCEL = "cancel"
 _COMMAND_KINDS = {COMMAND_CANCEL}
@@ -129,6 +132,18 @@ class RuntimeControl:
         finally:
             conn.close()
 
+    def touch_job(self, job_id: str) -> None:
+        """Refresh only updated_at, the web console's last_activity for a session."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE queued_jobs SET updated_at = ? WHERE id = ?",
+                    (_utc_now(), job_id),
+                )
+        finally:
+            conn.close()
+
     def owner_for_job(self, job_id: str) -> str | None:
         conn = self._connect()
         try:
@@ -224,6 +239,20 @@ class RuntimeControl:
         finally:
             conn.close()
 
+    def release_claimed(self, owner_id: str, job_id: str) -> None:
+        """Hand a claimed-but-unanswered command back, for a watcher being replaced."""
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    """UPDATE runtime_commands
+                       SET status = 'pending', claimed_at = NULL
+                       WHERE owner_id = ? AND job_id = ? AND status = 'claimed'""",
+                    (owner_id, job_id),
+                )
+        finally:
+            conn.close()
+
     def complete(self, command_id: str, result: str, *, failed: bool = False) -> None:
         conn = self._connect()
         try:
@@ -287,6 +316,18 @@ _live_runner: Any | None = None
 _live_owner_id: str | None = None
 # One watcher per live job: with lanes, several jobs can be live at once.
 _live_command_tasks: dict[str, asyncio.Task[None]] = {}
+# The runner and runtime job each watcher serves. A quota retry can move a job
+# to another worker under the same queue id, and the new job object is live
+# before its external_id is set: a watcher left on the old one sees no matching
+# job and exits, leaving the job unstoppable.
+_watch_targets: dict[str, tuple[Any, Any]] = {}
+# Jobs this process has already written an execution owner for, while their
+# watcher lives. Binding is a whole-metadata rewrite, so it happens once.
+_bound_jobs: set[str] = set()
+# updated_at refreshes are throttled per job; the clock is injectable for tests.
+_touch_interval_seconds = 30.0
+_last_touch_at: dict[str, float] = {}
+_touch_clock: Any = time.monotonic
 
 
 def get_runtime_control(settings: Any) -> RuntimeControl:
@@ -299,40 +340,109 @@ def get_runtime_control(settings: Any) -> RuntimeControl:
     return control
 
 
-def register_runtime_runner(runner: Any, *, role: str | None = None) -> str:
+def register_runtime_runner(runner: Any, *, role: str | None = None, primary: bool = False) -> str:
+    """Make ``runner`` the process-wide runner for job lookups.
+
+    Every backend is a ``CodexRunner`` subclass, so pool members and throwaway
+    backends also register from their constructor. Only the runner the
+    entrypoint started with (``primary``) or the first one seen may take the
+    slot; otherwise a later Codex job is looked up on an unrelated backend.
+    """
     global _live_runner, _live_owner_id
-    _live_runner = runner
+    if primary or _live_runner is None:
+        _live_runner = runner
     if _live_owner_id is None:
         _live_owner_id = runtime_owner_id(role)
     return _live_owner_id
 
 
-def bind_live_job(settings: Any, job_id: str) -> str | None:
-    base = _live_runner
+def _watcher_finished(task: asyncio.Task[None]) -> bool:
+    """A watcher on a closed loop can never run again; treat it as ended."""
+    return task.done() or task.get_loop().is_closed()
+
+
+def _forget_watcher(job_id: str) -> None:
+    _live_command_tasks.pop(job_id, None)
+    _watch_targets.pop(job_id, None)
+    _bound_jobs.discard(job_id)
+    _last_touch_at.pop(job_id, None)
+
+
+def bind_live_job(settings: Any, job_id: str, runner: Any | None = None) -> str | None:
+    """Write the execution owner for ``job_id`` and keep a watcher on it.
+
+    ``runner`` is the runner that started the job; ``_live_runner`` is only a
+    fallback for callers that emit Codex events without one. Looking the job up
+    through the global alone misses every job on a pool member or lane runner.
+    """
     owner_id = _live_owner_id
+    base = runner if runner is not None else _live_runner
     if base is None or owner_id is None or not job_id:
         return None
-    # The job runs on the runner of its lane, not necessarily the registered one.
+    # The job may run on the runner of its lane, not on `base` itself.
     from conveyor.core.job_lanes import runner_of_job
-    runner = runner_of_job(base, job_id)
-    if runner is None:
+    target = runner_of_job(base, job_id)
+    if target is None:
         return None
-    control = get_runtime_control(settings)
-    control.bind_job_owner(job_id, owner_id)
+    for finished in [key for key, task in _live_command_tasks.items() if _watcher_finished(task)]:
+        _forget_watcher(finished)
+    current = getattr(target, "current_job", None)
+    existing = _live_command_tasks.get(job_id)
+    live = existing is not None and not _watcher_finished(existing)
+    watched = _watch_targets.get(job_id)
+    same_target = watched is not None and watched[0] is target and watched[1] is current
+    if live and same_target:
+        if job_id in _bound_jobs:
+            touch_bound_job(settings, job_id)
+            return owner_id
+        # The queue row was missing before: bind now, keep the same watcher.
+        if get_runtime_control(settings).bind_job_owner(job_id, owner_id):
+            _bound_jobs.add(job_id)
+            _last_touch_at[job_id] = float(_touch_clock())
+        return owner_id
+    if live:
+        # A quota retry moved the job to another runner or runtime job: the old
+        # watcher polls a runner that no longer has it and would exit unseen.
+        existing.cancel()
+        # A cancel it had already claimed but not yet answered belongs to the
+        # runner that has the job now.
+        get_runtime_control(settings).release_claimed(owner_id, job_id)
+        _forget_watcher(job_id)
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        # Without a loop no watcher starts, so nothing is remembered as bound.
+        get_runtime_control(settings).bind_job_owner(job_id, owner_id)
         return owner_id
-    for finished in [key for key, task in _live_command_tasks.items() if task.done()]:
-        _live_command_tasks.pop(finished, None)
-    existing = _live_command_tasks.get(job_id)
-    if existing is not None and not existing.done():
-        return owner_id
+    if get_runtime_control(settings).bind_job_owner(job_id, owner_id):
+        _bound_jobs.add(job_id)
+        _last_touch_at[job_id] = float(_touch_clock())
+    else:
+        # No queue row yet: leave it unbound so the next call tries again.
+        _bound_jobs.discard(job_id)
+    _watch_targets[job_id] = (target, current)
     _live_command_tasks[job_id] = loop.create_task(
-        watch_runtime_commands(settings, runner, job_id=job_id, owner_id=owner_id),
+        watch_runtime_commands(settings, target, job_id=job_id, owner_id=owner_id),
         name=f"conveyor-runtime-{job_id}",
     )
     return owner_id
+
+
+def touch_bound_job(settings: Any, job_id: str) -> None:
+    """Refresh a bound job's updated_at, at most once per interval.
+
+    A long Codex run would otherwise keep the session at its start time in the
+    web console's ordering; rewriting it on every output line is too expensive.
+    """
+    now = float(_touch_clock())
+    last = _last_touch_at.get(job_id)
+    if last is not None and now - last < _touch_interval_seconds:
+        return
+    _last_touch_at[job_id] = now
+    try:
+        get_runtime_control(settings).touch_job(job_id)
+    except Exception:
+        logger.debug("Could not refresh updated_at for %s", job_id, exc_info=True)
 
 
 async def watch_runtime_commands(
@@ -352,6 +462,13 @@ async def watch_runtime_commands(
         if command is None:
             await asyncio.sleep(max(0.2, float(poll_seconds)))
             continue
+        # A quota retry can move the job to another runner between the two
+        # reads above. Hand the command back for the watcher that now owns it
+        # instead of answering a cancel this runner cannot perform.
+        current = getattr(runner, "current_job", None)
+        if current is None or str(getattr(current, "external_id", "")) != job_id:
+            control.release_claimed(owner_id, job_id)
+            return
         if command.kind == COMMAND_CANCEL:
             try:
                 result = await runner.cancel()

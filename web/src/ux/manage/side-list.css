@@ -1,0 +1,229 @@
+/* UX layer (manage). Loaded after the legacy layers (styles, v2, primary, takeover, workflows), so rules here win at equal specificity. */
+/* Owns: the left agent / session list, the agent dialog, the model settings dialog and the unlock screen. */
+
+/* ---- Left list: heading ---------------------------------------------------------- */
+.primary-interface .sessions-panel .agent-list-heading,
+.primary-interface .sessions-panel .session-list-heading {
+  gap: 8px;
+  padding: 12px 12px 12px 16px;
+}
+.primary-interface .sessions-panel .agent-list-heading h2,
+.primary-interface .sessions-panel .session-list-heading h2 {
+  margin: 0;
+  color: #1f2328;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.primary-interface .agent-new-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.primary-interface .agent-new-btn > span { color: #b45539; font-size: 16px; font-weight: 600; }
+.primary-interface .agent-new-btn:hover { border-color: #b45539; color: #b45539; background: #fff; }
+.primary-interface .agent-new-btn:focus-visible { outline: 2px solid #b45539; outline-offset: 2px; }
+
+/* ---- Left list: rows ------------------------------------------------------------- */
+/* Always a vertical list (the legacy narrow layout turned it into a sideways strip). */
+.primary-interface .sessions-panel .session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.primary-interface .sessions-panel .agent-list { container-type: inline-size; }
+.primary-interface .agent-list .agent-row { position: relative; flex: none; }
+.primary-interface .agent-list .agent-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 56px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #1f2328;
+  text-align: left;
+  -webkit-touch-callout: none;
+  cursor: pointer;
+}
+.primary-interface .agent-list .agent-item:hover { background: #eceef1; }
+.primary-interface .agent-list .agent-item.active { border-color: #efd3c8; background: #fbeee9; }
+.primary-interface .agent-list .agent-item.active::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: -1px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #b45539;
+}
+.primary-interface .agent-list .agent-item:focus-visible { outline: 2px solid #b45539; outline-offset: 1px; }
+/* The edit button takes the place of the time: on hover or keyboard focus, and on touch
+   screens (no hover) on the selected row. */
+.primary-interface .agent-list .agent-row:has(:focus-visible) .agent-item { padding-right: 46px; }
+.primary-interface .agent-list .agent-row:has(:focus-visible) .agent-item-time { display: none; }
+@media (hover: hover) {
+  .primary-interface .agent-list .agent-row:hover .agent-item { padding-right: 46px; }
+  .primary-interface .agent-list .agent-row:hover .agent-item-time { display: none; }
+}
+@media (hover: none) {
+  .primary-interface .agent-list .agent-row.is-active .agent-item { padding-right: 46px; }
+  .primary-interface .agent-list .agent-row.is-active .agent-item-time { display: none; }
+}
+
+.primary-interface .agent-list .agent-item-avatar { position: relative; display: inline-flex; flex: none; }
+.primary-interface .agent-list .agent-item .agent-avatar { width: 36px; height: 36px; font-size: 15px; font-weight: 600; }
+.primary-interface .agent-list .agent-item .agent-status-dot {
+  position: absolute;
+  top: auto;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  transform: none;
+}
+.primary-interface .agent-list .agent-item .agent-status-dot.working { background: #15803d; animation: agent-pulse 1.4s ease-in-out infinite; }
+.primary-interface .agent-list .agent-item .agent-status-dot.waiting { background: #b54708; }
+.primary-interface .agent-list .agent-item .agent-status-dot.failed { background: #dc2626; }
+
+.primary-interface .agent-list .agent-item .agent-item-text { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; }
+.primary-interface .agent-list .agent-item .agent-item-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.primary-interface .agent-list .agent-item .agent-item-title strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-list .agent-item .agent-item-time { flex: none; color: #646b78; font-size: 12px; line-height: 20px; white-space: nowrap; }
+.primary-interface .agent-list .agent-item small.agent-item-preview {
+  display: block;
+  overflow: hidden;
+  color: #646b78;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.primary-interface .agent-list .agent-item .agent-item-state { font-weight: 600; }
+.primary-interface .agent-list .agent-item .agent-item-state.working { color: #15803d; }
+.primary-interface .agent-list .agent-item .agent-item-state.waiting { color: #b54708; }
+.primary-interface .agent-list .agent-item .agent-item-state.failed { color: #b42318; }
+@container (max-width: 200px) {
+  .primary-interface .agent-list .agent-item .agent-item-time { display: none; }
+}
+
+.primary-interface .agent-list .agent-edit-btn {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #646b78;
+  opacity: 0;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+/* Separate rules: a browser without :has() must still show the button on focus. */
+.primary-interface .agent-list .agent-edit-btn:focus-visible { opacity: 1; }
+.primary-interface .agent-list .agent-row:has(:focus-visible) .agent-edit-btn { opacity: 1; }
+@media (hover: hover) {
+  .primary-interface .agent-list .agent-row:hover .agent-edit-btn { opacity: 1; }
+}
+@media (hover: none) {
+  /* No invisible tap target on phones: only the selected row has the button. */
+  .primary-interface .agent-list .agent-edit-btn { pointer-events: none; }
+  .primary-interface .agent-list .agent-row.is-active .agent-edit-btn { opacity: 1; pointer-events: auto; }
+}
+.primary-interface .agent-list .agent-edit-btn:hover { border-color: #b45539; background: #fff; color: #b45539; }
+.primary-interface .agent-list .agent-edit-btn:focus-visible { outline: 2px solid #b45539; outline-offset: 1px; }
+.primary-interface .sessions-panel .agent-list .agent-list-empty,
+.primary-interface .sessions-panel .session-list > .empty {
+  padding: 20px 8px;
+  color: #646b78;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Sessions (when agents are off). */
+.primary-interface .sessions-panel .session-item-row { position: relative; display: block; flex: none; }
+.primary-interface .sessions-panel .session-item {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border-radius: 10px;
+}
+.primary-interface .sessions-panel .session-item.active { background: #fbeee9; box-shadow: inset 0 0 0 1px #efd3c8; }
+.primary-interface .sessions-panel .session-item-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.primary-interface .sessions-panel .session-item-title strong { flex: 1 1 auto; min-width: 0; color: #1f2328; font-size: 14px; font-weight: 600; line-height: 20px; }
+.primary-interface .sessions-panel .session-item-title time { flex: none; color: #646b78; font-size: 12px; white-space: nowrap; }
+.primary-interface .sessions-panel .session-item small { margin-top: 2px; overflow: hidden; color: #646b78; font-family: inherit; font-size: 12px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.primary-interface .sessions-panel .session-item .status-rail { margin-top: 7px; }
+.primary-interface .sessions-panel .session-archive-btn {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #646b78;
+  font-size: 18px;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.primary-interface .sessions-panel .session-archive-btn:hover { border-color: #b42318; background: #fff; color: #b42318; }
+.primary-interface .sessions-panel .session-archive-btn:focus-visible { opacity: 1; outline: 2px solid #b45539; outline-offset: 1px; }
+.primary-interface .sessions-panel .session-item-row:has(:focus-visible) .session-archive-btn { opacity: 1; }
+.primary-interface .sessions-panel .session-item-row:has(:focus-visible) .session-item { padding-right: 44px; }
+.primary-interface .sessions-panel .session-item-row:has(:focus-visible) .session-item-title time { display: none; }
+@media (hover: hover) {
+  .primary-interface .sessions-panel .session-item-row:hover .session-archive-btn { opacity: 1; }
+  .primary-interface .sessions-panel .session-item-row:hover .session-item { padding-right: 44px; }
+  .primary-interface .sessions-panel .session-item-row:hover .session-item-title time { display: none; }
+}
+@media (hover: none) {
+  .primary-interface .sessions-panel .session-archive-btn { opacity: 1; }
+  .primary-interface .sessions-panel .session-item { padding-right: 44px; }
+}

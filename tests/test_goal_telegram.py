@@ -104,8 +104,8 @@ class _GoalCase(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self._tmp.name)
         self.settings = _settings(self.root)
         self.notified: list[tuple[Any, dict, str]] = []
-        patcher = patch.object(
-            goals, "notify_goal_change",
+        from tests.supervisor_patch_helpers import patch_notify
+        patcher = patch_notify(
             lambda settings, goal, state: self.notified.append((settings, goal, state)),
         )
         patcher.start()

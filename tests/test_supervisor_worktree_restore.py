@@ -96,14 +96,9 @@ def _head(worktree: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git(repo_dir, "init", "-b", "main")
-    _git(repo_dir, "config", "user.email", "test@example.com")
-    _git(repo_dir, "config", "user.name", "Supervisor Test")
-    (repo_dir / "README.md").write_text("# Disposable Restore Repo\n", encoding="utf-8")
-    _git(repo_dir, "add", "-A")
-    _git(repo_dir, "commit", "-qm", "initial commit")
-    return _head(repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"README.md": "# Disposable Restore Repo\n"}, "initial commit")
 
 
 class _FakeHandler:

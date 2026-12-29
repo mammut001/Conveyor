@@ -26,7 +26,7 @@ DAILY_WORKTREE_FORMAT = "%Y-%m-%d"
 from runner.types import Job, JobMode
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 def _tool_registry_text(self, job: Job) -> str:
     sandbox = getattr(job, "sandbox", None) or getattr(getattr(job, "mode", None), "sandbox", None) or JobMode.RUN.sandbox
     return (
@@ -55,11 +55,21 @@ def _tool_registry_text(self, job: Job) -> str:
         "    - unfiled: safe landing when the category is unclear. The 12pm\n"
         "      cron will reclassify unfiled entries via the runner's classifier.\n\n"
         "  recall_memory: read today's MEMORY.md (or one section).\n"
-        '    Use: python -m runner recall-memory [category]\n'
+        '    Use: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m runner recall-memory [category]\n'
         "    Output: section markdown to stdout, empty on miss, rc=0.\n\n"
         "  recall_journal: read a past day's archived journal.\n"
-        '    Use: python -m runner recall-journal <YYYY-MM-DD> [category]\n'
+        '    Use: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m runner recall-journal <YYYY-MM-DD> [category]\n'
         "    Output: section markdown to stdout, empty on miss, rc=0.\n\n"
+        "  reminders: create or list owner reminders.\n"
+        '    Create: cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.create "明天早上8点 开会"\n'
+        '    List:   cd "$CODEX_RUNNER_HOME" && .venv/bin/python -m personal_tools.cli reminders.list\n'
+        "    This command cannot change or cancel a reminder. To cancel one, run List\n"
+        "    above to get its number, then tell the user to send exactly 「取消提醒 <编号>」\n"
+        "    (for example 「取消提醒 7」), which brings up the confirmation card in the web\n"
+        "    console or the owner's Telegram private chat only. If several\n"
+        "    could match, list them with their numbers. Never tell the user to send\n"
+        "    reminders.cancel or a /tool command, never edit the reminder database, and\n"
+        "    never say it is cancelled.\n\n"
         "  shell: run any shell command on the bot host (e.g. cat ~/.bashrc,\n"
         "    systemctl, ssh). `cd \"$CODEX_WORKSPACE_ROOT\" && <cmd>` for project work.\n\n"
         "  git_status: not a separate tool; use `git status` via shell.\n\n"

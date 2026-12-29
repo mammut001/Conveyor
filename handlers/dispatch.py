@@ -92,7 +92,7 @@ async def dispatch(
 
     # Commands in a conversation act on that conversation's lane: /status,
     # /cancel, /diff and /apply in an agent's chat mean that agent's jobs.
-    from conveyor.core.job_lanes import runner_for_chat
+    from conveyor.agents.agent_lanes import runner_for_chat
     runner = runner_for_chat(runner, settings, msg.channel, msg.chat_id)
 
     if await try_resolve_confirmation(msg, port, settings):
@@ -101,6 +101,10 @@ async def dispatch(
     parsed = parse_command(msg.text)
     if parsed is None and msg.reply_to is None and not msg.attachments:
         parsed = parse_conversation_control(msg.text)
+    if parsed is None and not msg.attachments:
+        from handlers.reminder_cancel import handle_chat as handle_reminder_cancel
+        if await handle_reminder_cancel(msg, port, settings, runner, msg.text):
+            return
     if parsed is None:
         # Owner-only phone (Telegram/Feishu) chat intents, run exactly like the web
         # 对话 (patterns → decider → cards). No-op for groups and non-owners, so it
@@ -134,10 +138,14 @@ async def dispatch(
             if getattr(runner, "name", "") == "pi":
                 # Pi has no sandbox: /run and /fix go through the same
                 # destructive-request approval as plain messages.
-                from handlers.chat import is_destructive_request
-                if is_destructive_request(arg):
+                from handlers.chat import destructive_approval_or_reply
+                approval_arg, reply_text = destructive_approval_or_reply(msg, arg)
+                if reply_text is not None:
+                    await port.reply(msg, reply_text)
+                    return
+                if approval_arg is not None:
                     from handlers.tools.runner import _request_confirmation
-                    await _request_confirmation(msg, port, settings, "pi.destructive_task", arg)
+                    await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                     return
             if msg.reply_to is not None or msg.attachments:
                 await handle_context_job(
@@ -172,10 +180,14 @@ async def dispatch(
     if msg.attachments:
         if getattr(runner, "name", "") == "pi":
             # Same approval as a plain message; the caption is the request.
-            from handlers.chat import is_destructive_request
-            if is_destructive_request(msg.text):
+            from handlers.chat import destructive_approval_or_reply
+            approval_arg, reply_text = destructive_approval_or_reply(msg, msg.text)
+            if reply_text is not None:
+                await port.reply(msg, reply_text)
+                return
+            if approval_arg is not None:
                 from handlers.tools.runner import _request_confirmation
-                await _request_confirmation(msg, port, settings, "pi.destructive_task", msg.text)
+                await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
                 return
         await handle_context_job(msg, port, settings, runner)
         return
@@ -191,10 +203,24 @@ async def dispatch(
         if followed is not None:
             await handle_route(msg, port, runner, settings, followed)
             return
-        from handlers.chat import is_destructive_request
-        if is_destructive_request(msg.text):
+        from handlers.chat import destructive_approval_or_reply
+        approval_arg, reply_text = destructive_approval_or_reply(msg, msg.text)
+        if reply_text is not None:
+            await port.reply(msg, reply_text)
+            return
+        if approval_arg is not None:
             from handlers.tools.runner import _request_confirmation
-            await _request_confirmation(msg, port, settings, "pi.destructive_task", msg.text)
+            await _request_confirmation(msg, port, settings, "pi.destructive_task", approval_arg)
+            return
+        from handlers.busy_chat import answer_if_busy
+        quick = await answer_if_busy(msg, settings, runner, msg.text)
+        if quick is not None:
+            await port.reply(msg, quick)
+            from conveyor.agents.chat_session import append_turn
+            append_turn(
+                settings, msg, msg.text, quick, kind="chat",
+                mirror_transcript=not getattr(port, "handles_transcript_directly", False),
+            )
             return
         await handle_codex_job(msg, port, runner, mode=JobMode.RUN, prompt=msg.text)
         return
@@ -202,7 +228,8 @@ async def dispatch(
     # Owner-only main router: never intercept confirmations, commands, safety
     # stops or attachments. A decision does not authorize delegation.
     from conveyor.agents import main_router
-    if await main_router.maybe_route(msg, port, settings):
+    from handlers.tools.runner import _request_confirmation
+    if await main_router.maybe_route(msg, port, settings, request_confirmation=_request_confirmation):
         return
 
     if (
@@ -277,7 +304,7 @@ async def dispatch(
     # executed prompt remains the operator's own text — no model output is
     # ever converted into a new instruction.
     if chat_enabled(settings) and not routes_to_agent(msg.text, settings):
-        if should_route_refinement(settings, msg):
+        if should_route_refinement(settings, msg, agent_conversations.refinement_id):
             await handle_codex_job(
                 msg, port, runner, mode=JobMode.FIX, prompt=prompt,
             )

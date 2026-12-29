@@ -15,7 +15,7 @@ class TestEntrypointBackgroundWorkers(unittest.TestCase):
         with patch("conveyor.agents.supervisor_service.is_enabled", return_value=True), \
              patch("conveyor.agents.supervisor_service.ensure_server_worker") as mock_ensure, \
              patch("conveyor.automation.routines.start_routines_worker") as mock_routines, \
-             patch("conveyor.channels.approval_relay.start_relay_worker") as mock_relay, \
+             patch("conveyor.web.approval_relay_consumer.start_relay_worker") as mock_relay, \
              patch("agent_coordination.agent_delegation_worker.start") as mock_delegation, \
              patch("conveyor.agents.agent_security.start") as mock_security, \
              patch("conveyor.agents.worker_usage.start_background_refresh") as mock_usage:

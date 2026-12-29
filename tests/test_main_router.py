@@ -82,7 +82,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"CONVEYOR_MAIN_ROUTER":"0"}):
             self.assertFalse(router.enabled(self.settings))
             port = Port()
-            self.assertFalse(await router.maybe_route(self.msg("@Finance look up notes"), port, self.settings))
+            self.assertFalse(await router.maybe_route(
+                self.msg("@Finance look up notes"), port, self.settings, request_confirmation=AsyncMock()))
             self.assertEqual(port.replies, [])
             from handlers.chat_tools import build_tool_schemas
             schemas = {x["function"]["name"] for x in build_tool_schemas(
@@ -250,11 +251,11 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_approval_still_human_and_reply_labeled_once(self):
         msg = self.msg("@Finance analyze finance")
         port = Port()
-        with patch("handlers.tools.runner._request_confirmation",
-                   new_callable=AsyncMock) as confirm_request:
-            handled = await router.maybe_route(msg, port, self.settings)
-            self.assertTrue(handled)
-            self.assertEqual(confirm_request.await_args.args[3], "main.route_delegate")
+        confirm_request = AsyncMock()
+        handled = await router.maybe_route(msg, port, self.settings,
+                                           request_confirmation=confirm_request)
+        self.assertTrue(handled)
+        self.assertEqual(confirm_request.await_args.args[3], "main.route_delegate")
         decision = await router.choose(self.settings, msg)
         data = json.dumps({"to":decision.agent_id, "task":decision.task,
                            "tools_subset":list(decision.tools)})

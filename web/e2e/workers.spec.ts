@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import { openPage } from './helpers'
 
 const NOW = new Date('2026-11-03T14:30:00+08:00')
@@ -250,6 +250,46 @@ async function installApi(page: Page, fixture: Fixture = {}) {
   return calls
 }
 
+async function failBothCopyWays(page: Page) {
+  await page.evaluate(() => {
+    let rejectWrite: (error: Error) => void = () => {}
+    let markStarted: () => void = () => {}
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const writeText = () => {
+      markStarted()
+      return new Promise<void>((_, reject) => { rejectWrite = reject })
+    }
+    const clipboard = { writeText }
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, writable: true, value: clipboard })
+    } catch { /* the assignment below covers a writable clipboard object */ }
+    if (navigator.clipboard?.writeText !== writeText) navigator.clipboard.writeText = writeText
+    if (navigator.clipboard?.writeText !== writeText) throw new Error('could not stub clipboard.writeText')
+    const deny = () => false
+    try { document.execCommand = deny } catch { Object.defineProperty(document, 'execCommand', { configurable: true, value: deny }) }
+    if (document.execCommand !== deny) throw new Error('could not stub execCommand')
+    const host = window as unknown as { __copyStarted: Promise<void>; __rejectCopy: () => void }
+    host.__copyStarted = started
+    host.__rejectCopy = () => rejectWrite(new Error('denied'))
+  })
+}
+
+async function rejectHeldCopy(page: Page) {
+  await page.evaluate(() => (window as unknown as { __copyStarted: Promise<void> }).__copyStarted)
+  await page.evaluate(() => { (window as unknown as { __rejectCopy: () => void }).__rejectCopy() })
+}
+
+async function watchForCopied(button: Locator) {
+  await button.evaluate(node => {
+    const host = window as unknown as { __sawCopied: boolean }
+    const saw = () => (node.textContent || '').includes('已复制')
+    host.__sawCopied = saw()
+    new MutationObserver(() => { if (saw()) host.__sawCopied = true }).observe(node, {
+      subtree: true, characterData: true, childList: true,
+    })
+  })
+}
+
 async function open(page: Page, size: Size, hash = '#workers') {
   await page.setViewportSize(size)
   await page.goto(`/${hash}`)
@@ -411,6 +451,22 @@ test.describe('Workers Panel (Conveyor 执行者)', () => {
     await expect(copyBtn).toBeVisible()
     await copyBtn.click()
     await expect(cmdDisabled.getByRole('button', { name: '已复制' })).toBeVisible()
+  })
+
+  test('copy fails both ways: the button never says 已复制 and asks to copy by hand', async ({ page }) => {
+    await installApi(page, { installEnabled: false })
+    await open(page, SIZES[0])
+    const card = page.locator('li.worker-card', { hasText: 'Command Code' })
+    const copyBtn = card.getByRole('button', { name: '复制' })
+    await expect(copyBtn).toBeVisible()
+    await failBothCopyWays(page)
+    await watchForCopied(copyBtn)
+    await copyBtn.click()
+    await rejectHeldCopy(page)
+    await expect(card.getByRole('alert')).toHaveText('复制没有成功，请选中后手动复制。')
+    await expect(copyBtn).toHaveText('复制')
+    await expect(card.locator('code', { hasText: 'npm install -g command-code' })).toBeVisible()
+    expect(await page.evaluate(() => (window as unknown as { __sawCopied: boolean }).__sawCopied)).toBe(false)
   })
 
   test('needs_login card shows command, copy button and prompt note', async ({ page }) => {

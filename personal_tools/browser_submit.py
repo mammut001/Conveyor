@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from handlers.tools.confirm import create_pending
+from conveyor.core.tool_confirm import create_pending
 from personal_tools.base import ToolResult
 from personal_tools.browser_read import (
     _db, _operator_key, _requested_url, approval_required as path_approval_required,
@@ -103,7 +103,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
             published=approval_relay.publish(settings,pending,summary=visible,
                                              danger="write",source="chat")
             if getattr(settings,"approval_relay_enabled",False) and not published:
-                from handlers.tools.confirm import pop_pending
+                from conveyor.core.tool_confirm import pop_pending
                 pop_pending(pending.token)
                 advance(settings,token,"pending","denied")
                 raise ExternalPolicyDenied("g3_relay_unavailable")
@@ -116,7 +116,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
         if channel == "telegram":
             from conveyor.browser.browser_g3_notifications import origin_telegram
             if not await origin_telegram(settings,pending,visible):
-                from handlers.tools.confirm import pop_pending
+                from conveyor.core.tool_confirm import pop_pending
                 pop_pending(pending.token)
                 approval_relay.mark_local(settings,pending.token,"cancelled")
                 advance(settings,token,"pending","denied")
@@ -130,6 +130,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
 
 async def approve_and_submit(settings,arg,*,operator_id):
     """Only handlers.tools.runner.execute_confirmed calls this from human approval."""
+    from conveyor.core.action_result import ActionResult
     try:
         _ensure()
         from conveyor.browser.browser_g3_kill import refusal
@@ -171,9 +172,12 @@ async def approve_and_submit(settings,arg,*,operator_id):
                     "needs_reconciliation" if dispatched else "denied")
             raise
         advance(settings,token,"dispatched","done")
-        return f"G3 submit completed (HTTP {status}); one request only; preview {expected_hash}"
+        return ActionResult(
+            f"G3 submit completed (HTTP {status}); one request only; preview {expected_hash}",
+            ok=True,
+        )
     except ExternalPolicyDenied as exc:
-        return f"browser denied: {exc}"
+        return ActionResult(f"browser denied: {exc}", ok=False)
     except Exception:
         from conveyor.browser.workflow_browser_g3_store import state
         try:
@@ -182,5 +186,5 @@ async def approve_and_submit(settings,arg,*,operator_id):
             current = "unavailable"
         # Never claim an uncertain remote commit if nothing was dispatched.
         if current in ("dispatched", "needs_reconciliation"):
-            return "browser submit uncertain: needs_reconciliation; do not retry"
-        return "browser denied: g3_verification_unavailable"
+            return ActionResult("browser submit uncertain: needs_reconciliation; do not retry", ok=False)
+        return ActionResult("browser denied: g3_verification_unavailable", ok=False)

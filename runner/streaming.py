@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 
 def _is_reasoning_event(self, event: dict) -> bool:
@@ -177,7 +177,7 @@ async def _read_jsonl_stdout(
                 event_obj = None
             if isinstance(event_obj, dict) and getattr(job, "external_id", None):
                 try:
-                    from conveyor.agents.agent_events import emit_codex_event
+                    from conveyor.core.agent_events import emit_codex_event
                     emit_codex_event(
                         self.settings,
                         str(job.external_id),

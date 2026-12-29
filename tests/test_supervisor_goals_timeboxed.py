@@ -18,6 +18,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from tests.supervisor_patch_helpers import patch_goal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -91,13 +92,14 @@ class _TimeboxedGoalBase(unittest.TestCase):
         _init_repo(self.repo_dir)
 
         self.clock = _Clock(datetime(2026, 11, 15, 10, 0, 0, tzinfo=timezone.utc))
-        clock_patch = patch.object(goals, "_now", side_effect=self.clock.now)
+        clock_patch = patch_goal("_now", "store", side_effect=self.clock.now)
         clock_patch.start()
         self.addCleanup(clock_patch.stop)
 
         self.responder = self._default_responder
         self.fake = FakeChatExecutor(self.settings, lambda prompt: self.responder(prompt))
-        executor_patch = patch.object(ags, "get_executor", lambda _s, _n: self.fake)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        executor_patch = patch_get_executor(lambda _s, _n: self.fake)
         executor_patch.start()
         self.addCleanup(executor_patch.stop)
 
@@ -659,6 +661,39 @@ class TimeboxedGoalTests(_TimeboxedGoalBase):
                 executions=[],
             )
         )
+
+    def test_runtime_markers_do_not_match_ordinary_words_with_lock_in_them(self) -> None:
+        """Only real lock failures are runtime failures.
+
+        The old marker was the bare word "lock", so a check result that merely
+        said "block" or "package-lock.json" paused a goal as if the runtime had
+        failed.
+        """
+        cases = (
+            ("code block is invalid", False),
+            ("blocked by review", False),
+            ("package-lock.json out of date", False),
+            ("database is locked", True),
+            ("fatal: Unable to create '.git/index.lock': File exists.", True),
+            ("fatal: could not lock config file .git/config: File exists", True),
+            ("lock file is stale", True),
+            ("resource is locked by another task", True),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error):
+                self.assertIs(
+                    goals._is_infrastructure_failure(
+                        self.settings,
+                        {
+                            "id": "t-lock",
+                            "state": "failed",
+                            "stage": "implementation",
+                            "error": error,
+                        },
+                        executions=[],
+                    ),
+                    expected,
+                )
 
     def test_infrastructure_failures_not_counted_toward_continuous_streak(self) -> None:
         goal = self._create(duration_minutes=240, mode="continuous")
@@ -1537,7 +1572,7 @@ class LateRoundStartTests(_TimeboxedGoalBase):
 
     def test_long_rounds_and_nine_minutes_left_stop(self) -> None:
         iterations = [self._round(60, 20), self._round(40, 24)]
-        with patch.object(goals, "_enrich_goal_dict", return_value={"rounds_total": 2, "rounds_passed": 2}):
+        with patch_goal("_enrich_goal_dict", "api", return_value={"rounds_total": 2, "rounds_passed": 2}):
             note = goals._late_round_note(self._deadline_goal(9), iterations)
         self.assertIsNotNone(note)
         self.assertIn("只剩约 9 分钟，不够再跑一轮（每轮大约 24 分钟）", note)

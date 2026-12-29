@@ -1513,6 +1513,51 @@ for (const { raw, expected } of RAW_ERROR_CASES) {
   })
 }
 
+// The worker pool no longer cools a worker for a bare "quota" or "429" (a test file name, a line
+// number); the console must not label those failures as a used-up quota either.
+const QUOTA_TEXT_CASES: Array<{ raw: string; quota: boolean }> = [
+  { raw: 'RESOURCE_EXHAUSTED: quota exceeded', quota: true },
+  { raw: 'usage limit reached for today', quota: true },
+  { raw: 'rate limit exceeded', quota: true },
+  { raw: 'provider said rate-limit, try again later', quota: true },
+  { raw: 'You are being rate limited right now', quota: true },
+  { raw: 'rate_limit_error', quota: true },
+  { raw: 'rate_limit_exceeded', quota: true },
+  { raw: 'request failed: rate_limited', quota: true },
+  { raw: 'HTTP 429 Too Many Requests', quota: true },
+  { raw: 'credit balance is too low', quota: true },
+  { raw: 'API Error: Request rejected (429)', quota: true },
+  { raw: "You've reached your quota limit. Resets 3:00 PM.", quota: true },
+  { raw: 'You have exhausted your quota on this model.', quota: true },
+  { raw: 'insufficient_quota', quota: true },
+  { raw: '模型服务额度已用完（stepfun）: 402 You exceeded your current quota', quota: true },
+  { raw: 'FAILED tests/test_quota.py::test_x', quota: false },
+  { raw: 'FAILED tests/test_rate_limit.py::test_x', quota: false },
+  { raw: 'error: rate_limit.py failed on line 12', quota: false },
+  { raw: 'AssertionError: expected 3 at line 1429', quota: false },
+  { raw: 'error: quota.py failed on line 4290', quota: false },
+]
+
+for (const { raw, quota } of QUOTA_TEXT_CASES) {
+  test(`mock fixture: "${raw.slice(0, 40)}" ${quota ? 'reads as a used-up quota' : 'keeps its own reason'}`, async ({ page }) => {
+    await page.setViewportSize(DESKTOP)
+    await installSupervisorMockFixture(page, {
+      initialTasksByWt: {
+        'wt-fix-console': [{ ...FAILED_QUOTA_TASK, id: 'sup-task-quota-map', error: raw }],
+      },
+    })
+    await page.goto('/#code')
+    await expect(page.getByRole('heading', { name: 'Conveyor / fix/console' })).toBeVisible()
+
+    const banner = page.locator('.sup-banner--error', { hasText: '受阻原因' })
+    if (quota) {
+      await expect(banner.locator('span').first()).toHaveText('执行者的额度或用量已用完，任务没有完成')
+    } else {
+      await expect(banner.locator('span').first()).not.toHaveText('执行者的额度或用量已用完，任务没有完成')
+    }
+  })
+}
+
 // ---------------------------------------------------------------------------
 // H2 「改动」+ 任务卡片短总结 + 运行记录中文原因 + 目标轮次标题
 // ---------------------------------------------------------------------------

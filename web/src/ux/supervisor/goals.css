@@ -1,0 +1,790 @@
+/* ---- 目标（goal-driven loop）Tab ---- */
+.sup-goals-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 16px 20px 28px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: #f5f6f7;
+}
+
+.sup-goals-view {
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sup-goal-card {
+  gap: 12px;
+}
+
+.sup-goal-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.sup-goal-header-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.sup-goal-header-main h3 {
+  margin: 0;
+  min-width: 0;
+  color: #1f2328;
+  font-size: 15px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-header-side {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-goal-rounds {
+  padding: 4px 10px;
+  border: 1px solid #eceef0;
+  border-radius: 8px;
+  background: #fafbfc;
+  color: #344054;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 当前这一轮的实时进度：一行「在做哪一步 · 谁在做 · 已经多久」，窄屏自动换行 */
+.sup-goal-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  min-width: 0;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.sup-goal-live-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #d97757;
+  animation: sup-goal-live-pulse 1.6s ease-in-out infinite;
+}
+
+.sup-goal-live-step {
+  color: #1f2328;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-live-executor {
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-live-elapsed {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@keyframes sup-goal-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sup-goal-live-dot {
+    animation: none;
+  }
+}
+
+.sup-goal-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.sup-goal-chip--running {
+  background: #fbede7;
+  color: #a94c34;
+}
+
+.sup-goal-chip--waiting {
+  background: #fffcf5;
+  border: 1px solid #fedf89;
+  color: #93370d;
+}
+
+.sup-goal-chip--achieved {
+  background: #ecfdf3;
+  color: #15803d;
+}
+
+.sup-goal-chip--failed {
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.sup-goal-chip--finished {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.sup-goal-outcome-text {
+  margin: 0;
+  color: #4b5563;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* 这个目标已经花了多少 token：一行小字，没有用量时不渲染。 */
+.sup-goal-usage {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sup-goal-summary {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fafbfc;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* 跑完之后的结果卡：一句白话结论 + 「开始新目标」出口 */
+.sup-goal-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+
+.sup-goal-result strong {
+  font-size: 15px;
+  color: #1f2328;
+}
+
+.sup-goal-result p {
+  margin: 0;
+  color: #1f2328;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-result-note {
+  color: #646b78;
+  font-size: 12px;
+}
+
+/* 验证文件被改动的复核提示：琥珀色 note，放在结果卡按钮上方；和 sup-banner--warning 同一套颜色。 */
+.sup-goal-result .sup-goal-integrity-note {
+  align-self: stretch;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #fedf89;
+  border-radius: 8px;
+  background: #fffcf5;
+  color: #93370d;
+}
+
+.sup-goal-result .sup-goal-integrity-note strong {
+  color: #93370d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sup-goal-result .sup-goal-integrity-note p {
+  color: #93370d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-goal-result .sup-goal-integrity-note ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  color: #93370d;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-goal-result .sup-goal-integrity-note li {
+  overflow-wrap: anywhere;
+}
+
+/* 改动在哪：一句白话 + 分支名，紧跟在结论下面。 */
+.sup-goal-result-where {
+  color: #344054;
+  font-size: 12px;
+}
+
+.sup-goal-result-where code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #f2f4f7;
+  font-size: 12px;
+}
+
+/* 结果卡出口：查看改动 / 开始新目标 并排，窄屏换行。 */
+.sup-goal-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 手机上手指点：按钮至少 40px 高。 */
+.sup-goal-result-actions .shell-button {
+  min-height: 40px;
+}
+
+.sup-goal-new-button {
+  min-height: 40px;
+}
+
+.sup-goal-extend {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.sup-goal-extend textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: stretch;
+  min-height: 76px;
+  padding: 8px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.sup-goal-extend textarea:focus {
+  border-color: #b45539;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(189, 92, 64, 0.12);
+}
+
+.sup-goal-extend-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sup-goal-extend-actions .shell-button {
+  min-height: 40px;
+}
+
+.sup-goal-confirm-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sup-goal-question span {
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sup-goal-reply textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: stretch;
+  min-height: 76px;
+  padding: 8px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.sup-goal-reply textarea:focus {
+  border-color: #b45539;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(189, 92, 64, 0.12);
+}
+
+.sup-goal-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sup-goal-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid #f0f1f3;
+}
+
+.sup-goal-timeline-head h4 {
+  margin: 0;
+  color: #1f2328;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sup-goal-timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sup-goal-iteration {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.sup-goal-iteration-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-goal-iteration-n {
+  color: #1f2328;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.sup-goal-iteration-task-state {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-size: 11px;
+}
+
+.sup-goal-iteration-decision {
+  color: #a94c34;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 任务已经结束、结论还没写出来时的提示 */
+.sup-goal-iteration-decision--pending {
+  color: #92400e;
+}
+
+.sup-goal-iteration-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sup-goal-iteration-prompt p {
+  margin: 0;
+  color: #344054;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sup-goal-iteration-prompt:not(.is-expanded) p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sup-goal-expand-button {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a94c34;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 「查看每一轮」在标题行里，要够大好点 */
+.sup-goal-timeline-head .sup-goal-expand-button {
+  min-height: 32px;
+  padding: 0 2px;
+}
+.sup-goal-iteration-reason {
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-iteration-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sup-goal-iteration-time {
+  color: #646b78;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sup-goal-link-button {
+  padding: 4px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 7px;
+  background: #fff;
+  color: #344054;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sup-goal-link-button:hover {
+  border-color: #b45539;
+  color: #a94c34;
+}
+
+.sup-goal-form-card {
+  gap: 12px;
+}
+
+.sup-goal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sup-goal-form > textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: stretch;
+  min-height: 88px;
+  padding: 9px 11px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.sup-goal-form > textarea:focus {
+  border-color: #b45539;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(189, 92, 64, 0.12);
+}
+
+.sup-goal-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* 放在「运行方式」这个竖排组里时，flex-basis 会变成高度：
+   180px 的基准会让「最多尝试几轮」下面空一大块。这里显式按内容高、固定宽排。 */
+.sup-goal-rounds-field {
+  flex: 0 0 auto;
+  width: 180px;
+}
+
+.sup-goal-budget-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.sup-goal-budget-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f9fafb;
+}
+
+.sup-goal-segment-btn {
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: #475467;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sup-goal-segment-btn + .sup-goal-segment-btn {
+  border-left: 1px solid #d0d5dd;
+}
+
+.sup-goal-segment-btn.is-active {
+  background: #b45539;
+  color: #fff;
+}
+
+.sup-goal-duration-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sup-goal-duration-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sup-goal-preset-btn {
+  padding: 6px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #fff;
+  color: #344054;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sup-goal-preset-btn:hover {
+  border-color: #b45539;
+  color: #a94c34;
+}
+
+.sup-goal-preset-btn.is-active {
+  border-color: #b45539;
+  background: #fff4ef;
+  color: #a94c34;
+  font-weight: 600;
+}
+
+.sup-goal-custom-minutes {
+  max-width: 220px;
+}
+
+.sup-goal-continuous-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #344054;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sup-goal-continuous-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: #b45539;
+}
+
+.sup-goal-timebox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #ebd0c5;
+  background: #fff9f6;
+}
+
+.sup-goal-countdown {
+  color: #a94c34;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.sup-goal-mode-note {
+  color: #646b78;
+  font-size: 12px;
+}
+
+.sup-banner--waiting-quota {
+  border-color: #fed7aa;
+  background: #fffbeb;
+  color: #9a3412;
+}
+
+.sup-goal-passed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #d1fae5;
+  background: #f0fdf4;
+}
+
+.sup-goal-passed-list > strong {
+  color: #166534;
+  font-size: 13px;
+}
+
+.sup-goal-passed-list ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sup-goal-passed-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: #1f2937;
+}
+
+.sup-goal-passed-round {
+  flex: none;
+  color: #15803d;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.sup-goal-passed-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-form-hint {
+  margin: 0;
+  color: #646b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sup-goal-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid #eceef0;
+  background: #fafbfc;
+}
+
+.sup-goal-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #1f2328;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sup-goal-history-row:hover {
+  border-color: #ebd0c5;
+  background: #fff9f6;
+}
+
+.sup-goal-history-row.selected {
+  border-color: #d9b0a1;
+  background: #fff9f6;
+}
+
+.sup-goal-history-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sup-goal-history-row-main strong {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.sup-goal-history-row-meta {
+  color: #646b78;
+  font-size: 11px;
+}

@@ -104,14 +104,9 @@ def _git(*argv: str, cwd: Path) -> str:
 
 
 def _init_repo(repo_dir: Path) -> str:
-    repo_dir.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=repo_dir)
-    _git("config", "user.email", "val@test.local", cwd=repo_dir)
-    _git("config", "user.name", "Val Test", cwd=repo_dir)
-    (repo_dir / "README.md").write_text("# repo\n", encoding="utf-8")
-    _git("add", "README.md", cwd=repo_dir)
-    _git("commit", "-qm", "initial", cwd=repo_dir)
-    return _git("rev-parse", "HEAD", cwd=repo_dir)
+    from tests.git_repo_template import init_repo
+
+    return init_repo(repo_dir, {"README.md": "# repo\n"}, "initial")
 
 
 def _ids(candidates: list[dict[str, Any]]) -> list[str]:
@@ -134,6 +129,9 @@ class _FakeHandler:
 
     def _json(self, status: Any, payload: dict[str, Any]) -> None:
         self.response = (int(status), payload)
+
+    def _json_poll(self, status: Any, payload: dict[str, Any]) -> None:
+        self._json(status, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +565,8 @@ class RunSupervisorFlowValidationTests(unittest.TestCase):
                 return self.fake
             return self.unavailable
 
-        self._exec_patch = patch.object(ags, "get_executor", _get_executor)
+        from tests.supervisor_patch_helpers import patch_get_executor
+        self._exec_patch = patch_get_executor(_get_executor)
         self._exec_patch.start()
         self.addCleanup(self._exec_patch.stop)
 
@@ -631,7 +630,7 @@ class RunSupervisorFlowValidationTests(unittest.TestCase):
         )
         self.assertEqual(result["state"], "failed", result)
         checks = ags.latest_acceptance(self.settings, result["id"])["executed_checks"]
-        self.assertEqual(checks[0]["exit_code"], 0)
+        self.assertIn(checks[0]["exit_code"], (0, 5))
         self.assertFalse(checks[0]["passed"])
         self.assertIn("未发现任何 unittest 测试", checks[0]["output"])
 

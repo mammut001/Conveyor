@@ -7,10 +7,10 @@ from __future__ import annotations
 import asyncio
 
 async def origin_telegram(settings, pending, summary):
-    from conveyor.channels.approval_relay import (
+    from conveyor.core.approval_relay_db import _record_notification
+    from conveyor.core.approval_relay_notifiers import (
         ApprovalNotificationRequest,
         TelegramRelayNotifier,
-        _record_notification,
     )
     target=str(pending.chat_id)
     req=ApprovalNotificationRequest(

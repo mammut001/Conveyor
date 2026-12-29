@@ -681,6 +681,29 @@ class TestApprovalInboxHttpApi(unittest.TestCase):
         status, res = self.raw_request("POST", f"/api/approval-inbox/{appr_id}/reject", body="{}")
         self.assertEqual(status, 200)
         self.assertEqual(res["status"], "rejected")
+        self.assertIs(res["executed"], True)
+
+    def test_relay_route_includes_executed_flag(self):
+        self.settings.approval_relay_enabled = True
+        relay_row = {"token": "relay-1", "tool_name": "notes.add", "arg_preview": "x"}
+        with patch("conveyor.channels.approval_relay.get_relay_row", return_value=relay_row):
+            with patch("conveyor.channels.approval_relay.decide", return_value="won"):
+                status, res = self.raw_request("POST", "/api/approval-inbox/relay-1/reject", body="{}")
+            self.assertEqual(status, 200)
+            self.assertEqual(res["status"], "rejected")
+            self.assertIs(res["executed"], True)
+
+            with patch("conveyor.channels.approval_relay.decide", return_value="already_decided"):
+                status, res = self.raw_request("POST", "/api/approval-inbox/relay-1/reject", body="{}")
+            self.assertEqual(status, 200)
+            self.assertEqual(res["status"], "already_decided")
+            self.assertIs(res["executed"], False)
+
+            with patch("conveyor.channels.approval_relay.decide", return_value="expired"):
+                status, res = self.raw_request("POST", "/api/approval-inbox/relay-1/approve", body="{}")
+            self.assertEqual(status, 200)
+            self.assertEqual(res["status"], "expired")
+            self.assertIs(res["executed"], False)
 
     def test_double_approve_returns_404(self):
         action = create_pending("notes.add", "double test", "web-console", "web-chat-1", "web")

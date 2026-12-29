@@ -249,6 +249,61 @@ class NamedAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(get_pending(pending.token))
         self.assertIn("agent tool denied", port.replies)
 
+    async def test_revoked_allowlist_cancels_the_shared_relay_row(self):
+        from dataclasses import replace
+        from conveyor.channels import approval_relay
+        from handlers.tools.confirm import clear_all_pending
+
+        settings = replace(
+            self.settings,
+            approval_relay_enabled=True,
+            approval_inbox_enabled=True,
+            approval_relay_db=Path(self.temp.name) / "relay.db",
+        )
+        approval_relay.set_notifier_factory(lambda _channel, _settings: None)
+        try:
+            msg = InboundMessage(
+                channel="web", chat_id=self.a_chat,
+                operator_id="web-console", message_id="relay-deny", text="yes")
+            pending = create_pending(
+                "notes.add", "should never run", "web-console", self.a_chat, "web")
+            self.assertTrue(approval_relay.publish(
+                settings, pending, summary="Add note", danger="write", source="chat"))
+
+            class Port:
+                def __init__(self):
+                    self.replies = []
+
+                async def reply(self, _msg, text):
+                    self.replies.append(text)
+                    return "ok"
+
+            port = Port()
+            with patch("handlers.tools.runner.run_tool", new_callable=AsyncMock) as call:
+                self.assertTrue(await execute_confirmed(
+                    msg, port, settings, pending.token))
+                call.assert_not_awaited()
+            row = approval_relay.get_relay_row(settings, pending.token)
+            self.assertIsNotNone(row)
+            self.assertEqual(row["status"], "cancelled")
+            self.assertIn("agent tool denied", port.replies)
+
+            pending_err = create_pending(
+                "notes.add", "relay blows up", "web-console", self.a_chat, "web")
+            approval_relay.publish(
+                settings, pending_err, summary="Add note", danger="write", source="chat")
+            with patch(
+                "conveyor.channels.approval_relay.mark_local",
+                side_effect=RuntimeError("relay down"),
+            ):
+                self.assertTrue(await execute_confirmed(
+                    msg, port, settings, pending_err.token))
+            self.assertIsNone(get_pending(pending_err.token))
+            self.assertEqual(port.replies[-1], "agent tool denied")
+        finally:
+            approval_relay.reset_notifier_factory()
+            clear_all_pending()
+
     async def test_agent_message_respects_private_egress_taint(self):
         import json
         arg = json.dumps({"to": self.b["id"], "text": "Sensitive facts should not leak"})

@@ -12,12 +12,14 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import Job, JobMode, ProgressCallback
 
 logger = logging.getLogger("conveyor.runner.cli_backend")
@@ -95,7 +97,7 @@ class CliBackend(CodexRunner):
         if self.cli_model:
             return self.cli_model
         try:
-            from conveyor.agents import workers
+            from conveyor.core import workers
             state = workers.load_workers_state(self.settings)
             chosen = (state.get("models") or {}).get(self.config.worker_id)
             if chosen:
@@ -126,7 +128,7 @@ class CliBackend(CodexRunner):
             )
 
     async def _run_codex_attempt(self, job: Job, on_progress: ProgressCallback) -> None:
-        from conveyor.agents.workers import mode_eligibility
+        from conveyor.core.workers import mode_eligibility
         allowed, reason = mode_eligibility(self.settings, self.config.worker_id, job.mode)
         if not allowed:
             # Defence in depth: the pool already skips ineligible workers.
@@ -147,8 +149,11 @@ class CliBackend(CodexRunner):
             stderr=asyncio.subprocess.STDOUT,
             env=env,
             limit=MAX_STREAM_LINE,
+            start_new_session=True,
         )
         job.process = process
+        if await cancel_after_spawn(job, process):
+            return
         assert process.stdout is not None
         assert job.log_path is not None
         assert job.final_message_path is not None
@@ -191,13 +196,17 @@ class CliBackend(CodexRunner):
 
         reader = asyncio.create_task(read_output())
         try:
-            job.return_code = await asyncio.wait_for(
-                process.wait(), timeout=self.settings.codex_timeout_seconds)
-        except asyncio.TimeoutError:
-            job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
-            process.kill()
-            job.return_code = await process.wait()
-        await asyncio.gather(reader, return_exceptions=True)
+            try:
+                job.return_code = await asyncio.wait_for(
+                    wait_leader(process), timeout=self.settings.codex_timeout_seconds)
+            except asyncio.TimeoutError:
+                job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
+                job.return_code = await stop_group(process)
+            await drain_readers([reader])
+        finally:
+            if process.returncode is None:
+                await stop_group(process)
+            signal_group(process, signal.SIGKILL)
         job.process = None
 
         output = "\n".join(lines).strip()

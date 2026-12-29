@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts import deploy_db, harness_common, job_audit  # noqa: E402
 
-_PROVIDER_ENV = ("MINIMAX_API_KEY", "MINIMAX_BASE_URL", "DEEPSEEK_API_KEY", "OPENAI_API_KEY")
+_PROVIDER_ENV = ("MINIMAX_API_KEY", "MINIMAX_BASE_URL", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
@@ -102,6 +102,216 @@ class ProviderCheckTests(unittest.TestCase):
                 mock.patch.dict(os.environ, _clean_env(), clear=True):
             result = harness_common.check_provider_models(self.settings)
         self.assertTrue(result.ok, result.detail)
+
+    def test_anthropic_provider_sends_required_headers(self) -> None:
+        captured: dict[str, str] = {}
+        secret = "sk-ant-test-secret-01"
+        anthropic = ("anthropic", {"env_key": "ANTHROPIC_API_KEY", "base_url": "https://api.anthropic.com/v1"}, "claude-test")
+
+        def fake_urlopen(request, timeout=0):
+            captured.update({k.lower(): v for k, v in request.header_items()})
+            return io.BytesIO(json.dumps({"data": [{"id": "claude-test"}]}).encode())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            env = _clean_env(CONVEYOR_ENV_FILE=str(env_file), ANTHROPIC_API_KEY=secret)
+            with mock.patch.object(harness_common, "_codex_provider_config", return_value=anthropic), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+                result = harness_common.check_provider_models(self.settings)
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(captured.get("anthropic-version"), "2023-06-01")
+        self.assertEqual(captured.get("x-api-key"), secret)
+        self.assertNotIn(secret, result.detail)
+
+    def test_non_anthropic_provider_omits_anthropic_headers(self) -> None:
+        captured: dict[str, str] = {}
+        secret = "sk-other-test-secret-02"
+
+        def fake_urlopen(request, timeout=0):
+            captured.update({k.lower(): v for k, v in request.header_items()})
+            return io.BytesIO(json.dumps({"data": [{"id": "deepseek-flash"}]}).encode())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            env = _clean_env(CONVEYOR_ENV_FILE=str(env_file), DEEPSEEK_API_KEY=secret)
+            with mock.patch.object(harness_common, "_codex_provider_config", return_value=self.deepseek), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+                result = harness_common.check_provider_models(self.settings)
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(captured.get("authorization"), f"Bearer {secret}")
+        self.assertNotIn("anthropic-version", captured)
+        self.assertNotIn("x-api-key", captured)
+        self.assertNotIn(secret, result.detail)
+
+    def test_provider_error_detail_redacts_key(self) -> None:
+        import urllib.error
+
+        secret = "sk-ant-leak-check-03"
+        anthropic = ("anthropic", {"env_key": "ANTHROPIC_API_KEY", "base_url": "https://api.anthropic.com/v1"}, "claude-test")
+
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.HTTPError(
+                request.full_url,
+                400,
+                "Bad Request",
+                hdrs=None,
+                fp=io.BytesIO(f"echoed {secret}".encode()),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            env = _clean_env(CONVEYOR_ENV_FILE=str(env_file), ANTHROPIC_API_KEY=secret)
+            with mock.patch.object(harness_common, "_codex_provider_config", return_value=anthropic), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+                result = harness_common.check_provider_models(self.settings)
+        self.assertFalse(result.ok)
+        self.assertNotIn(secret, result.detail)
+
+    def test_provider_strips_trailing_newline_and_hides_value_error_message(self) -> None:
+        secret = "sk-ant-newline-leak-06"
+        captured: dict[str, str] = {}
+
+        def fake_header_check(request, timeout=0):
+            captured.update({k.lower(): v for k, v in request.header_items()})
+            return io.BytesIO(json.dumps({"data": [{"id": "deepseek-flash"}]}).encode())
+
+        def fake_value_error(request, timeout=0):
+            raise ValueError(f"Invalid header value b'Bearer {secret}\\n'")
+
+        with mock.patch.object(harness_common, "_codex_provider_config", return_value=self.deepseek), \
+                mock.patch.dict(os.environ, _clean_env(DEEPSEEK_API_KEY=f"{secret}\n"), clear=True):
+            with mock.patch.object(harness_common.urllib.request, "urlopen", fake_header_check):
+                ok_result = harness_common.check_provider_models(self.settings)
+            with mock.patch.object(harness_common.urllib.request, "urlopen", fake_value_error):
+                err_result = harness_common.check_provider_models(self.settings)
+
+        self.assertTrue(ok_result.ok, ok_result.detail)
+        self.assertEqual(captured.get("authorization"), f"Bearer {secret}")
+        self.assertFalse(err_result.ok)
+        self.assertIn("ValueError", err_result.detail)
+        self.assertNotIn(secret, err_result.detail)
+
+    def test_provider_network_error_keeps_message_and_redacts_key(self) -> None:
+        import urllib.error
+
+        secret = "sk-ant-urlerror-leak-07"
+
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.URLError(f"cannot reach using {secret}")
+
+        with mock.patch.object(harness_common, "_codex_provider_config", return_value=self.deepseek), \
+                mock.patch.dict(os.environ, _clean_env(DEEPSEEK_API_KEY=secret), clear=True), \
+                mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+            result = harness_common.check_provider_models(self.settings)
+
+        self.assertFalse(result.ok)
+        self.assertIn("cannot reach", result.detail)
+        self.assertIn("[REDACTED]", result.detail)
+        self.assertNotIn(secret, result.detail)
+
+    def test_provider_http_error_body_redacts_key_crossing_300_bytes(self) -> None:
+        import urllib.error
+
+        secret = "sk-ant-boundary-leak-08"
+        body = ("x" * 290 + secret + "y" * 20).encode()
+
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.HTTPError(
+                request.full_url,
+                400,
+                "Bad Request",
+                hdrs=None,
+                fp=io.BytesIO(body),
+            )
+
+        with mock.patch.object(harness_common, "_codex_provider_config", return_value=self.deepseek), \
+                mock.patch.dict(os.environ, _clean_env(DEEPSEEK_API_KEY=secret), clear=True), \
+                mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+            result = harness_common.check_provider_models(self.settings)
+
+        self.assertFalse(result.ok)
+        self.assertIn("[REDACTED]", result.detail)
+        self.assertNotIn(secret, result.detail)
+        self.assertNotIn(secret[:8], result.detail)
+
+
+class ChatProviderHeaderTests(unittest.TestCase):
+    def _run_chat_check(self, base_url: str, secret: str, model: str) -> tuple[harness_common.CheckResult, dict[str, str]]:
+        captured: dict[str, str] = {}
+
+        def fake_urlopen(request, timeout=0):
+            captured.update({k.lower(): v for k, v in request.header_items()})
+            resp = io.BytesIO(json.dumps({"data": [{"id": model}]}).encode())
+            resp.status = 200
+            return resp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            settings = SimpleNamespace(
+                codex_memory_root=Path(tmp),
+                chat_mode="auto",
+                chat_base_url=base_url,
+                chat_api_key=secret,
+                chat_model=model,
+            )
+            env = _clean_env(CONVEYOR_ENV_FILE=str(env_file))
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_urlopen):
+                result = harness_common.check_chat_provider(settings)
+        self.assertIsNotNone(result)
+        return result, captured
+
+    def test_anthropic_chat_provider_sends_required_headers(self) -> None:
+        secret = "sk-ant-chat-secret-04"
+        result, headers = self._run_chat_check("https://api.anthropic.com/v1", secret, "claude-test")
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(headers.get("anthropic-version"), "2023-06-01")
+        self.assertEqual(headers.get("x-api-key"), secret)
+        self.assertNotIn(secret, result.detail)
+
+    def test_non_anthropic_chat_provider_omits_anthropic_headers(self) -> None:
+        secret = "sk-other-chat-secret-05"
+        result, headers = self._run_chat_check("https://api.example.test/v1", secret, "other-model")
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(headers.get("authorization"), f"Bearer {secret}")
+        self.assertNotIn("anthropic-version", headers)
+        self.assertNotIn("x-api-key", headers)
+        self.assertNotIn(secret, result.detail)
+
+    def test_chat_provider_strips_key_and_hides_value_error(self) -> None:
+        secret = "sk-chat-newline-leak-09"
+        result, headers = self._run_chat_check("https://api.example.test/v1", f"{secret}\n", "other-model")
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(headers.get("authorization"), f"Bearer {secret}")
+        self.assertNotIn(secret, result.detail)
+
+        def fake_value_error(request, timeout=0):
+            raise ValueError(f"Invalid header value b'Bearer {secret}\\n'")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("", encoding="utf-8")
+            settings = SimpleNamespace(
+                codex_memory_root=Path(tmp),
+                chat_mode="auto",
+                chat_base_url="https://api.example.test/v1",
+                chat_api_key=f"{secret}\n",
+                chat_model="other-model",
+            )
+            with mock.patch.dict(os.environ, _clean_env(CONVEYOR_ENV_FILE=str(env_file)), clear=True), \
+                    mock.patch.object(harness_common.urllib.request, "urlopen", fake_value_error):
+                err_result = harness_common.check_chat_provider(settings)
+        self.assertIsNotNone(err_result)
+        self.assertFalse(err_result.ok)
+        self.assertIn("ValueError", err_result.detail)
+        self.assertNotIn(secret, err_result.detail)
 
 
 class JobAuditTests(unittest.TestCase):

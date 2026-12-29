@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from channel.types import InboundMessage
-from conveyor.core.config import Settings
+from conveyor.core.config import Settings, load_runtime_settings
 from handlers import chat
 from handlers.chat_tools import build_tool_schemas, run_tool_loop
 from handlers.dispatch import dispatch
@@ -74,8 +74,17 @@ class LongTermMemoryStoreTests(unittest.TestCase):
     def test_flag_defaults_off(self) -> None:
         field = Settings.__dataclass_fields__["long_term_memory_enabled"]
         self.assertFalse(field.default)
-        root = Path(__file__).resolve().parents[1]
-        self.assertIn('CONVEYOR_LONG_TERM_MEMORY", "false"', (root / "conveyor/core/config.py").read_text())
+        base_env = {k: v for k, v in os.environ.items() if k != "CONVEYOR_LONG_TERM_MEMORY"}
+        base_env.update({
+            "CONVEYOR_ENV_FILE": os.devnull,
+            "CODEX_WORKSPACE_ROOT": self.tmp.name,
+            "CODEX_TASK_ROOT": self.tmp.name,
+            "CODEX_MEMORY_ROOT": self.tmp.name,
+        })
+        with patch.dict(os.environ, base_env, clear=True):
+            self.assertFalse(load_runtime_settings(os.devnull).long_term_memory_enabled)
+        with patch.dict(os.environ, {**base_env, "CONVEYOR_LONG_TERM_MEMORY": "true"}, clear=True):
+            self.assertTrue(load_runtime_settings(os.devnull).long_term_memory_enabled)
 
     def test_remember_forget_and_restart(self) -> None:
         row = ltm.remember_fact(self.settings, self.op, "I prefer dark mode.")
@@ -134,6 +143,19 @@ class LongTermMemoryStoreTests(unittest.TestCase):
                 [r["id"] for r in ltm.list_facts(self.settings, self.op, kind="profile")],
                 [a["id"], b["id"]],
             )
+
+    def test_repeating_a_log_fact_survives_pruning(self) -> None:
+        with patch.object(ltm, "PROFILE_CAP", 0), patch.object(ltm, "LOG_STORE_CAP", 3):
+            alpha = ltm.remember_fact(self.settings, self.op, "alpha", now=1)
+            ltm.remember_fact(self.settings, self.op, "beta", now=2)
+            ltm.remember_fact(self.settings, self.op, "gamma", now=3)
+            again = ltm.remember_fact(self.settings, self.op, "alpha", now=4)
+            self.assertEqual(again["id"], alpha["id"])
+            self.assertEqual(again["created_at"], 1)
+            self.assertEqual(again["updated_at"], 4)
+            ltm.remember_fact(self.settings, self.op, "delta", now=5)
+            texts = {r["text"] for r in ltm.list_facts(self.settings, self.op, kind="log")}
+            self.assertEqual(texts, {"alpha", "gamma", "delta"})
 
     def test_ambiguous_forget_deletes_nothing(self) -> None:
         ltm.remember_fact(self.settings, self.op, "I drink tea every morning.")
@@ -359,12 +381,13 @@ class ApprovalFreshnessTests(unittest.TestCase):
     def test_ui_applies_decision_without_waiting_for_poll(self) -> None:
         root = Path(__file__).resolve().parents[1]
         app = (root / "web/src/App.tsx").read_text()
+        job_events = (root / "web/src/ux/useJobEvents.ts").read_text()
         inbox = (root / "web/src/components/InboxPanel.tsx").read_text()
         fresh = (root / "web/src/approvalFreshness.ts").read_text()
         self.assertIn("refreshGen", app)
         self.assertIn("isStale(gen, refreshGen.current)", app)
         self.assertIn("dropApproval", app)
-        self.assertIn("shouldRefreshForEvent(event.kind)", app)
+        self.assertIn("shouldRefreshForEvent(event.kind)", job_events)
         self.assertIn("fetchGen", inbox)
         self.assertIn("applyInboxDecision", inbox)
         self.assertIn("isStale(gen, fetchGen.current)", inbox)
