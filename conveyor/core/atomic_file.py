@@ -1,14 +1,31 @@
-"""Atomic text writes for shared state files.
+"""Reading and writing text files that others may change at the same time.
 
-A temp file in the target directory plus ``os.replace`` keeps a reader from
-seeing a half-written file. The temp name carries the pid and a random suffix,
-so concurrent writers never publish each other's temp file.
+Writing: a temp file in the target directory plus ``os.replace`` keeps a reader
+from seeing a half-written file. The temp name carries the pid and a random
+suffix, so concurrent writers never publish each other's temp file.
 """
 from __future__ import annotations
 
 import os
 import uuid
 from pathlib import Path
+from stat import S_ISREG
+
+
+def read_text_no_link(path: Path) -> str:
+    """The text of ``path``, or "" when there is no such file or it is a link.
+
+    For a file in a project folder: a repository can bring a link of that name
+    which leads to a secret.
+    """
+    def no_link(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        with open(path, encoding="utf-8", errors="replace", opener=no_link) as handle:
+            return handle.read() if S_ISREG(os.fstat(handle.fileno()).st_mode) else ""
+    except OSError:
+        return ""
 
 
 def write_text_atomic(

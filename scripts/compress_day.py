@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conveyor.core.atomic_file import read_text_no_link
 from conveyor.core.config import Settings, load_settings
 from runner import CodexRunner
 
@@ -125,7 +126,7 @@ async def _archive_day(settings: Settings, day: datetime, now: datetime) -> str:
         _write_state_date(settings.codex_memory_root, now.replace(hour=0, minute=0, second=0, microsecond=0))
         return f"compress: {day.strftime('%Y-%m-%d')} worktree has no MEMORY.md; marked today."
 
-    content = memory.read_text(encoding="utf-8", errors="replace").strip()
+    content = read_text_no_link(memory).strip()
     if not content:
         memory.unlink()
         _write_state_date(settings.codex_memory_root, now.replace(hour=0, minute=0, second=0, microsecond=0))

@@ -867,6 +867,7 @@ Safety boundaries:
 - Rejects oversized files (exceeds FILE_SEARCH_MAX_FILE_BYTES)
 - No path traversal (uses resolve() validation)
 - Links: a read needs both the link's own name and the file it leads to to be allowed (`may_read`); search and the index skip links, because the file is found under its own name (`searchable_files`)
+- A `MEMORY.md` in a project folder that is a link counts as missing (`read_text_no_link`)
 - Installed or generated folders are not searched: .git, node_modules, site-packages, `__pycache__`
 - All output passes `redact_text()` + `truncate()`
 

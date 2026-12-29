@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 DAILY_WORKTREE_FORMAT = "%Y-%m-%d"
 from runner.types import Job, JobMode
+from conveyor.core.atomic_file import read_text_no_link
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
@@ -130,10 +131,7 @@ def _prefetch_memory(self, job: Job) -> str:
 
 
 def today_memory_text(self) -> str:
-    path = self._memory_path(self._today_worktree_path())
-    if not path.exists():
-        return ""
-    return path.read_text(encoding="utf-8", errors="replace").strip()
+    return read_text_no_link(self._memory_path(self._today_worktree_path())).strip()
 
 
 def list_journal(self, limit: int = 10) -> list[Path]:

@@ -757,6 +757,7 @@ scripts/
 - 拒绝超大文件（超过 FILE_SEARCH_MAX_FILE_BYTES）
 - 无路径遍历（使用 resolve() 验证）
 - 链接：读取时，链接的名字和它指向的文件都要允许（`may_read`）；搜索和知识库索引跳过链接，它指向的文件会以自己的名字被找到（`searchable_files`）
+- 项目文件夹里的 `MEMORY.md` 如果是链接，就当作没有这个文件（`read_text_no_link`）
 - 不搜索安装或生成的文件夹：.git、node_modules、site-packages、`__pycache__`
 - 所有输出经过 redact_text() + truncate() 处理
 

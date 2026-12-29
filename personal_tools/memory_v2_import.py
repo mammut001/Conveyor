@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterator
 
+from conveyor.core.atomic_file import read_text_no_link
 from personal_tools import memory_v2
 
 
@@ -42,7 +43,7 @@ def _markdown_lines(settings: Any) -> Iterator[tuple[str, str, str, str, str, fl
         paths.extend(sorted(worktrees.glob("day-*/MEMORY.md")))
     for path in paths[:2000]:
         try:
-            content = path.read_text(encoding="utf-8", errors="replace")
+            content = read_text_no_link(path)
             ts = path.stat().st_mtime
         except OSError:
             continue
