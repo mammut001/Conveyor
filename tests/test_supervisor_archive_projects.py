@@ -106,6 +106,20 @@ class ArchiveServiceAndApiTests(unittest.TestCase):
         assert handler.response is not None
         return handler.response
 
+    def test_task_finds_its_repository_after_the_folder_moved(self) -> None:
+        def resolve() -> str:
+            return ags._resolve_task_repo_id(self.settings, {}, str(moved))
+
+        self.assertEqual(ags._resolve_task_repo_id(self.settings, {}, str(self.repo_dir)), self.repo_id)
+        moved = self.root / "moved-repo"
+        self.repo_dir.rename(moved)
+        self.repo_dir.symlink_to(moved)
+        with patch.object(svc.subprocess, "run", side_effect=AssertionError("no git call for a lookup")):
+            self.assertEqual(resolve(), self.repo_id)
+        with svc._connect(self.settings) as conn:
+            conn.execute("UPDATE supervisor_repositories SET archived_at = '2026-01-01T00:00:00Z'")
+        self.assertEqual(resolve(), "", "an archived repository only counts under its registered path")
+
     def test_schema_migration_adds_archived_at_column(self) -> None:
         legacy_root = self.root / "legacy"
         legacy_settings = _make_settings(legacy_root)

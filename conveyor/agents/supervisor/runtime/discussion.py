@@ -167,7 +167,7 @@ def _resolve_task_repo_id(settings: Any, metadata: dict[str, Any] | None, repo_p
         repo_map, _ = service_store._lookup_scope_ids_by_paths(settings)
         if canon in repo_map and repo_map[canon]:
             return str(repo_map[canon]).strip()
-        for path, repo_id in repo_map.items():
+        for repo_id, path in service_store._active_repositories(settings):
             if repo_id.strip() and _canonical_path(path) == canon:
                 return repo_id.strip()
     except Exception:

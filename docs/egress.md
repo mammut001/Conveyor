@@ -97,8 +97,8 @@ during maintenance; **there is currently no user-facing reset command or
 model tool**. New sessions and different operators are not automatically
 tainted. Operators must not delete rows based on untrusted model requests.
 
-Registered outbound sends are classified with the existing
-`outbound_draft_cards.is_outbound` helper: `email.send`,
+Registered outbound sends are classified with
+`conveyor.core.outbound_policy.is_outbound`: `email.send`,
 `github.comment`, `github.create_issue`, and explicitly declared
 outbound MCP WRITE/DESTRUCTIVE tools. After a private read, a send must go
 through the existing confirmation/Approval Inbox or draft-card path; without

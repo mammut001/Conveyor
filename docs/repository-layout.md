@@ -4,14 +4,14 @@ Application implementation lives under `conveyor/`. The root keeps standard proj
 
 | Directory | Responsibility |
 |---|---|
-| `conveyor/agents/` | Agent identity, memory, Supervisor, goals, routing and worker pool |
+| `conveyor/agents/` | Agent identity, memory, Supervisor, goals, routing, and worker login and checks |
 | `conveyor/automation/` | Routines, event triggers, durable workflows and overnight runs |
 | `conveyor/browser/` | Browser workflows, authentication and network policy |
 | `conveyor/channels/` | Telegram helpers, voice and approvals |
 | `conveyor/desktop/` | Computer actions, observations, live screen and takeover |
 | `conveyor/web/` | Web API helpers, chat and control services |
 | `conveyor/web/console/` | Web Console HTTP handler, auth, routes and static files |
-| `conveyor/core/` | Providers, process environment, transcripts and runtime state |
+| `conveyor/core/` | Providers, worker pool, process environment, transcripts, runtime state, tool registry and confirmations |
 | `agent_coordination/` | Delegation queues, channel routing and result delivery |
 | `channel/`, `handlers/`, `runner/`, `personal_tools/` | Existing channel adapters, request handlers, execution backends and tools |
 | `web/`, `menubar-agent/` | Browser and macOS client applications |
@@ -53,10 +53,12 @@ A module may import its own layer and the layers below it, also inside functions
 When a lower layer needs something from a higher one:
 
 1. Move the small piece it needs down, usually to `conveyor/core/`. Leave an alias at the old path if tests or open branches still use it, and list it in `MOVED_MODULES` of the test.
-2. If the piece belongs to the higher layer, let the caller pass it in. Three places work like this:
+2. If the piece belongs to the higher layer, let the caller pass it in. These places work like this:
    - `Job.persist_queue_binding`: the runner creates the worktree, the queue records it. Set in `handlers/queueing/refinement.py`, called in `runner/worktree.py`.
    - `ChildTools` in `conveyor/agents/subagents.py`: a sub-agent gets its tools from the chat that starts it. Built in `handlers/chat_tools.py`.
    - `set_tool_policy` in `agent_coordination/agent_delegation.py`: which chat tools a delegated turn may use. A process that never installed it gets an error, not an empty tool list.
+   - `request_confirmation` of `maybe_route` in `conveyor/agents/main_router.py`: shows the approval card before work is handed to another agent. Passed by `handlers/dispatch.py` and `conveyor/web/web_chat.py`.
+   - `mcp_spec` and `outbound` in `conveyor/core/outbound_policy.py`: how to look up an MCP tool, and what counts as sending something out. Both are required arguments.
 
 Inside `conveyor/agents/supervisor/`, import the module that defines a name (`service/store.py`, `goals/store.py`, `runtime/task_reads.py`), not the facades `agent_supervisor`, `supervisor_service`, `supervisor_goals`, `supervisor_merge`. A facade imports everything, so one import of it ties all these modules together.
 

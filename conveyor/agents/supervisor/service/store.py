@@ -141,6 +141,21 @@ def _get_repo_row(settings: Any, repo_id: str) -> dict[str, Any]:
     return dict(row)
 
 
+def _active_repositories(settings: Any) -> list[tuple[str, str]]:
+    """`(id, path)` of every repository that is not archived, oldest first."""
+    conn = _connect(settings)
+    try:
+        return [
+            (str(row["id"]), str(row["canonical_path"]))
+            for row in conn.execute(
+                "SELECT id, canonical_path FROM supervisor_repositories "
+                "WHERE archived_at IS NULL OR TRIM(archived_at) = '' ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
 def _lookup_scope_ids_by_paths(settings: Any) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
     """Return `(repo_path -> repo_id, wt_path -> (repo_id, wt_id))` for safe task view enrichment."""
     conn = _connect(settings)
