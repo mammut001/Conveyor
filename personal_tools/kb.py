@@ -105,6 +105,14 @@ def _chunk_text(text: str, chunk_size: int = 1000) -> list[str]:
     return chunks
 
 
+def _is_away(root: Path) -> bool:
+    """Empty, or it cannot be listed: this may be a disk that is not there at the moment."""
+    try:
+        return not os.listdir(root)
+    except OSError:
+        return True
+
+
 def index_files(
     settings: Settings,
     *,
@@ -114,7 +122,7 @@ def index_files(
     if not settings.file_search_enabled:
         return ToolResult(ok=False, text="⚠️ 文件搜索已禁用")
     
-    from personal_tools.file_search import searchable_files
+    from personal_tools.file_search import _get_allowed_roots, searchable_files
 
     db_path = _get_index_path(settings)
     indexed = 0
@@ -123,16 +131,14 @@ def index_files(
     errors = 0
     kept = 0
     found: set[str] = set()
-    roots_with_files: set[str] = set()
 
     with _INDEX_LOCK:
         conn = _init_db(db_path)
         try:
             # Read before the walk: what another process adds meanwhile is not taken for deleted.
-            known = conn.execute("SELECT path, root FROM indexed_files").fetchall()
+            known = [path for (path,) in conn.execute("SELECT path FROM indexed_files")]
             for root, path, _below in searchable_files(settings):
                 found.add(str(path))
-                roots_with_files.add(str(root))
                 try:
                     stat = path.stat()
                 except OSError:
@@ -170,12 +176,12 @@ def index_files(
                 )
                 indexed += 1
 
+            away = [root for root in _get_allowed_roots(settings) if _is_away(root)]
             # Deleted since the last run, or not allowed any more
-            for path, root in known:
+            for path in known:
                 if path in found:
                     continue
-                if root not in roots_with_files and not os.path.lexists(path):
-                    # Not one file is left there, so it may be a disk that is away for the moment.
+                if any(Path(path).is_relative_to(root) for root in away):
                     kept += 1
                     continue
                 conn.execute("DELETE FROM indexed_files WHERE path = ?", (path,))

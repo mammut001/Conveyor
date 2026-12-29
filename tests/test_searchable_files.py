@@ -171,7 +171,11 @@ class SearchableFilesTests(unittest.TestCase):
         self.assertIn("先备份", evidence)
 
     def test_the_index_keeps_the_files_of_a_folder_that_is_away(self) -> None:
-        disk = self.base / "disk"
+        for disk in (self.base / "disk", self.project / "disk"):
+            with self.subTest(disk.parent.name):
+                self.check_a_folder_that_is_away(disk)
+
+    def check_a_folder_that_is_away(self, disk: Path) -> None:
         disk.mkdir()
         (disk / "note.md").write_text("needle NOTE\n")
         self.settings.kb_root = str(disk)
@@ -188,16 +192,46 @@ class SearchableFilesTests(unittest.TestCase):
         away()
         disk.rmdir()
         (self.base / "elsewhere").rename(disk)
-        disk.chmod(0)
-        try:
-            away()
-        finally:
-            disk.chmod(0o755)
-        self.assertIn("跳过 2 个, 错误 0 个", self.index())
+        if os.geteuid() != 0:  # root can list it all the same
+            disk.chmod(0)
+            try:
+                away()
+            finally:
+                disk.chmod(0o755)
+        self.assertIn("移除 0 个, 跳过 2 个, 错误 0 个", self.index())
         self.assertNotIn("打不开", self.index())
-        # Another folder is set instead: the old one is not allowed any more.
+        (disk / "second.md").write_text("needle SECOND\n")
+        self.index()
+        (disk / "note.md").unlink()  # that one is gone for good
+        self.assertIn("移除 1 个", self.index())
+        self.assertNotIn("打不开", self.index())
+        (disk / "second.md").unlink()
         self.settings.kb_root = None
         self.assertIn("移除 1 个", self.index())
+
+    def test_the_last_note_of_a_folder_can_be_deleted(self) -> None:
+        folder = self.base / "notes"
+        folder.mkdir()
+        (folder / "scan.pdf").write_bytes(b"x")
+        (folder / "note.md").write_text("needle NOTE\n")
+        self.settings.kb_root = str(folder)
+        self.index()
+        (folder / "note.md").unlink()
+        self.assertIn("移除 1 个", self.index())
+
+    def test_the_index_forgets_a_folder_that_is_no_longer_set(self) -> None:
+        for number, still_there in enumerate((True, False)):
+            with self.subTest(still_there=still_there):
+                disk = self.base / f"disk{number}"
+                disk.mkdir()
+                (disk / "note.md").write_text(f"needle NOTE{number}\n")
+                self.settings.kb_root = str(disk)
+                self.index()
+                if not still_there:
+                    disk.rename(self.base / "elsewhere")
+                self.settings.kb_root = None
+                self.assertIn("移除 1 个", self.index())
+                self.assertNotIn("打不开", self.index())
 
     def test_the_index_keeps_what_another_process_adds_meanwhile(self) -> None:
         real = file_search.searchable_files

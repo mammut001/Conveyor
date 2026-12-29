@@ -37,6 +37,15 @@ class DayMemoryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.runner, "_ensure_today_worktree", ready):
             return await self.runner.append_memo("fact", text)
 
+    async def test_notes_that_cannot_be_read_are_not_removed(self) -> None:
+        memory = self.day / "MEMORY.md"
+        memory.unlink()
+        memory.write_text("## fact\n- keep me\n")
+        day = datetime.strptime(self.day.name, "day-%Y-%m-%d")
+        with patch.object(Path, "read_text", side_effect=PermissionError), self.assertRaises(PermissionError):
+            await _archive_day(self.settings, day, day)
+        self.assertIn(b"keep me", memory.read_bytes())
+
     def test_the_link_is_not_shown(self) -> None:
         self.assertEqual(self.runner.read_memory(), "")
         self.assertEqual(self.runner._memory_context_text(SimpleNamespace(worktree_path=self.day)), "")
