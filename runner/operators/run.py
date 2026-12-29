@@ -235,7 +235,7 @@ async def _run_job(self, job: Job, on_progress: ProgressCallback) -> None:
             job.last_event = f"rate limited; retrying attempt {job.attempt + 1}/{job.max_attempts} in {delay}s"
             job.rate_limited = True
             self._write_job_metadata(job)
-            await on_progress(f"模型服务现在限流，我会在 {delay}s 后自动重试。")
+            await on_progress(f"⏳ 模型服务现在限流，我会在 {delay}s 后自动重试。")
             try:
                 await asyncio.wait_for(self._wait_until_cancelled(job), timeout=delay)
                 job.error = "cancelled"
@@ -386,8 +386,8 @@ def _is_rate_limited(self, job: Job) -> bool:
     if job.tool_limit_hit:
         # The text may quote a command that mentions 429; the stop was ours, not the provider's.
         return False
-    text = f"{job.error}\n{job.last_event}".lower()
-    return "429" in text or "too many requests" in text or "rate limit" in text or "high demand" in text
+    text = f"{job.error}\n{job.last_event}" if self.reason_in_last_event else job.error
+    return bool(re.search(r"\b429\b|too many requests|rate limit|high demand", text, re.IGNORECASE))
 
 
 def _should_send_event_progress(

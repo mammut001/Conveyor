@@ -50,6 +50,7 @@ class ClaudeCodeBackend(CodexRunner):
     """CodexRunner-compatible lifecycle with Claude Code as the provider."""
 
     name = "claude-code"
+    reason_in_last_event = False
 
     def __init__(self, settings: Any) -> None:
         super().__init__(settings)

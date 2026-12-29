@@ -85,7 +85,7 @@ class JobDeliveryShieldTest(unittest.TestCase):
                         await progress(StreamedProse("流式正文 ▍"))
                         # Tool labels and notices are still progress()'s to store.
                         await progress("🔧 bash: ls")
-                        await progress("模型服务现在限流，我会在 3s 后自动重试。")
+                        await progress("⏳ 模型服务现在限流，我会在 3s 后自动重试。")
                         job.summary, job.state = "流式正文", "completed"
                     asyncio.get_running_loop().create_task(finish())
                     return job
@@ -110,7 +110,7 @@ class JobDeliveryShieldTest(unittest.TestCase):
         self.assertIn("流式正文 ▍", port.sent)
         self.assertEqual(
             deltas,
-            ["🔧 bash: ls", "模型服务现在限流，我会在 3s 后自动重试。"],
+            ["🔧 bash: ls", "⏳ 模型服务现在限流，我会在 3s 后自动重试。"],
         )
 
     @staticmethod

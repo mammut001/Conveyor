@@ -101,6 +101,7 @@ class PiBackend(CodexRunner):
     """CodexRunner-compatible lifecycle with Pi coding agent as the provider."""
 
     name = "pi"
+    reason_in_last_event = False
 
     def __init__(self, settings: Any) -> None:
         super().__init__(settings)

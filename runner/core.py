@@ -31,6 +31,9 @@ class CodexRunner:
     # with is the default lane; per-agent lanes are clones made on demand.
     lane = "default"
     _lane_base = None
+    # Codex may give the reason of a failure only in its last event. The others report it as the
+    # job's error, and their last event is often a piece of the answer.
+    reason_in_last_event = True
     DAILY_WORKTREE_PREFIX = "day-"
     DAILY_WORKTREE_FORMAT = "%Y-%m-%d"
 

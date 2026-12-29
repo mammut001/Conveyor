@@ -1566,6 +1566,54 @@ class PiTimeoutStopTests(unittest.TestCase):
             self.assertEqual(job.summary, "")
             self.assertIn("Cancelled job j-stop-zero.", progress)
 
+    def test_the_wait_after_a_rate_limit_is_shown(self) -> None:
+        from handlers.job_progress import JobProgress
+        from runner.operators import run as run_ops
+
+        shown: list[str] = []
+
+        class Port:
+            async def edit_progress(self, _msg: Any, _placeholder: Any, text: str) -> bool:
+                shown.append(text)
+                return True
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            settings = dataclasses.replace(_make_settings(tmp), codex_retry_429_delays_seconds=(0,))
+            backend = PiBackend(settings)
+            job = Job("j-429", JobMode.RUN, "p", "unused", worktree_path=tmp,
+                      metadata_path=tmp / "job.json", max_attempts=2)
+
+            async def attempt(j: Job, _on_progress: Any) -> None:
+                j.return_code = 0
+                j.error = "429 Too Many Requests" if j.attempt == 1 else ""
+
+            async def ready(*_args: Any) -> Path:
+                return tmp
+
+            backend.validate = ready  # type: ignore[method-assign]
+            backend._create_worktree = ready  # type: ignore[method-assign]
+            backend._run_codex_attempt = attempt  # type: ignore[method-assign]
+            msg = InboundMessage(channel="telegram", operator_id="o", chat_id="c", message_id="m", text="x")
+            asyncio.run(run_ops._run_job(backend, job, JobProgress(msg, Port(), settings, "compact", None, "ph")))
+        self.assertEqual((job.state, job.attempt), (JobState.COMPLETED, 2))
+        self.assertEqual(shown, ["⏳ 模型服务现在限流，我会在 0s 后自动重试。"])
+
+    def test_words_of_the_answer_are_no_rate_limit(self) -> None:
+        from runner.core import CodexRunner
+
+        def limited(kind: type, error: str, last_event: str) -> bool:
+            with tempfile.TemporaryDirectory() as raw:
+                runner = kind(_make_settings(Path(raw)))
+            return runner._is_rate_limited(Job("j", JobMode.RUN, "p", "x", error=error, last_event=last_event))
+
+        for words in ("429 is the status for too many requests", "🔧 bash: grep -rn 'rate limit' src"):
+            self.assertFalse(limited(PiBackend, "Timed out after 3600 seconds.", words))
+        self.assertTrue(limited(PiBackend, "模型服务限流\n原始信息：429 status code (no body)", ""))
+        # Codex can leave the reason in its last event, but a number that holds 429 is none.
+        self.assertTrue(limited(CodexRunner, "", "exceeded retry limit, last status: 429 Too Many Requests"))
+        self.assertFalse(limited(CodexRunner, "Provider process terminated unexpectedly.", "1429 passed"))
+
     def test_stop_requested_during_pi_spawn_stops_process_and_cancels_job(self) -> None:
         from runner.pi_agent import PiProviderSelection
 
