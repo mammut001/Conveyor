@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { replyBody } from '../replyBody'
 import { pausedByLabel, screenMessage } from '../taskText'
 
 type ScreenStatus = {
@@ -68,7 +69,7 @@ export function LiveScreenPanel({ token, agentId = '', agentName = '' }: { token
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: body === undefined ? undefined : JSON.stringify(agentId ? { ...body, agent: agentId } : body),
     })
-    const data = await response.json().catch(() => ({}))
+    const data = await replyBody(response, body === undefined ? 'GET' : 'POST')
     if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${response.status})`)
     return data as T
   }, [token, agentId, agentQuery])

@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { replyBody } from '../replyBody'
 
 type StepKind = 'work' | 'browser' | 'documents' | 'human' | 'submission'
 type Step = { ordinal: number; kind: StepKind; label: string; state: string; attempts: number }
@@ -135,7 +136,7 @@ export function WorkflowPanel({ token, focusId }: Props) {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
-    const json = await response.json().catch(() => ({})) as { error?: string }
+    const json = await replyBody(response, method) as { error?: string }
     if (!response.ok) {
       const err = new Error(json.error || `Workflow request failed (${response.status})`) as Error & { status?: number }
       err.status = response.status

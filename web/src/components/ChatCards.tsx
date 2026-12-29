@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { replyBody } from '../replyBody'
 import { DiffStat } from './TaskParts'
 import './chatCards.css'
 
@@ -75,7 +76,7 @@ export function ChangeCardView({ card, token, onDecided, onContinue }: {
       const response = await fetch(`/api/jobs/${encodeURIComponent(card.job_id)}/diff`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-      const body = await response.json().catch(() => ({}))
+      const body = await replyBody(response)
       if (!response.ok) {
         setDiffError('差异没读出来。')
         setDetail(String(body.error || body.message || ''))

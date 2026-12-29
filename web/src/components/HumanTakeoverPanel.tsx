@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { replyBody } from '../replyBody'
 
 type TakeoverLease = {
   id: string
@@ -83,7 +84,7 @@ export function HumanTakeoverPanel() {
       setStatus(null)
       return null
     }
-    const body = await response.json().catch(() => ({}))
+    const body = await replyBody(response)
     if (!response.ok) throw new Error('无法读取人工接管状态' + (body.error ? `（${body.error}）` : ''))
     if (body && body.available === false) {
       unavailableRef.current = true
