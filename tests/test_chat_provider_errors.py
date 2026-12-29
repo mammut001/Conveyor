@@ -136,7 +136,8 @@ class WebChatProviderErrorTests(unittest.TestCase):
                           removed_links=0, escalate=False, reason="HTTP 500")
         runner = SimpleNamespace(name="codex")
         handle_codex_job = AsyncMock()
-        with patch("handlers.chat.ask_chat", new=AsyncMock(return_value=("error", checked))), \
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("handlers.chat.ask_chat", new=AsyncMock(return_value=("error", checked))), \
                 patch("handlers.jobs.handle_codex_job", new=handle_codex_job), \
                 patch("conveyor.agents.main_router.maybe_route", new=AsyncMock(return_value=False)), \
                 patch("handlers.intent.computer_chat_route", return_value=None), \
@@ -146,7 +147,8 @@ class WebChatProviderErrorTests(unittest.TestCase):
                 patch("conveyor.automation.overnight_chat.route", return_value=None), \
                 patch("handlers.intent.project_progress_route", return_value=None), \
                 patch("conveyor.agents.goal_loop.parse_goal_command", return_value=None):
-            asyncio.run(web_chat.run_web_chat(_msg(), port, SimpleNamespace(), runner, "报错测试一下"))
+            settings = SimpleNamespace(codex_memory_root=Path(folder))
+            asyncio.run(web_chat.run_web_chat(_msg(), port, settings, runner, "报错测试一下"))
 
         handle_codex_job.assert_not_awaited()
         name, data = next((e for e in events if e[0] == "message"), ("", {}))

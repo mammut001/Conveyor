@@ -36,7 +36,7 @@ from conveyor.core.config import load_settings  # noqa: E402
 from handlers import chat  # noqa: E402
 from runner.chat_client import ChatConfig, ChatError, stream_chat  # noqa: E402
 from runner.types import JobMode  # noqa: E402
-from scripts.harness_common import CheckResult, print_results  # noqa: E402
+from scripts.harness_common import CheckResult, no_installed_agents, print_results  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -447,6 +447,7 @@ CHECKS = [
 
 
 def main() -> int:
+    no_installed_agents()
     results = []
     for check in CHECKS:
         try:
