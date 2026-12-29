@@ -2,38 +2,30 @@
 
 Reuses Conveyor's job, worktree, event stream, and apply/discard lifecycle
 while executing tasks headlessly via the `pi` CLI (`@mariozechner/pi-coding-agent`)
-with DeepSeek (or configured provider).
+with DeepSeek (or configured provider). What pi writes is followed in pi_stream.py.
 """
 from __future__ import annotations
 
 import asyncio
-import json
-import math
 import os
-import re
-import shlex
 import shutil
 import signal
 import tempfile
-import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from conveyor.core.agent_events import emit_event
 from conveyor.core.pi_binary import resolve_pi_bin
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path
-from runner.operators import run as _run_ops
-from runner.process_group import drain_readers, signal_group, stop_group, wait_leader
+from runner.pi_events import MAX_PI_STREAM_LINE, PiOutcome
+from runner.pi_stream import PiStream
+from runner.process_group import cancel_after_spawn, drain_readers, signal_group, stop_group, wait_leader
 from runner.types import (
     DESTRUCTIVE_CONFIRM_TAG,  # tag re-exported
     Job,
     JobMode,
     ProgressCallback,
-    RedactedProseBuffer,
-    StreamedProse,
 )
 
 from runner.pi_child_env import (
@@ -94,148 +86,15 @@ from conveyor.core.pi_provider import (
 )
 
 
-MAX_PI_STREAM_LINE = 1_000_000
-MAX_PI_LOG_BYTES = 2_000_000
 MAX_PI_STDERR_BYTES = 32_000
-MAX_PI_PROGRESS_CHARS = 3_000
 # Time pi gets after SIGTERM to kill the process groups of its running tools.
 PI_TERMINATE_GRACE_SECONDS = 5.0
-# Limits on one shell or search tool call, in seconds (see _tool_time_limit).
-TOOL_LIMIT_SEARCH_SECONDS = 180.0
-TOOL_LIMIT_DEFAULT_SECONDS = 900.0
-TOOL_DECLARED_CEILING_SECONDS = 1800.0
-TOOL_TIMEOUT_GRACE_SECONDS = 15.0
-LIMITED_TOOLS = frozenset({"bash", "grep", "find"})
-# Commands that make a bash call a search (short limit, RUN mode only).
-SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "rg", "find", "ag", "ack", "du"})
-# Commands a search may be piped with and still count as a search.
-_HARMLESS_COMMANDS = frozenset({
-    "cd", "ls", "cat", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "awk", "sed",
-    "echo", "printf", "date", "pwd", "true", "test",
-})
-_FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
-_SHELL_OPERATOR_CHARS = frozenset("();<>|&")
-# Shell syntax the word split cannot follow: the call gets the normal limit.
-_SHELL_UNSURE = ("<<", "`", "$(", "<(", ">(", "\n", "\r")
-_COMMAND_PREFIXES = frozenset({"sudo", "time", "nice", "nohup", "xargs", "env", "command", "exec"})
-_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_LS_RECURSIVE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 
 
-
-def _declared_timeout(args: Any) -> float | None:
-    """The bash ``timeout`` argument as seconds; numeric strings count (pi converts them)."""
-    raw = args.get("timeout") if isinstance(args, dict) else None
-    if isinstance(raw, str):
-        try:
-            raw = float(raw.strip())
-        except ValueError:
-            return None
-    if (
-        isinstance(raw, bool)
-        or not isinstance(raw, (int, float))
-        or not math.isfinite(raw)
-        or raw <= 0
-    ):
-        return None
-    return float(raw)
-
-
-def _simple_commands(command: str) -> list[list[str]] | None:
-    """The words of each simple command in a shell line, redirections dropped.
-
-    None when the line has syntax this split does not follow (heredocs,
-    substitutions, newlines, unbalanced quotes).
-    """
-    if any(mark in command for mark in _SHELL_UNSURE):
-        return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    commands: list[list[str]] = [[]]
-    skip_target = False
-    for token in tokens:
-        if skip_target:
-            skip_target = False
-        elif set(token) <= _SHELL_OPERATOR_CHARS:
-            if "<" in token or ">" in token:
-                skip_target = True
-            else:
-                commands.append([])
-        else:
-            commands[-1].append(token)
-    return commands
-
-
-def _is_search_command(command: str) -> bool:
-    """True when a shell line is a search (grep, rg, find, du, ls -R) and nothing else.
-
-    Every other simple command must be a harmless reader; anything unknown,
-    a find that deletes or runs commands, or unclear syntax means not a search.
-    """
-    commands = _simple_commands(command)
-    if commands is None:
-        return False
-    found = False
-    for words in commands:
-        while words and (words[0] in _COMMAND_PREFIXES or _ENV_ASSIGNMENT.match(words[0])):
-            words = words[1:]
-        if not words:
-            continue
-        name = os.path.basename(words[0])
-        if name == "find" and any(word in _FIND_ACTIONS for word in words[1:]):
-            return False
-        if name in SEARCH_COMMANDS or (name == "ls" and any(_LS_RECURSIVE.fullmatch(word) for word in words[1:])):
-            found = True
-        elif name not in _HARMLESS_COMMANDS:
-            return False
-    return found
-
-
-def _tool_time_limit(job: Job, tool_name: str, args: Any) -> float:
-    """Seconds one shell or search tool call may run before the job is stopped.
-
-    A declared ``timeout`` wins, with a grace so pi's own kill fires first.
-    Without one, searches get the short limit and every other call the default,
-    so downloads, installs, clones and builds are not cut at three minutes.
-    """
-    declared = _declared_timeout(args)
-    if declared is not None:
-        return min(declared, TOOL_DECLARED_CEILING_SECONDS) + TOOL_TIMEOUT_GRACE_SECONDS
-    if getattr(job, "destructive_confirmed", False):
-        return TOOL_LIMIT_DEFAULT_SECONDS
-    if tool_name in ("grep", "find"):
-        return TOOL_LIMIT_SEARCH_SECONDS
-    if (
-        tool_name == "bash"
-        and job.mode == JobMode.RUN
-        and isinstance(args, dict)
-        and _is_search_command(str(args.get("command") or ""))
-    ):
-        return TOOL_LIMIT_SEARCH_SECONDS
-    return TOOL_LIMIT_DEFAULT_SECONDS
-
-
-@dataclass(frozen=True)
-class _PiEvent:
-    progress: str = ""
-    result: str = ""
-    error: str = ""
-    kind: str = ""
-    payload: dict[str, Any] | None = None
-    tool_call_id: str | None = None
-    # True for pi reasoning events (``thinking_start`` / ``thinking_delta``).
-    # Never carries the reasoning text itself: it only extends the
-    # "💭 thinking..." chain in ``read_stdout`` so a long think still shows
-    # liveness. Reasoning content must never be shown or logged.
-    thinking: bool = False
-    # Raw streamed text, never shown or logged. The reader redacts it once
-    # the whole word has arrived (RedactedProseBuffer), because a secret can
-    # be split across two deltas.
-    delta: str = ""
+async def _read_beginning(pipe: asyncio.StreamReader, kept: bytearray, limit: int) -> None:
+    """Read a pipe to its end, so that the child never blocks on it, and keep the first ``limit`` bytes."""
+    while chunk := await pipe.read(65_536):
+        kept.extend(chunk[:limit - len(kept)])
 
 
 class PiBackend(CodexRunner):
@@ -423,7 +282,7 @@ class PiBackend(CodexRunner):
         selection: PiProviderSelection,
         on_progress: ProgressCallback,
     ) -> None:
-        """Spawn the prepared pi command in ``env`` and read its event stream."""
+        """Spawn the prepared pi command in ``env`` and follow it to its end."""
         try:
             Path("/srv/conveyor/downloads").mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -440,341 +299,20 @@ class PiBackend(CodexRunner):
             start_new_session=True,
         )
         job.process = process
-        if job.cancel_requested:
-            # A stop requested while spawning could not signal the child yet.
-            if process.stdin is not None:
-                process.stdin.close()
-            try:
-                job.return_code = await self._stop_pi(process)
-            finally:
-                signal_group(process, signal.SIGKILL)
-                job.process = None
-            job.error = "cancelled"
+        if await cancel_after_spawn(job, process, self._stop_pi):
             return
         assert process.stdin is not None
         payload = (self._prefetch_memory(job) + job.prompt).replace(DESTRUCTIVE_CONFIRM_TAG, "").encode("utf-8")
         process.stdin.write(payload)
         await process.stdin.drain()
         process.stdin.close()
-        assert process.stdout is not None
-        assert process.stderr is not None
-        assert job.log_path is not None
-        assert job.final_message_path is not None
 
-        final_text = ""
-        terminal_events = 0
-        stderr_buffer = bytearray()
-
-        async def read_stdout() -> None:
-            nonlocal final_text, terminal_events
-            logged_bytes = 0
-            streamed_text = ""
-            last_delta_emit = 0.0
-            # Assistant prose not yet stored. progress() no longer stores the
-            # cumulative snapshot, so the reader batches the raw pieces into
-            # one event per throttle tick (and on the way out). The buffer
-            # holds the last unfinished word back: a secret split across two
-            # deltas is only recognisable once the whole word has arrived.
-            prose = RedactedProseBuffer()
-            ready_texts: list[str] = []
-
-            def write_log_record(safe_record: dict[str, Any] | None) -> None:
-                nonlocal logged_bytes
-                if safe_record and logged_bytes < MAX_PI_LOG_BYTES:
-                    encoded = (
-                        json.dumps(safe_record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                    ).encode("utf-8")
-                    remaining = MAX_PI_LOG_BYTES - logged_bytes
-                    if len(encoded) <= remaining:
-                        log_file.write(encoded)
-                        log_file.flush()
-                        logged_bytes += len(encoded)
-                    else:
-                        logged_bytes = MAX_PI_LOG_BYTES
-
-            def flush_delta_texts(final: bool = True) -> str:
-                """Store and log delta text collected since the last flush as one event.
-
-                Only a final flush (end of stream, or before a tool label /
-                other event) releases the held-back word; the throttled flush
-                keeps it for the next delta.
-                """
-                tail = prose.flush() if final else ""
-                if tail:
-                    ready_texts.append(tail)
-                if not ready_texts:
-                    return ""
-                text = "".join(ready_texts)
-                ready_texts.clear()
-                write_log_record({"kind": "assistant.delta", "payload": {"text": text}})
-                if job.external_id:
-                    try:
-                        emit_event(
-                            self.settings, "assistant.delta", str(job.external_id),
-                            {"text": text},
-                        )
-                    except Exception:
-                        pass
-                return tail
-            # Pi emits one ``message_end`` per assistant turn, each with
-            # per-request usage, so the totals have to be summed across the
-            # whole job. Mirrors the Codex ``turn.completed`` accumulation in
-            # ``runner/streaming.py:_capture_usage``.
-            usage_totals: dict[str, int] = {}
-            # Round-5 thinking indicator (Pi). Pi's reasoning models
-            # stream ``thinking_start`` / ``thinking_delta`` for many
-            # seconds before any text or tool event, and those events
-            # carry no progress text, so the placeholder sits still and
-            # the chat looks frozen. After
-            # ``THINKING_THRESHOLD_SECONDS`` of sustained reasoning we
-            # surface a short "💭 thinking..." indicator, at most once per
-            # chain. Any meaningful non-thinking event (prose, tool
-            # indicator, lifecycle, error) breaks the chain so the next
-            # reasoning burst starts a fresh threshold window; pure noise
-            # events that parse to an empty ``_PiEvent`` (``message_start``,
-            # ``turn_start``, ``toolcall_delta``) leave the chain alone
-            # because pi interleaves them with reasoning ticks. The
-            # threshold is read through the module at call time so tests
-            # can monkeypatch ``runner.operators.run`` (the same override
-            # hook the Codex backend uses).
-            thinking_since: float | None = None
-            thinking_indicator_sent = False
-            # Round-6 tool-call pulse (Pi). The Codex backend can arm its
-            # pulse purely from events because codex keeps streaming while a
-            # tool runs; pi emits NOTHING between ``tool_execution_start``
-            # and ``tool_execution_end`` for a silent command (``sleep 30``),
-            # so the pulse here also has to fire on a timer (the timed
-            # ``readline`` wait below) and not only from events.
-            # ``pending_tool_label`` is the parsed progress label of the
-            # armed tool (e.g. "🔧 bash: sleep 30"), ``pending_tool_since``
-            # is the monotonic time the arm fired and ``last_pulse_at`` is the
-            # most recent pulse tick (None between fires). The thresholds are
-            # read through the ``_run_ops`` module at call time so tests can
-            # monkeypatch ``runner.operators.run`` (the same override hook the
-            # Codex backend and the thinking indicator use).
-            pending_tool_id: str | None = None
-            pending_tool_label = ""
-            pending_tool_since: float | None = None
-            last_pulse_at: float | None = None
-            # Hard limit per shell/search call: toolCallId -> (started, limit,
-            # label). Kept apart from the pulse state so parallel calls do not
-            # reset each other's timer.
-            running_tools: dict[str, tuple[float, float, str]] = {}
-            # Round-10 progress verbosity gate. ``quiet`` drops every
-            # user-facing intermediate progress update, the pulse included
-            # (same rule the Codex stream applies).
-            progress_mode = (
-                getattr(self.settings, "conveyor_progress_mode", "") or "compact"
-            ).lower()
-
-            async def maybe_pulse() -> None:
-                """Send the "still working" pulse for a long-running tool call."""
-                nonlocal last_pulse_at
-                if pending_tool_since is None or progress_mode == "quiet":
-                    return
-                now_mono = time.monotonic()
-                if now_mono - pending_tool_since < float(_run_ops.TOOL_PULSE_THRESHOLD_SECONDS):
-                    return
-                if last_pulse_at is not None and now_mono - last_pulse_at < float(
-                    _run_ops.TOOL_PULSE_INTERVAL_SECONDS
-                ):
-                    return
-                last_pulse_at = now_mono
-                elapsed = int(now_mono - pending_tool_since)
-                msg = f"{pending_tool_label} ({elapsed}s)..."
-                job.last_event = msg
-                await on_progress(msg)
-
-            with job.log_path.open("ab") as log_file:
-                # A pending (shielded) readline that survives the tick
-                # timeout, so the stream is consumed by exactly one reader
-                # while the timer keeps firing pulses during silences.
-                read_task = None
-                try:
-                    while True:
-                        # Checked on every pass, not only on a silent tick, so a
-                        # command that keeps printing is stopped as well.
-                        if running_tools:
-                            now_mono = time.monotonic()
-                            for started, limit, label in running_tools.values():
-                                if now_mono - started < limit:
-                                    continue
-                                job.tool_limit_hit = True
-                                job.error = (
-                                    f"单条命令运行超过 {limit:g} 秒，任务已停止：{label}。"
-                                    "此前已做的修改会保留，请缩小范围后重试。"
-                                )
-                                job.last_event = job.error
-                                await self._stop_pi(process)
-                                return
-                        if read_task is None:
-                            read_task = asyncio.ensure_future(process.stdout.readline())
-                        # Non-cancelling timed wait: on timeout the shielded
-                        # readline keeps running and we only pulse.
-                        pulse_interval = float(_run_ops.TOOL_PULSE_INTERVAL_SECONDS)
-                        tick = max(0.05, min(1.0, pulse_interval / 2.0))
-                        try:
-                            line = await asyncio.wait_for(
-                                asyncio.shield(read_task), timeout=tick
-                            )
-                        except asyncio.TimeoutError:
-                            await maybe_pulse()
-                            continue
-                        except (ValueError, asyncio.LimitOverrunError):
-                            job.error = "Pi output event exceeded the safe size limit."
-                            if process.returncode is None:
-                                process.terminate()
-                            return
-                        read_task = None
-                        if not line:
-                            return
-                        text = line.decode("utf-8", errors="replace").strip()
-                        if not text:
-                            continue
-                        try:
-                            event = json.loads(text)
-                        except json.JSONDecodeError:
-                            continue
-                        if not isinstance(event, dict):
-                            continue
-                        parsed = self._parse_pi_event(event)
-                        now_mono = time.monotonic()
-                        # Round-6 tool-pulse arm/disarm. Arm on the tool
-                        # start (overwriting any earlier pending tool);
-                        # disarm on the matching completion (or when the end
-                        # event carries no id / nothing is armed, disarm
-                        # anyway) and on any prose / result / error, which
-                        # means the agent moved on from the tool call.
-                        if parsed.kind == "tool.started":
-                            pending_tool_id = parsed.tool_call_id
-                            pending_tool_label = parsed.progress or "🔧 ..."
-                            pending_tool_since = now_mono
-                            last_pulse_at = None
-                        elif parsed.kind in ("tool.completed", "tool.failed") and (
-                            pending_tool_id is None
-                            or parsed.tool_call_id is None
-                            or parsed.tool_call_id == pending_tool_id
-                        ):
-                            pending_tool_id = None
-                            pending_tool_label = ""
-                            pending_tool_since = None
-                            last_pulse_at = None
-                        elif (
-                            parsed.kind == "assistant.delta"
-                            or parsed.result
-                            or parsed.error
-                        ):
-                            pending_tool_id = None
-                            pending_tool_label = ""
-                            pending_tool_since = None
-                            last_pulse_at = None
-                        tool_name = (parsed.payload or {}).get("name")
-                        if parsed.kind == "tool.started" and tool_name in LIMITED_TOOLS:
-                            running_tools[parsed.tool_call_id or ""] = (
-                                now_mono, _tool_time_limit(job, tool_name, event.get("args")), parsed.progress,
-                            )
-                        elif parsed.kind in ("tool.completed", "tool.failed"):
-                            running_tools.pop(parsed.tool_call_id or "", None)
-                        # Chain management for the thinking indicator. A
-                        # reasoning tick extends the chain (and may fire the
-                        # one-shot "💭 thinking..."); a meaningful non-thinking
-                        # event breaks it. Empty ``_PiEvent``s (pure noise
-                        # interleaved with reasoning) are ignored here so they
-                        # cannot kill a live chain.
-                        if parsed.thinking:
-                            if thinking_since is None:
-                                thinking_since = now_mono
-                            if (
-                                not thinking_indicator_sent
-                                and now_mono - thinking_since
-                                >= _run_ops.THINKING_THRESHOLD_SECONDS
-                            ):
-                                thinking_indicator_sent = True
-                                flush_delta_texts()
-                                job.last_event = _run_ops.THINKING_INDICATOR
-                                await on_progress(_run_ops.THINKING_INDICATOR)
-                        elif parsed.kind or parsed.progress or parsed.result or parsed.error:
-                            thinking_since = None
-                            thinking_indicator_sent = False
-                        event_usage = self._usage_from_event(event)
-                        if event_usage:
-                            for key, value in event_usage.items():
-                                usage_totals[key] = usage_totals.get(key, 0) + value
-                            job.usage = dict(usage_totals)
-                        if event.get("type") == "agent_end":
-                            terminal_events += 1
-                            if terminal_events > 1 and not job.error:
-                                job.error = "Pi 返回了多个结束事件，无法确认最终结果。"
-                        if event.get("type") == "agent_end" and parsed.result:
-                            final_text = truncate(redact_text(parsed.result), 16_000)
-                        if parsed.error and not job.error:
-                            job.error = truncate(
-                                redact_text(self._explain_provider_error(
-                                    parsed.error, provider=selection.provider, model=selection.model,
-                                )), 3_000)
-                        if parsed.kind == "tool.started":
-                            streamed_text = ""
-                        if parsed.kind == "assistant.delta" and parsed.progress:
-                            ready = prose.feed(parsed.delta)
-                            if ready:
-                                ready_texts.append(ready)
-                                streamed_text = (streamed_text + ready)[-MAX_PI_PROGRESS_CHARS:]
-                                job.last_event = streamed_text[-1200:]
-                            now_mono = time.monotonic()
-                            if now_mono - last_delta_emit >= 0.12:
-                                last_delta_emit = now_mono
-                                # Throttled flush keeps the unfinished word.
-                                flush_delta_texts(final=False)
-                                if streamed_text:
-                                    await on_progress(StreamedProse(f"{streamed_text} ▍"))
-                        elif parsed.progress:
-                            # progress() stores this label, so the prose before
-                            # it has to be stored first.
-                            flush_delta_texts()
-                            job.last_event = truncate(redact_text(parsed.progress), 1200)
-                            await on_progress(job.last_event)
-                        if parsed.kind and parsed.kind != "assistant.delta":
-                            # Keep the batched prose ahead of this event.
-                            tail = flush_delta_texts()
-                            if parsed.kind == "assistant.completed" and tail:
-                                streamed_text = (streamed_text + tail)[-MAX_PI_PROGRESS_CHARS:]
-                                job.last_event = streamed_text[-1200:]
-                                await on_progress(StreamedProse(f"{streamed_text} ▍"))
-                            if job.external_id:
-                                try:
-                                    emit_event(
-                                        self.settings,
-                                        parsed.kind,
-                                        str(job.external_id),
-                                        parsed.payload or {},
-                                        tool_call_id=parsed.tool_call_id,
-                                    )
-                                except Exception:
-                                    pass
-                        write_log_record(self._safe_log_record(parsed))
-                    # Event-driven pulse path: an event that leaves the tool
-                    # armed (e.g. a nested tool start) still gets a chance to
-                    # pulse immediately.
-                    await maybe_pulse()
-                finally:
-                    # Never leak the pending readline when read_stdout exits
-                    # early (limit overrun, EOF, cancellation).
-                    if read_task is not None:
-                        read_task.cancel()
-                        read_task = None
-                    # The tail of the text must survive EOF, timeout or cancel.
-                    flush_delta_texts()
-
-        async def read_stderr() -> None:
-            while True:
-                chunk_bytes = await process.stderr.read(65_536)
-                if not chunk_bytes:
-                    return
-                if len(stderr_buffer) < MAX_PI_STDERR_BYTES:
-                    stderr_buffer.extend(chunk_bytes[:MAX_PI_STDERR_BYTES - len(stderr_buffer)])
-
-        stdout_task = asyncio.create_task(read_stdout())
-        stderr_task = asyncio.create_task(read_stderr())
+        stream = PiStream(self.settings, job, on_progress)
+        stderr = bytearray()
+        readers = [
+            asyncio.create_task(stream.read(process, self._stop_pi)),
+            asyncio.create_task(_read_beginning(process.stderr, stderr, MAX_PI_STDERR_BYTES)),
+        ]
         try:
             try:
                 job.return_code = await asyncio.wait_for(
@@ -783,35 +321,41 @@ class PiBackend(CodexRunner):
             except asyncio.TimeoutError:
                 job.error = f"Timed out after {self.settings.codex_timeout_seconds} seconds."
                 job.return_code = await self._stop_pi(process)
-            stream_results = await drain_readers([stdout_task, stderr_task])
+            read_results = await drain_readers(readers)
         finally:
             if process.returncode is None:
                 await self._stop_pi(process)
             signal_group(process, signal.SIGKILL)
         job.process = None
 
-        if not job.error:
-            # A reader cancelled by the drain is not a read failure.
-            stream_failure = next(
-                (result for result in stream_results
-                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)),
-                None,
-            )
-            if stream_failure is not None:
-                job.error = f"Pi 输出读取失败：{type(stream_failure).__name__}"
-        if job.return_code == 0 and not job.error and (terminal_events != 1 or not final_text):
-            job.error = "Pi 未返回完整的最终结果，请检查执行记录后重试。"
-        if final_text and not job.error and job.return_code == 0 and not job.cancel_requested:
-            job.final_message_path.write_text(
-                truncate(redact_text(final_text), 16_000), encoding="utf-8"
-            )
+        if stream.outcome.error and not job.error:
+            job.error = truncate(redact_text(self._explain_provider_error(
+                stream.outcome.error, provider=selection.provider, model=selection.model,
+            )), 3_000)
+        # A reader cancelled by the drain is not a read failure.
+        read_failure = next((
+            result for result in read_results
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)
+        ), None)
+        self._settle(job, stream.outcome, read_failure, stderr.decode("utf-8", errors="replace"))
 
-        if stderr_buffer and job.return_code not in (None, 0) and not job.error:
-            job.error = truncate(redact_text(stderr_buffer.decode("utf-8", errors="replace")), 3000)
-        if job.return_code is not None and job.return_code < 0 and job.cancel_requested:
-            job.error = "cancelled"
-        elif job.return_code is not None and job.return_code < 0 and not job.error:
-            job.error = "Pi process terminated unexpectedly."
+    @staticmethod
+    def _settle(job: Job, outcome: PiOutcome, read_failure: BaseException | None, stderr: str) -> None:
+        """Keep the answer of a finished attempt, or say what went wrong."""
+        if read_failure is not None and not job.error:
+            job.error = f"Pi 输出读取失败：{type(read_failure).__name__}"
+        if job.return_code == 0 and not job.error and not outcome.complete:
+            job.error = "Pi 未返回完整的最终结果，请检查执行记录后重试。"
+        if job.return_code == 0 and not job.error and not job.cancel_requested:
+            assert job.final_message_path is not None
+            job.final_message_path.write_text(outcome.text, encoding="utf-8")
+        if job.return_code not in (None, 0) and stderr and not job.error:
+            job.error = truncate(redact_text(stderr), 3000)
+        if job.return_code is not None and job.return_code < 0:
+            if job.cancel_requested:
+                job.error = "cancelled"
+            elif not job.error:
+                job.error = "Pi process terminated unexpectedly."
 
     def _explain_provider_error(
         self, error: str, *, provider: str | None = None, model: str | None = None,
@@ -848,169 +392,3 @@ class PiBackend(CodexRunner):
         outright left a hung build or test running on the server forever.
         """
         return await stop_group(process, PI_TERMINATE_GRACE_SECONDS)
-
-    @staticmethod
-    def _usage_from_event(event: dict[str, Any]) -> dict[str, int] | None:
-        """Per-request token usage carried by one assistant ``message_end``.
-
-        Pi (v0.73) emits one ``message_end`` per assistant turn, and each
-        turn's usage describes a single request, so callers must SUM the
-        returned values across every turn of a job.
-
-        Keys are the Codex-compatible names consumed by
-        ``scripts/metrics_report.py`` and ``scripts/health_snapshot.py``:
-        Codex's ``input_tokens`` already includes cached tokens, so Pi's
-        ``cacheRead`` is folded into ``input_tokens`` as well as reported
-        separately as ``cached_input_tokens``.
-
-        Returns None when the event is not an assistant ``message_end`` or
-        carries no usage object. Non-int (and bool) values are ignored.
-        """
-        if str(event.get("type") or "") != "message_end":
-            return None
-        message = event.get("message")
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            return None
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            return None
-
-        def _int(key: str) -> int:
-            value = usage.get(key)
-            if isinstance(value, bool) or not isinstance(value, int):
-                return 0
-            return value
-
-        cache_read = _int("cacheRead")
-        return {
-            "input_tokens": _int("input") + cache_read,
-            "cached_input_tokens": cache_read,
-            "output_tokens": _int("output"),
-        }
-
-    @classmethod
-    def _pi_event(cls, event: dict[str, Any]) -> tuple[str, str]:
-        parsed = cls._parse_pi_event(event)
-        return parsed.progress, parsed.result
-
-    @staticmethod
-    def _extract_assistant_text(message: dict[str, Any]) -> str:
-        content = message.get("content")
-        if not isinstance(content, list):
-            return ""
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text")
-                if isinstance(text, str) and text.strip():
-                    parts.append(text.strip())
-        return "\n".join(parts).strip()
-
-    @classmethod
-    def _parse_pi_event(cls, event: dict[str, Any]) -> _PiEvent:
-        event_type = str(event.get("type") or "")
-
-        if event_type == "tool_execution_start":
-            name = str(event.get("toolName") or "tool")[:128]
-            tool_id = str(event.get("toolCallId") or "")[:128] or None
-            args = event.get("args") if isinstance(event.get("args"), dict) else {}
-            detail = ""
-            if name == "bash" and isinstance(args.get("command"), str):
-                detail = " ".join(args["command"].strip().splitlines())[:64]
-            elif name in {"read", "write", "edit", "ls"} and isinstance(args.get("path"), str):
-                detail = args["path"].strip()[:64]
-            elif name in {"grep", "find"} and isinstance(args.get("pattern"), str):
-                detail = args["pattern"].strip()[:64]
-            # A path or grep pattern can hold newlines; a progress label is one line.
-            detail_clean = " ".join(redact_text(detail).split()) if detail else ""
-            label = f"🔧 {name}: {detail_clean}" if detail_clean else f"🔧 {name}..."
-            return _PiEvent(
-                progress=label,
-                kind="tool.started",
-                payload={"name": name, "status": "running"},
-                tool_call_id=tool_id,
-            )
-
-        if event_type == "tool_execution_end":
-            tool_id = str(event.get("toolCallId") or "")[:128] or None
-            failed = bool(event.get("isError"))
-            return _PiEvent(
-                kind="tool.failed" if failed else "tool.completed",
-                payload={"status": "failed" if failed else "completed"},
-                tool_call_id=tool_id,
-            )
-
-        if event_type == "message_update":
-            ame = (
-                event.get("assistantMessageEvent")
-                if isinstance(event.get("assistantMessageEvent"), dict)
-                else {}
-            )
-            ame_type = str(ame.get("type") or "")
-            if ame_type == "text_delta" and isinstance(ame.get("delta"), str) and ame["delta"]:
-                text = redact_text(ame["delta"])[:1200]
-                return _PiEvent(
-                    progress=text, kind="assistant.delta",
-                    payload={"text": text}, delta=ame["delta"],
-                )
-            # Reasoning ticks: marker only. The reasoning text is dropped on
-            # purpose (never shown, never logged, never streamed as
-            # progress); ``read_stdout`` uses the marker to keep the
-            # "💭 thinking..." chain alive. ``thinking_end`` parses to an
-            # empty event: it sends nothing and leaves the chain to be
-            # broken by the next meaningful (text/tool/result) event.
-            if ame_type in ("thinking_start", "thinking_delta"):
-                return _PiEvent(thinking=True)
-            return _PiEvent()
-
-        if event_type == "message_end":
-            message = event.get("message") if isinstance(event.get("message"), dict) else {}
-            if message.get("role") == "assistant":
-                stop_reason = str(message.get("stopReason") or "")
-                err_msg = message.get("errorMessage")
-                if stop_reason == "error" or err_msg:
-                    error = truncate(redact_text(str(err_msg or "Pi execution failed")), 3_000)
-                    return _PiEvent(error=error, kind="agent.error", payload={"text": error})
-                text = cls._extract_assistant_text(message)
-                if text:
-                    clean = truncate(redact_text(text), 16_000)
-                    return _PiEvent(result=clean)
-            return _PiEvent()
-
-        if event_type == "agent_end":
-            messages = event.get("messages") if isinstance(event.get("messages"), list) else []
-            message = messages[-1] if messages else None
-            if not isinstance(message, dict) or message.get("role") != "assistant":
-                error = "Pi 未返回最终助手消息。"
-                return _PiEvent(error=error, kind="agent.error", payload={"text": error})
-            stop_reason = str(message.get("stopReason") or "")
-            err_msg = message.get("errorMessage")
-            if err_msg or (stop_reason and stop_reason != "stop"):
-                error = truncate(redact_text(str(err_msg or f"Pi 响应未完整结束（{stop_reason}）")), 3_000)
-                return _PiEvent(error=error, kind="agent.error", payload={"text": error})
-            text = cls._extract_assistant_text(message)
-            if not text:
-                error = "Pi 最终消息没有文本结果。"
-                return _PiEvent(error=error, kind="agent.error", payload={"text": error})
-            clean = truncate(redact_text(text), 16_000)
-            return _PiEvent(result=clean, kind="assistant.completed", payload={"text": clean})
-
-        if event_type == "error":
-            message = event.get("message") or event.get("error")
-            error = truncate(redact_text(str(message or "Pi execution failed")), 3_000)
-            return _PiEvent(error=error, kind="agent.error", payload={"text": error})
-
-        return _PiEvent()
-
-    @staticmethod
-    def _safe_log_record(parsed: _PiEvent) -> dict[str, Any] | None:
-        # assistant.delta is logged from RedactedProseBuffer at flush time so
-        # secrets split across deltas never reach the log file.
-        if not parsed.kind or parsed.kind == "assistant.delta":
-            return None
-        record: dict[str, Any] = {"kind": parsed.kind}
-        if parsed.payload:
-            record["payload"] = parsed.payload
-        if parsed.tool_call_id:
-            record["tool_call_id"] = parsed.tool_call_id
-        return record

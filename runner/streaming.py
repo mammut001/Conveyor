@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.redaction import redact_text, safe_json, truncate
 from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from runner.stream_signals import ThinkingIndicator, ToolPulse
 
 
 def _is_reasoning_event(self, event: dict) -> bool:
@@ -131,34 +132,8 @@ async def _read_jsonl_stdout(
     # tracker resets on complete so the next item can be shorter
     # (and start a new growing chain).
     last_prose_text: str | None = None
-    # Round-5 thinking indicator. Reasoning events stream silently
-    # via ``_event_summary`` returning "" (runner.py:1406), so the
-    # placeholder sits at the bot's initial "⏳ Got it, working on
-    # it..." for 5-30s during a hard think and the chat feels
-    # frozen. After ``THINKING_THRESHOLD_SECONDS`` of sustained
-    # reasoning we surface a short "💭 thinking..." so the user
-    # knows the model is alive. Any non-reasoning event (prose,
-    # tool indicator, ``item.completed``, lifecycle, malformed
-    # JSON) breaks the chain so the next reasoning burst starts
-    # a fresh threshold window. ``thinking_indicator_sent`` is
-    # per-chain: once we've emitted the indicator we don't keep
-    # editing the placeholder on every reasoning tick.
-    thinking_since: float | None = None
-    thinking_indicator_sent = False
-    # Round-6 tool-pulse state. A long tool call (network fetch,
-    # big shell pipeline) would otherwise leave the placeholder
-    # sitting on the one-line 🔧 name... indicator from
-    # round 2 with no further edits for 5-30s, which reads as
-    # frozen. ``pending_tool_name`` is the active tool call;
-    # ``pending_tool_since`` is the wall time the arm fired;
-    # ``last_pulse_at`` is the most recent pulse tick (None
-    # between fires). Disarm is the matching ``item.completed``
-    # event; the pulse is gated by ``TOOL_PULSE_THRESHOLD_SECONDS``
-    # (first-fire delay) and ``TOOL_PULSE_INTERVAL_SECONDS``
-    # (re-arm).
-    pending_tool_name: str | None = None
-    pending_tool_since: float | None = None
-    last_pulse_at: float | None = None
+    thinking = ThinkingIndicator()
+    pulse = ToolPulse()
     reconnect_stalls = 0
     with job.log_path.open("ab") as log_file:
         while True:
@@ -202,49 +177,17 @@ async def _read_jsonl_stdout(
                 job.last_event = event_text
             self._capture_usage(job, text)
             now = asyncio.get_running_loop().time()
-            # Chain management for the round-5 thinking indicator.
-            # ``is_reasoning_event`` gates whether we extend the
-            # chain (set ``thinking_since`` on the first reasoning
-            # event of a chain) or break it (clear ``thinking_since``
-            # + reset ``thinking_indicator_sent`` so a fresh chain
-            # is eligible to send again). Lifecycle events are
-            # non-reasoning so they break the chain too. A
-            # malformed JSON payload (``event_obj is None``) is
-            # treated as "unknown, bail out" and breaks the chain.
-            is_reasoning_event = (
-                isinstance(event_obj, dict)
-                and self._is_reasoning_event(event_obj)
-            )
-            if is_reasoning_event:
-                if thinking_since is None:
-                    thinking_since = now
+            # Everything that is not reasoning interrupts it, also a line that is not JSON.
+            if isinstance(event_obj, dict) and self._is_reasoning_event(event_obj):
+                thinking.reasoning(now)
             else:
-                if thinking_since is not None:
-                    thinking_since = None
-                    thinking_indicator_sent = False
-            # Round-6 tool-pulse arm/disarm. A long tool call leaves
-            # the placeholder sitting on the one-line indicator that
-            # round 2 shipped; this arms a periodic "still working"
-            # pulse that updates the indicator in place with the
-            # elapsed seconds. The arm fires on the first
-            # ``item.started`` for a tool call; the disarm is the
-            # matching ``item.completed`` for the same name so a
-            # stale complete from a prior call cannot wipe a fresh
-            # arm. The arm/ disarm is intentionally outside the
-            # prose gate so the tool-call pulse fires even when the
-            # prose "growing_ok" rule would otherwise dedup.
+                thinking.interrupted()
             if self._is_tool_call_start_event(event_obj):
-                tool_name = self._tool_call_name(event_obj)
-                if tool_name is not None:
-                    pending_tool_name = tool_name
-                    pending_tool_since = now
-                    last_pulse_at = None
+                if tool_name := self._tool_call_name(event_obj):
+                    pulse.started(f"\U0001f527 {tool_name}", now, tool_name)
             elif self._is_tool_call_complete_event(event_obj):
-                completed_name = self._tool_call_name(event_obj)
-                if completed_name is not None and completed_name == pending_tool_name:
-                    pending_tool_name = None
-                    pending_tool_since = None
-                    last_pulse_at = None
+                if tool_name := self._tool_call_name(event_obj):
+                    pulse.ended(tool_name)
             is_prose = isinstance(event_obj, dict) and self._is_prose_event(event_obj)
             is_prose_complete = is_prose and event_obj.get("type") == "item.completed"
             # Tool calls (is_prose False) bypass the gate: the
@@ -258,17 +201,6 @@ async def _read_jsonl_stdout(
                 or len(event_text) > len(last_prose_text)
                 or is_prose_complete
             )
-            # Round-5 thinking indicator send: emit "💭 thinking..."
-            # once per chain after the threshold. Shares the
-            # existing ``telegram_progress_seconds`` cooldown so
-            # the next prose is not double-blasted. Sent BEFORE
-            # the prose ``if`` so the cooldown clock is shared:
-            # if this came after, the prose block would have
-            # already updated ``last_sent`` and the indicator
-            # would not fire. ``last_sent_text`` is set to the
-            # indicator so a hypothetical back-to-back duplicate
-            # is deduped; in practice a non-reasoning event resets
-            # the chain before the dedup is reached.
             if (
                 event_text
                 and event_text != last_sent_text
@@ -283,45 +215,16 @@ async def _read_jsonl_stdout(
                 if is_prose:
                     last_prose_text = None if is_prose_complete else event_text
                 await on_progress(truncate(event_text, 1200))
-            # Round-5 thinking indicator (kept identical to the prior
-            # version except the mode gate). ``quiet`` drops it
-            # entirely; ``compact``/``verbose`` keep it.
-            if (
-                progress_mode != "quiet"
-                and thinking_since is not None
-                and not thinking_indicator_sent
-                and now - thinking_since >= THINKING_THRESHOLD_SECONDS
-                and now - last_sent >= self.settings.telegram_progress_seconds
-            ):
-                last_sent = now
-                last_sent_text = THINKING_INDICATOR
-                thinking_indicator_sent = True
-                await on_progress(truncate(THINKING_INDICATOR, 1200))
-            # Round-6 tool-pulse send. Only fires after
-            # ``TOOL_PULSE_THRESHOLD_SECONDS`` of an active tool call
-            # and re-arms every ``TOOL_PULSE_INTERVAL_SECONDS`` until
-            # the matching ``item.completed`` disarms. Shares the
-            # ``telegram_progress_seconds`` cooldown with the rest
-            # of the gate ladder so the pulse never overruns
-            # Telegram's 20 edits/min/message limit. ``last_sent_text``
-            # is not updated on the pulse so a tool-call summary
-            # that lands right after the pulse still surfaces (the
-            # prose gate's growing_ok / event_text != last_sent_text
-            # rules apply normally). In ``quiet`` mode the pulse is
-            # suppressed (final summary is the only user-facing
-            # intermediate); in ``verbose`` it works as before.
-            if (
-                progress_mode != "quiet"
-                and pending_tool_name is not None
-                and pending_tool_since is not None
-                and now - pending_tool_since >= TOOL_PULSE_THRESHOLD_SECONDS
-                and (last_pulse_at is None or now - last_pulse_at >= TOOL_PULSE_INTERVAL_SECONDS)
-                and now - last_sent >= self.settings.telegram_progress_seconds
-            ):
-                last_sent = now
-                last_pulse_at = now
-                elapsed = int(now - pending_tool_since)
-                await on_progress(f"\U0001f527 {pending_tool_name} ({elapsed}s)...")
+            if progress_mode == "quiet":
+                continue
+            # Every kind of line waits for the same cooldown: Telegram allows 20 edits a minute.
+            cooldown = self.settings.telegram_progress_seconds
+            if now - last_sent >= cooldown and (note := thinking.take(now)):
+                last_sent, last_sent_text = now, note
+                await on_progress(note)
+            if now - last_sent >= cooldown and (note := pulse.take(now)):
+                last_sent = now  # last_sent_text stays: the tool's own line may follow and must be sent
+                await on_progress(note)
 
 
 async def _read_stderr(self, job: Job, process: asyncio.subprocess.Process) -> None:
@@ -410,18 +313,6 @@ def _event_summary(self, raw_line: str) -> str:
     # the raw line is still captured in ``job.log_path`` for
     # debugging, and the chat surface stays clean.
     return ""
-
-
-THINKING_INDICATOR = "💭 thinking..."
-
-
-THINKING_THRESHOLD_SECONDS = 1.0
-
-
-TOOL_PULSE_THRESHOLD_SECONDS = 4.0
-
-
-TOOL_PULSE_INTERVAL_SECONDS = 4.0
 
 
 # Progress verbosity policy. ``verbose`` forwards every event

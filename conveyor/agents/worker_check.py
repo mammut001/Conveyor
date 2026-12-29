@@ -276,6 +276,7 @@ async def _stop_process(process: asyncio.subprocess.Process) -> int | None:
 
 async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
     from runner import pi_agent
+    from runner.pi_events import MAX_PI_STREAM_LINE, PiOutcome, parse_pi_event
 
     started = time.monotonic()
     checked_at = _utc_now()
@@ -337,7 +338,7 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                limit=pi_agent.MAX_PI_STREAM_LINE,
+                limit=MAX_PI_STREAM_LINE,
             )
         except Exception as exc:  # missing binary / permission: local config only
             return _result(
@@ -360,13 +361,10 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
         except OSError:
             pass  # pi already exited: keep reading whatever it printed
 
-        final_text = ""
-        agent_end_events = 0
-        error_text = ""
+        outcome = PiOutcome()
         stderr_buffer = bytearray()
 
         async def read_stdout() -> None:
-            nonlocal final_text, agent_end_events, error_text
             assert process.stdout is not None
             while True:
                 line = await process.stdout.readline()
@@ -379,16 +377,9 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
                     event = json.loads(text)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(event, dict):
-                    continue
-                # 和 PiBackend 同一条解析规则，不另造一套更松的判断。
-                parsed = pi_agent.PiBackend._parse_pi_event(event)
-                if event.get("type") == "agent_end":
-                    agent_end_events += 1
-                    if parsed.result and not final_text:
-                        final_text = parsed.result
-                if parsed.error and not error_text:
-                    error_text = parsed.error
+                if isinstance(event, dict):
+                    # 和 PiBackend 同一条解析规则，不另造一套更松的判断。
+                    outcome.add(event, parse_pi_event(event))
 
         async def read_stderr() -> None:
             assert process.stderr is not None
@@ -426,9 +417,7 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
                 checked_at=checked_at,
                 timeout=timeout,
             )
-        # Same success rule as PiBackend._run_codex_attempt: exit 0, no error
-        # event, exactly one agent_end, and a non-empty final assistant message.
-        if returncode == 0 and not error_text and agent_end_events == 1 and final_text:
+        if returncode == 0 and outcome.complete:  # the rule of a real job
             return _result(
                 ok=True,
                 kind=KIND_OK,
@@ -441,7 +430,7 @@ async def _check_pi(settings: Any, timeout: float) -> dict[str, Any]:
                 timeout=timeout,
             )
 
-        raw_error = error_text or stderr_buffer.decode("utf-8", errors="replace").strip()
+        raw_error = outcome.error or stderr_buffer.decode("utf-8", errors="replace").strip()
         if not raw_error:
             if returncode not in (None, 0):
                 raw_error = f"Pi 退出了（返回码 {returncode}），没有给出失败原因。"

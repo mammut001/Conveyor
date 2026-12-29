@@ -312,24 +312,18 @@ def _pi_stdout_line_filter(raw_line: bytes) -> bool:
 def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
     """Parse Pi ``-p --mode json`` NDJSON output.
 
-    Reuses runner.pi_agent's event parsing (``PiBackend._parse_pi_event``) and
-    per-turn usage (``PiBackend._usage_from_event``) so the Supervisor and the
-    Pi worker agree on what a result / error is. Returns the final assistant
+    Reuses the runner's reading of the events (``runner.pi_events``) so the
+    Supervisor and the Pi worker agree on what a result / error is. Returns the final assistant
     text like ``_parse_ndjson_result``; because Pi has no ``--json-schema`` the
     reviewer's JSON verdict flows through the same ``parse_review_verdict``
     path used for command-code. Usage is summed across assistant turns and
     reported in ``meta['usage']`` when present. A provider error event fails
     closed even when the process exits 0 (Pi exits 0 on rejected requests).
     """
-    from runner.pi_agent import PiBackend
+    from runner.pi_events import PiOutcome, parse_pi_event
     if not isinstance(stdout, str):
         return "", {"is_error": True, "subtype": "missing_result", "error": "missing pi output"}
-    final_text = ""
-    error_text = ""
-    final_events = 0
-    final_events = 0
-    usage_totals: dict[str, int] = {}
-    stop_reason: str | None = None
+    outcome = PiOutcome()
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -338,48 +332,19 @@ def _parse_pi_stream(stdout: str) -> tuple[str, dict[str, Any]]:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(event, dict):
-            continue
-        event_usage = PiBackend._usage_from_event(event)
-        if event_usage:
-            for key, value in event_usage.items():
-                usage_totals[key] = usage_totals.get(key, 0) + value
-        parsed = PiBackend._parse_pi_event(event)
-        if parsed.error and not error_text:
-            error_text = parsed.error
-        if event.get("type") == "agent_end":
-            final_events += 1
-            # Only the last assistant message in the terminal event is final.
-            messages = event.get("messages") if isinstance(event.get("messages"), list) else []
-            if messages:
-                message = messages[-1]
-                if isinstance(message, dict):
-                    stop_reason = message.get("stopReason")
-
-            # Intermediate message_end text can precede further tool calls.
-            if parsed.result:
-                final_text = parsed.result
-    if error_text:
-        err_meta: dict[str, Any] = {
-            "is_error": True,
-            "subtype": "agent_error",
-            "error": error_text,
-            "stop_reason": stop_reason,
-        }
-        if stop_reason == "length":
-            err_meta["error_kind"] = "pi_length"
-        return "", err_meta
-    if final_events != 1 or not final_text.strip():
-        miss_meta: dict[str, Any] = {
-            "is_error": True,
-            "subtype": "missing_result",
-            "error": "missing unambiguous final pi result",
-            "stop_reason": stop_reason,
-        }
-        if stop_reason == "length":
-            miss_meta["error_kind"] = "pi_length"
-        return "", miss_meta
-    meta: dict[str, Any] = {"is_error": False, "subtype": "success", "error": "", "stop_reason": stop_reason}
-    if usage_totals:
-        meta["usage"] = usage_totals
-    return final_text, meta
+        if isinstance(event, dict):
+            outcome.add(event, parse_pi_event(event))
+    meta: dict[str, Any] = {
+        "is_error": not outcome.complete, "subtype": "success", "error": "", "stop_reason": outcome.stop_reason,
+    }
+    if outcome.complete:
+        if outcome.usage:
+            meta["usage"] = outcome.usage
+        return outcome.text, meta
+    if outcome.error:
+        meta.update(subtype="agent_error", error=outcome.error)
+    else:
+        meta.update(subtype="missing_result", error="missing unambiguous final pi result")
+    if outcome.stop_reason == "length":
+        meta["error_kind"] = "pi_length"
+    return "", meta

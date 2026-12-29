@@ -85,35 +85,7 @@ def _extract_command_name(command: str) -> str | None:
         return None
     return name[:32]
 
-# ---- Thinking indicator (chat-feel round 5) -----------------------------
-# Reasoning events stream silently via _event_summary returning "", so the
-# placeholder sits at "⏳ Got it, working on it..." for 5-30s during a hard
-# think and the chat feels frozen. After THINKING_THRESHOLD_SECONDS of
-# sustained reasoning, surface a short indicator to the placeholder so the
-# user knows the model is alive. Shared cooldown with the existing
-# telegram_progress_seconds so the next prose is not double-blasted. Sent at
-# most once per chain; any non-reasoning event (prose, tool indicator,
-# item.completed, lifecycle, malformed JSON) ends the chain so the next
-# reasoning burst starts a fresh threshold window. Re-binding
-# THINKING_THRESHOLD_SECONDS at the module level is the test override hook
-# (mirrors the frozen-Settings bypass used by progress_smoke).
-THINKING_INDICATOR = "💭 thinking..."
-THINKING_THRESHOLD_SECONDS = 1.0
-# ---- Tool-call pulse (chat-feel round 6) -----------------------------
-# A long tool call (network fetch, big shell pipeline) leaves the
-# placeholder sitting on the one-line "🔧 name..." indicator that
-# round 2 shipped, with no further edits for 5-30s. The user reads
-# the chat as frozen. This block adds a periodic "still working"
-# pulse that updates the indicator in place with the elapsed seconds.
-# The arm fires on the first item.started for a tool call; the disarm
-# is the matching item.completed for the same name. The pulse shares
-# the telegram_progress_seconds cooldown so we never overrun Telegram's
-# 20 edits/min/message limit. Re-binding TOOL_PULSE_THRESHOLD_SECONDS
-# and TOOL_PULSE_INTERVAL_SECONDS at the module level is the test
-# override hook (mirrors the THINKING_THRESHOLD_SECONDS pattern above
-# and the frozen-Settings bypass used by progress_smoke).
-TOOL_PULSE_THRESHOLD_SECONDS = 4.0
-TOOL_PULSE_INTERVAL_SECONDS = 4.0
+
 MEMO_ENV_SKIP_DIRS = (".venv", "venv", "env", "node_modules", "__pycache__")
 
 async def validate(self) -> None:

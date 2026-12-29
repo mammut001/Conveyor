@@ -24,8 +24,9 @@ from runner.pi_agent import (
     pi_api_key_env,
 )
 from conveyor.core.redaction import redact_text
-from runner.operators import run as run_ops
+from runner.pi_events import log_record, parse_pi_event, usage_from_event
 from runner.providers import create_agent_backend, create_runtime_runner
+from runner.stream_signals import THINKING_INDICATOR
 from runner.types import Job, JobMode, JobState, RedactedProseBuffer, StreamedProse
 from conveyor.web.web_chat import WebChatPort, run_web_chat
 
@@ -250,26 +251,26 @@ class PiBackendTests(unittest.TestCase):
     def test_usage_from_event_requires_assistant_message_and_int_values(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             backend = PiBackend(_make_settings(Path(raw)))
-            self.assertIsNone(backend._usage_from_event({"type": "message_end"}))
+            self.assertIsNone(usage_from_event({"type": "message_end"}))
             self.assertIsNone(
-                backend._usage_from_event(
+                usage_from_event(
                     {"type": "message_end", "message": {"role": "user", "usage": {"input": 5, "output": 1}}}
                 )
             )
             self.assertIsNone(
-                backend._usage_from_event({"type": "message_end", "message": {"role": "assistant"}})
+                usage_from_event({"type": "message_end", "message": {"role": "assistant"}})
             )
             self.assertIsNone(
-                backend._usage_from_event(
+                usage_from_event(
                     {"type": "message_end", "message": {"role": "assistant", "usage": "nope"}}
                 )
             )
             self.assertIsNone(
-                backend._usage_from_event({"type": "message_update", "message": {"role": "assistant", "usage": {"input": 5}}})
+                usage_from_event({"type": "message_update", "message": {"role": "assistant", "usage": {"input": 5}}})
             )
             # bool / float / string / missing values are all ignored.
             self.assertEqual(
-                backend._usage_from_event(
+                usage_from_event(
                     {
                         "type": "message_end",
                         "message": {
@@ -601,13 +602,13 @@ class PiBackendTests(unittest.TestCase):
             async def on_progress(text: str) -> None:
                 updates.append(text)
 
-            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+            with patch("runner.stream_signals.THINKING_THRESHOLD_SECONDS", 0.0):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
             # Exactly one indicator for the whole reasoning chain...
-            self.assertEqual(updates.count(run_ops.THINKING_INDICATOR), 1)
+            self.assertEqual(updates.count(THINKING_INDICATOR), 1)
             # ...and it lands before the streamed prose.
-            indicator_at = updates.index(run_ops.THINKING_INDICATOR)
+            indicator_at = updates.index(THINKING_INDICATOR)
             text_at = next(i for i, u in enumerate(updates) if "已想好" in u)
             self.assertLess(indicator_at, text_at)
             # Reasoning content is never shown or logged.
@@ -644,10 +645,10 @@ class PiBackendTests(unittest.TestCase):
             async def on_progress(text: str) -> None:
                 updates.append(text)
 
-            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+            with patch("runner.stream_signals.THINKING_THRESHOLD_SECONDS", 0.0):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
-            self.assertEqual(updates.count(run_ops.THINKING_INDICATOR), 1)
+            self.assertEqual(updates.count(THINKING_INDICATOR), 1)
 
     def test_run_codex_attempt_thinking_indicator_sent_per_chain(self) -> None:
         """A tool call between two reasoning bursts re-arms the indicator."""
@@ -683,10 +684,10 @@ class PiBackendTests(unittest.TestCase):
             async def on_progress(text: str) -> None:
                 updates.append(text)
 
-            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+            with patch("runner.stream_signals.THINKING_THRESHOLD_SECONDS", 0.0):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
-            self.assertEqual(updates.count(run_ops.THINKING_INDICATOR), 2)
+            self.assertEqual(updates.count(THINKING_INDICATOR), 2)
             for update in updates:
                 self.assertNotIn(secret, update)
             self.assertNotIn(secret, job.log_path.read_text(encoding="utf-8"))
@@ -745,8 +746,8 @@ class PiBackendTests(unittest.TestCase):
             async def on_progress(text: str) -> None:
                 updates.append(text)
 
-            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.1), patch(
-                "runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.1
+            with patch("runner.stream_signals.TOOL_PULSE_THRESHOLD_SECONDS", 0.1), patch(
+                "runner.stream_signals.TOOL_PULSE_INTERVAL_SECONDS", 0.1
             ):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
@@ -785,8 +786,8 @@ class PiBackendTests(unittest.TestCase):
             async def on_progress(text: str) -> None:
                 updates.append(text)
 
-            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.1), patch(
-                "runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.1
+            with patch("runner.stream_signals.TOOL_PULSE_THRESHOLD_SECONDS", 0.1), patch(
+                "runner.stream_signals.TOOL_PULSE_INTERVAL_SECONDS", 0.1
             ):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
@@ -798,7 +799,7 @@ class PiBackendTests(unittest.TestCase):
         """A progress label is one line: the web port reads a newline as prose."""
         with tempfile.TemporaryDirectory() as raw:
             backend = PiBackend(_make_settings(Path(raw)))
-            parsed = backend._parse_pi_event({
+            parsed = parse_pi_event({
                 "type": "tool_execution_start",
                 "toolName": "grep",
                 "toolCallId": "call-1",
@@ -810,7 +811,7 @@ class PiBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             backend = PiBackend(_make_settings(Path(raw)))
             for ame_type in ("thinking_start", "thinking_delta"):
-                parsed = backend._parse_pi_event(
+                parsed = parse_pi_event(
                     {
                         "type": "message_update",
                         "assistantMessageEvent": {
@@ -825,9 +826,8 @@ class PiBackendTests(unittest.TestCase):
                 self.assertEqual(parsed.error, "")
                 self.assertEqual(parsed.kind, "")
                 self.assertIsNone(parsed.payload)
-                self.assertEqual(backend._pi_event({"type": "message_update", "assistantMessageEvent": {"type": ame_type}}), ("", ""))
             # thinking_end carries no reasoning either and breaks the chain.
-            end = backend._parse_pi_event(
+            end = parse_pi_event(
                 {"type": "message_update", "assistantMessageEvent": {"type": "thinking_end"}}
             )
             self.assertFalse(end.thinking)
@@ -1107,7 +1107,7 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
             async def on_progress(_text: str) -> None:
                 pass
 
-            with patch("runner.operators.run.TOOL_PULSE_THRESHOLD_SECONDS", 0.0):
+            with patch("runner.stream_signals.TOOL_PULSE_THRESHOLD_SECONDS", 0.0):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
             rows = self._rows(settings)
@@ -1232,8 +1232,8 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
                 if json.loads(line).get("kind") == "assistant.delta"
             )
             self.assertEqual(logged, redact_text(full))
-            parsed = PiBackend._parse_pi_event(self._delta("hunter2secret"))
-            self.assertIsNone(PiBackend._safe_log_record(parsed))
+            parsed = parse_pi_event(self._delta("hunter2secret"))
+            self.assertIsNone(log_record(parsed))
 
     def test_thinking_indicator_flushes_held_prose_first(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -1259,12 +1259,12 @@ class PiStreamedProsePersistenceTests(unittest.TestCase):
                 if not isinstance(text, StreamedProse):
                     emit_event(settings, "assistant.delta", str(job.external_id), {"text": text})
 
-            with patch("runner.operators.run.THINKING_THRESHOLD_SECONDS", 0.0):
+            with patch("runner.stream_signals.THINKING_THRESHOLD_SECONDS", 0.0):
                 asyncio.run(backend._run_codex_attempt(job, on_progress))
             self.assertEqual(job.return_code, 0, job.error)
             self.assertEqual(
                 "".join(self._delta_rows(settings)),
-                "the config file." + run_ops.THINKING_INDICATOR + "after",
+                "the config file." + THINKING_INDICATOR + "after",
             )
 
     def test_progress_text_is_a_streamed_prose_marker(self) -> None:
@@ -1374,7 +1374,7 @@ print(json.dumps({{"type":"agent_end", "messages":[{{"role":"assistant", "stopRe
             {"role": "assistant", "content": [{"type": "text", "text": "旧回复"}]},
             {"role": "toolResult", "content": [{"type": "text", "text": "结果"}]},
         ]}
-        parsed = PiBackend._parse_pi_event(event)
+        parsed = parse_pi_event(event)
         self.assertFalse(parsed.result)
         self.assertTrue(parsed.error)
 
@@ -1602,12 +1602,12 @@ class PiToolTimeLimitTests(unittest.TestCase):
             pass
 
         started = time.monotonic()
-        with patch("runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
+        with patch("runner.stream_signals.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
             asyncio.run(backend._run_codex_attempt(job, on_progress))
         return job, time.monotonic() - started
 
     def test_silent_command_without_timeout_stops_the_job(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             tmp = Path(raw)
             marker = tmp / "got-term"
             job, elapsed = self._run(
@@ -1622,7 +1622,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertNotEqual(job.return_code, 0)
 
     def test_command_that_keeps_printing_is_still_stopped(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, elapsed = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "rg x /srv/log"})
                 + "while True:\n    emit({'type': 'tool_execution_update', 'toolCallId': 't1'})\n    time.sleep(0.01)\n")
@@ -1631,8 +1631,8 @@ class PiToolTimeLimitTests(unittest.TestCase):
 
     def test_declared_timeout_longer_than_the_default_is_respected(self) -> None:
         with tempfile.TemporaryDirectory() as raw, \
-                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.02), \
-                patch("runner.pi_agent.TOOL_TIMEOUT_GRACE_SECONDS", 0.0):
+                patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.02), \
+                patch("runner.pi_tool_limits.TOOL_TIMEOUT_GRACE_SECONDS", 0.0):
             job, elapsed = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "make test", "timeout": 0.2})
                 + "time.sleep(5)\n")
@@ -1640,7 +1640,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 0.15)
 
     def test_tool_that_ends_in_time_is_not_stopped_by_a_later_silence(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.05):
             job, _ = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "ls -R src"}) + _tool_end("t1")
                 + "time.sleep(0.2)\n" + _TOOL_AGENT_END)
@@ -1648,7 +1648,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertEqual(job.return_code, 0)
 
     def test_parallel_calls_keep_their_own_timers(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, _ = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl slow-one /srv"})
                 + _tool_start("t2", "grep", {"pattern": "quick"}) + _tool_end("t2")
@@ -1659,8 +1659,8 @@ class PiToolTimeLimitTests(unittest.TestCase):
     def test_non_search_commands_keep_the_default_limit_in_every_mode(self) -> None:
         body = _tool_start("t1", "bash", {"command": "make test"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
         with tempfile.TemporaryDirectory() as raw, \
-                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
-                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
+                patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_tool_limits.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
             fix_job, _ = self._run(Path(raw), body, JobMode.FIX)
             run_job, _ = self._run(Path(raw), body, JobMode.RUN)
         self.assertEqual(fix_job.error, "")
@@ -1669,13 +1669,13 @@ class PiToolTimeLimitTests(unittest.TestCase):
     def test_bash_search_in_fix_mode_gets_the_default_limit(self) -> None:
         body = _tool_start("t1", "bash", {"command": "grep -rIl x src"}) + "time.sleep(0.2)\n" + _tool_end("t1") + _TOOL_AGENT_END
         with tempfile.TemporaryDirectory() as raw, \
-                patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
-                patch("runner.pi_agent.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
+                patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.05), \
+                patch("runner.pi_tool_limits.TOOL_LIMIT_DEFAULT_SECONDS", 0.5):
             job, _ = self._run(Path(raw), body, JobMode.FIX)
         self.assertEqual(job.error, "")
 
     def test_hanging_grep_is_stopped_and_leaves_no_child(self) -> None:
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             tmp = Path(raw)
             child_file = tmp / "child.pid"
             job, _ = self._run(
@@ -1697,7 +1697,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
 
     def test_limit_stop_is_flagged_and_never_a_rate_limit(self) -> None:
         # The quoted command text contains 429, so only the flag can keep this from a retry.
-        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
+        with tempfile.TemporaryDirectory() as raw, patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2):
             job, _ = self._run(
                 Path(raw), _tool_start("t1", "bash", {"command": "grep -rIl '429 rate limit' /srv"})
                 + "time.sleep(5)\n")
@@ -1708,35 +1708,35 @@ class PiToolTimeLimitTests(unittest.TestCase):
         self.assertFalse(backend._is_rate_limited(job))
 
     def test_tool_time_limit_values(self) -> None:
-        from runner.pi_agent import _tool_time_limit
+        from runner.pi_tool_limits import tool_time_limit
 
         run = Job("j", JobMode.RUN, "p", "unused")
         fix = Job("j", JobMode.FIX, "p", "unused")
         # Searches: grep and find tools, and bash search commands in RUN mode.
-        self.assertEqual(_tool_time_limit(run, "grep", {"pattern": "x"}), 180.0)
-        self.assertEqual(_tool_time_limit(run, "find", None), 180.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "rg x src"}), 180.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "cat a | grep b"}), 180.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la && ls -R src"}), 180.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "FOO=1 du -sh ."}), 180.0)
-        self.assertEqual(_tool_time_limit(fix, "grep", {"pattern": "x"}), 180.0)
-        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "grep -r x src"}), 900.0)
+        self.assertEqual(tool_time_limit(run, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(tool_time_limit(run, "find", None), 180.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "rg x src"}), 180.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "cat a | grep b"}), 180.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "ls -la && ls -R src"}), 180.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "FOO=1 du -sh ."}), 180.0)
+        self.assertEqual(tool_time_limit(fix, "grep", {"pattern": "x"}), 180.0)
+        self.assertEqual(tool_time_limit(fix, "bash", {"command": "grep -r x src"}), 900.0)
         # Everything else gets the default, in every mode.
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "git clone https://x/y.git"}), 900.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "echo grep"}), 900.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "ls -la"}), 900.0)
-        self.assertEqual(_tool_time_limit(run, "bash", None), 900.0)
-        self.assertEqual(_tool_time_limit(fix, "bash", {"command": "make test"}), 900.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "git clone https://x/y.git"}), 900.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "echo grep"}), 900.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "ls -la"}), 900.0)
+        self.assertEqual(tool_time_limit(run, "bash", None), 900.0)
+        self.assertEqual(tool_time_limit(fix, "bash", {"command": "make test"}), 900.0)
         # A declared timeout wins; numeric strings count as declared.
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": 60}), 75.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": "600"}), 615.0)
-        self.assertEqual(_tool_time_limit(run, "grep", {"timeout": 60}), 75.0)
-        self.assertEqual(_tool_time_limit(run, "bash", {"timeout": 99999}), 1815.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "make test", "timeout": 60}), 75.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"command": "make test", "timeout": "600"}), 615.0)
+        self.assertEqual(tool_time_limit(run, "grep", {"timeout": 60}), 75.0)
+        self.assertEqual(tool_time_limit(run, "bash", {"timeout": 99999}), 1815.0)
         for bad in (True, -5, 0, "soon", "nan", float("nan"), float("inf")):
-            self.assertEqual(_tool_time_limit(run, "bash", {"command": "make test", "timeout": bad}), 900.0, bad)
+            self.assertEqual(tool_time_limit(run, "bash", {"command": "make test", "timeout": bad}), 900.0, bad)
 
     def test_search_limit_needs_only_searches_and_harmless_readers(self) -> None:
-        from runner.pi_agent import _tool_time_limit
+        from runner.pi_tool_limits import tool_time_limit
 
         run = Job("j", JobMode.RUN, "p", "unused")
         search = 180.0
@@ -1750,7 +1750,7 @@ class PiToolTimeLimitTests(unittest.TestCase):
             "grep x /srv >out.txt 2>&1",
             "grep x /srv &>/dev/null",
         ):
-            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), search, command)
+            self.assertEqual(tool_time_limit(run, "bash", {"command": command}), search, command)
         # Any other command in the line, or a find that deletes or runs things, means the normal limit.
         for command in (
             "npm test | grep fail",
@@ -1764,11 +1764,11 @@ class PiToolTimeLimitTests(unittest.TestCase):
             "grep x /srv; cat <<EOF\nhi\nEOF",
             "grep 'unclosed /srv",
         ):
-            self.assertEqual(_tool_time_limit(run, "bash", {"command": command}), default, command)
+            self.assertEqual(tool_time_limit(run, "bash", {"command": command}), default, command)
         # A deletion job never gets the search limit, not even for a plain search.
         approved = Job("j", JobMode.RUN, "p", "unused", destructive_confirmed=True)
-        self.assertEqual(_tool_time_limit(approved, "bash", {"command": "grep -r x /srv"}), default)
-        self.assertEqual(_tool_time_limit(approved, "grep", {"pattern": "x"}), default)
+        self.assertEqual(tool_time_limit(approved, "bash", {"command": "grep -r x /srv"}), default)
+        self.assertEqual(tool_time_limit(approved, "grep", {"pattern": "x"}), default)
 
 
 class PiProviderErrorTextTests(unittest.TestCase):

@@ -155,10 +155,9 @@ def _state_from_attempt_file(self, attempt_file: Path) -> str:
     """Best-effort job state inferred from an attempt log.
 
     Recognises both the Codex JSONL envelope (``turn.completed`` /
-    ``turn.failed``) and the Pi attempt records written by
-    ``PiBackend._safe_log_record`` (``kind`` of ``assistant.completed`` /
-    ``agent.error``). Last event wins; blank and non-JSON-object lines are
-    skipped.
+    ``turn.failed``) and the records of a Pi attempt (``pi_events.log_record``:
+    ``kind`` of ``assistant.completed`` / ``agent.error``). Last event wins;
+    blank and non-JSON-object lines are skipped.
     """
     state = "running"
     for line in attempt_file.read_text(encoding="utf-8", errors="replace").splitlines():

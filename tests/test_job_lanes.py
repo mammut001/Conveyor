@@ -169,8 +169,8 @@ class CommandLimitQueueTests(Case):
                 conn.close()
             return a, b, state, error
 
-        with mock.patch("runner.pi_agent.TOOL_LIMIT_SEARCH_SECONDS", 0.2), \
-                mock.patch("runner.operators.run.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
+        with mock.patch("runner.pi_tool_limits.TOOL_LIMIT_SEARCH_SECONDS", 0.2), \
+                mock.patch("runner.stream_signals.TOOL_PULSE_INTERVAL_SECONDS", 0.05):
             a, b, state, error = asyncio.run(run())
         self.assertEqual(state, QueueJobState.FAILED.value)
         self.assertIn("grep -rIl x /srv", error)

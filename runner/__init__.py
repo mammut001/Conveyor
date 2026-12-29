@@ -10,13 +10,7 @@ from runner.backend import AgentBackend, CodexBackend, backend_name
 from runner.claude_code import ClaudeCodeBackend
 from runner.pi_agent import PiBackend
 from runner.providers import create_agent_backend, create_runtime_runner, SUPPORTED_BACKENDS
-from runner.streaming import (
-    THINKING_INDICATOR,
-    THINKING_THRESHOLD_SECONDS,
-    TOOL_PULSE_THRESHOLD_SECONDS,
-    TOOL_PULSE_INTERVAL_SECONDS,
-    RECONNECT_STALL_LIMIT,
-)
+from runner.streaming import RECONNECT_STALL_LIMIT
 from runner._paths import RUNNER_HOME
 
 __all__ = [
