@@ -237,6 +237,10 @@ export default function MarkdownContent(props) {
 `
 }
 
+// One worker, so one dev server. Several of them starting at once rebuild the same dependency cache;
+// the one that loses never gets its Markdown chunk and the test times out.
+test.describe.configure({ mode: 'default' })
+
 let viteServer: ViteDevServer
 let viteOrigin = ''
 let activeSse: { write: (event: string, data: unknown) => void; end: () => void } | null = null
@@ -251,6 +255,8 @@ function prepareSse() {
 test.beforeAll(async () => {
   viteServer = await createServer({
     root: webRoot,
+    // CI starts scripts/web_chat_browser_smoke.mjs at the same time: two servers must not share a cache.
+    cacheDir: 'node_modules/.vite-render-cost',
     configFile: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0 },

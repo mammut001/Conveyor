@@ -47,6 +47,8 @@ const history = Array.from({ length: 24 }, (_, index) => ({
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const server = await createServer({
   root, configFile: false, server: { host: '127.0.0.1', port: 0 },
+  // CI runs the browser tests at the same time, and one of them starts a server too: no shared cache.
+  cacheDir: 'node_modules/.vite-chat-smoke',
   optimizeDeps: { include: ['react', 'react-dom/client', 'react-markdown', 'remark-gfm'] },
   plugins: [{
     name: 'chat-smoke-fixture',
