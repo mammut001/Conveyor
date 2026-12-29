@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from http import HTTPStatus
 
-from conveyor.web.console_secrets import SecretStoreError, delete_secret, list_secrets, secret_hint, set_secret
+from conveyor.core.secret_store import SecretStoreError, delete_secret, list_secrets, secret_hint, set_secret
 
 
 def dispatch(handler, method: str, path: str, body=None) -> bool:

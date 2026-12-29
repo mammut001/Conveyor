@@ -68,7 +68,7 @@ def has_pending_skip_decider(settings: Any, session_id: str, text: str) -> bool:
 
 def _handle_schedule_list_intent(settings: Any) -> str:
     """Summarize Conveyor's own routines and the owner's pending reminders."""
-    from conveyor.automation import routines_store
+    from conveyor.core import routines_store
 
     routines: list[dict[str, Any]] = []
     routines_failed = False

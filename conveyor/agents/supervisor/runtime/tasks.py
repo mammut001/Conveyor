@@ -49,6 +49,9 @@ from .store import (
     _row_to_dict,
     _utc_now,
 )
+from .task_reads import (
+    get_task,
+)
 from .usage import (
     _usage_for_tasks,
     empty_usage,
@@ -290,19 +293,6 @@ def merge_metadata(settings: Any, task_id: str, patch: dict[str, Any]) -> None:
     except Exception:
         conn.rollback()
         raise
-    finally:
-        conn.close()
-
-
-def get_task(settings: Any, task_id: str) -> dict[str, Any] | None:
-    conn = _connect_ro(settings)
-    try:
-        row = conn.execute("SELECT * FROM supervisor_tasks WHERE id = ?", (task_id,)).fetchone()
-        task = _row_to_dict(row)
-        if task is None:
-            return None
-        task["usage"] = _usage_for_tasks(conn, [task_id]).get(str(task_id), empty_usage())
-        return task
     finally:
         conn.close()
 
@@ -835,13 +825,6 @@ def start_repair(settings: Any, task_id: str, issues: list[str]) -> dict[str, An
     transition(settings, task_id, "repair_pending", stage="repair")
     transition(settings, task_id, "implementing", stage="implementation")
     return get_task(settings, task_id) or {}
-
-
-def task_cancelled(settings: Any, task_id: str) -> bool:
-    if not task_id:
-        return False
-    task = get_task(settings, task_id)
-    return bool(task) and task["state"] in ("cancelled", "interrupted")
 
 
 # ---------------------------------------------------------------------------

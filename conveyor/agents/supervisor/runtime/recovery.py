@@ -391,13 +391,6 @@ def recover_on_startup(settings: Any, *, owner_alive: Any = None) -> list[dict[s
     - Terminalizes orphaned tasks stuck in ``dispatching``, ``analyzing``,
       ``implementing``, ``reviewing``, or ``repair_pending`` to ``interrupted``.
     """
-    try:
-        from conveyor.agents import supervisor_service as svc
-        removed = svc.clear_stale_project_create_markers(settings)
-        if removed > 0:
-            log.info("removed %d stale project-create marker(s)", removed)
-    except Exception:
-        log.debug("stale project marker cleanup failed", exc_info=True)
     recovery = _Recovery(settings, owner_alive=owner_alive)
     for row in _open_executions(settings):
         recovery.recover_execution(row)

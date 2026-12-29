@@ -5,24 +5,12 @@ import logging
 from typing import Any
 
 from conveyor.core.config import Settings
+from conveyor.core.tool_text import REVERSE_TOOL_MAP, func_to_tool_name, tool_to_func_name
 import handlers.tools.executors  # register builtin tools into TOOL_REGISTRY
 from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
 from personal_tools.registry import PERSONAL_TOOL_REGISTRY, register_personal_tools
 
 logger = logging.getLogger("handlers.chat_tools")
-
-REVERSE_TOOL_MAP: dict[str, str] = {}
-
-
-def tool_to_func_name(tool_name: str) -> str:
-    """Map tool name to OpenAI function name matching ^[a-zA-Z0-9_-]{1,64}$."""
-    return tool_name.replace(".", "__")
-
-
-def func_to_tool_name(func_name: str) -> str:
-    """Reverse map OpenAI function name to original tool name."""
-    return REVERSE_TOOL_MAP.get(func_name, func_name.replace("__", "."))
-
 
 def _get_tool_spec(name: str, settings: Settings | None = None) -> Any | None:
     from conveyor.agents.agent_security import killed
@@ -267,7 +255,7 @@ def build_tool_schemas(settings: Settings | None = None, *, memory_allowed: bool
     if settings and getattr(settings, "mcp_enabled", False):
         from mcp_client import get_mcp_manager
         try:
-            mcp_schemas = get_mcp_manager().get_exposed_schemas(settings)
+            mcp_schemas = get_mcp_manager().get_exposed_schemas(settings, REVERSE_TOOL_MAP)
         except Exception:
             # A broken MCP config must cost the MCP tools, not every chat.
             logger.exception("MCP tool schemas unavailable; continuing without MCP tools")

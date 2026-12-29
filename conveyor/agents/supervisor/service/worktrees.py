@@ -32,6 +32,7 @@ from .git_paths import (
 )
 from .store import (
     _connect,
+    _get_repo_row,
 )
 
 log = logging.getLogger("conveyor.supervisor_service")
@@ -417,7 +418,6 @@ def create_managed_worktree(
     base_ref: Any = None,
 ) -> dict[str, Any]:
     """Create a real git worktree under the runtime's managed supervisor root."""
-    from .repositories import _get_repo_row
     require_enabled(settings)
     repo_row = _get_repo_row(settings, repo_id)
     canon_repo = str(repo_row["canonical_path"])
@@ -596,7 +596,6 @@ def restore_missing_worktree(settings: Any, worktree_id: Any) -> dict[str, Any]:
     path is only rewritten when the original one cannot be reused. Nothing is
     deleted here: the row, the branch and every commit on it are left alone.
     """
-    from .repositories import _get_repo_row
     require_enabled(settings)
     wid = _validate_id_token(worktree_id, "worktree_id")
     conn = _connect(settings)

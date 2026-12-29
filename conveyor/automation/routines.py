@@ -17,7 +17,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from channel.types import InboundMessage, OutboundPort
-from conveyor.channels.feishu_text_api import send_text
+from conveyor.core.feishu_text_api import send_text
 from conveyor.core.redaction import redact_text, truncate
 from conveyor.automation.routines_approvals import (
     DECISION_LABELS,
@@ -28,13 +28,13 @@ from conveyor.automation.routines_approvals import (
     restore_routine_approvals,
     update_routine_approval_arg,
 )
-from conveyor.automation.routines_cron import (
+from conveyor.core.routines_cron import (
     _parse_cron_field,
     next_fire,
     parse_cron,
     validate_cron,
 )
-from conveyor.automation.routines_hooks import (
+from conveyor.core.routines_hooks import (
     create_or_rotate_hook,
     delete_hook,
     delivery_seen,
@@ -44,7 +44,7 @@ from conveyor.automation.routines_hooks import (
     record_hook_fired,
     verify_signature,
 )
-from conveyor.automation.routines_runs import (
+from conveyor.core.routines_runs import (
     MAX_CONSECUTIVE_FAILURES,
     MAX_RUNS_PER_ROUTINE,
     list_inbox,
@@ -53,7 +53,7 @@ from conveyor.automation.routines_runs import (
     record_run,
     unread_inbox_count,
 )
-from conveyor.automation.routines_store import (
+from conveyor.core.routines_store import (
     ALLOWED_DELIVERY,
     APPROVAL_RUN_STATUS,
     DB_FILENAME,
@@ -314,7 +314,7 @@ async def run_single_routine(
     if agent:
         delivery_record["agent"] = _post_to_agent_conversation(settings, agent, name, status, safe_output)
     try:
-        from conveyor.agents.agent_events import emit_event
+        from conveyor.core.agent_events import emit_event
         emit_event(settings, "routine.run", str(routine_id), {
             "routine_id": routine_id,
             "status": status,

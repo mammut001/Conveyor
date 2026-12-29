@@ -4,8 +4,6 @@ import logging
 from http import HTTPStatus
 from typing import Any, Callable
 
-from conveyor.core.redaction import redact_text, truncate
-
 from .constants import (
     DEFAULT_MAX_ITERATIONS,
     GOAL_MODES,
@@ -13,12 +11,11 @@ from .constants import (
     MAX_DURATION_MINUTES,
     MAX_MAX_ITERATIONS,
     MAX_OUTCOME_CHARS,
-    MAX_TITLE_CHARS,
     MIN_DURATION_MINUTES,
     MIN_MAX_ITERATIONS,
-    TITLE_ELLIPSIS,
 )
 from .store import (
+    _display_title,
     _service_error,
 )
 
@@ -98,18 +95,6 @@ def _clean_outcome(raw: Any) -> str:
     if any(ch in outcome for ch in ("\x00",)):
         raise _service_error(HTTPStatus.BAD_REQUEST, "outcome contains invalid characters", code="invalid_outcome")
     return outcome
-
-
-def _display_title(text: str) -> str:
-    """One-line title: whitespace collapsed, cut at `MAX_TITLE_CHARS` with 「…」.
-
-    Never the `...[truncated]` marker from `truncate()` (an 81-character single-line
-    outcome used to collapse into nothing but that marker).
-    """
-    collapsed = " ".join(redact_text(str(text or "")).split())
-    if len(collapsed) > MAX_TITLE_CHARS:
-        return collapsed[:MAX_TITLE_CHARS] + TITLE_ELLIPSIS
-    return collapsed
 
 
 def _title_from_outcome(outcome: str) -> str:

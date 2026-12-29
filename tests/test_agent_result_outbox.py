@@ -207,7 +207,7 @@ class ResultOutboxTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await agent_security_controls.owner_command(
                 self.settings, owner, port))
             port.reply.assert_not_awaited()
-            with (patch("conveyor.core.job_lanes.runner_for_chat", return_value=object()),
+            with (patch("conveyor.agents.agent_lanes.runner_for_chat", return_value=object()),
                   patch.object(importlib.import_module("handlers.dispatch"), "try_resolve_confirmation",
                         new_callable=AsyncMock, return_value=False)):
                 await dispatch(owner, port, self.settings, object())

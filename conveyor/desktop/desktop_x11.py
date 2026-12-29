@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents import agents
+from conveyor.core import agent_desktop_files
 from conveyor.core.config import Settings
 from conveyor.desktop.desktop_computer_requests import claim_computer_step, complete_computer_step, x11_node_id
 
@@ -150,7 +150,7 @@ class X11Desktop:
         # One private X authority. Prefer the process value (a supervisor can
         # point at a session cookie) and otherwise the shared client file.
         # The rest of the process environment, including secrets, stays out.
-        xauthority = os.environ.get("XAUTHORITY", "").strip() or str(agents.client_xauthority_path())
+        xauthority = os.environ.get("XAUTHORITY", "").strip() or str(agent_desktop_files.client_xauthority_path())
         self.env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(Path.home()),
@@ -328,7 +328,7 @@ class X11Desktop:
         if captured.returncode != 0 or not path.exists():
             raise X11Error("capture_failed")
         recorded = _record_existing_cua_screenshot(
-            self.settings, path, prepared["screenshot_id"], node_id=x11_node_id(agents.takeover_scope(self.agent_id)),
+            self.settings, path, prepared["screenshot_id"], node_id=x11_node_id(agent_desktop_files.takeover_scope(self.agent_id)),
         )
         if not recorded.get("ok"):
             raise X11Error("screenshot_record_error")
@@ -578,7 +578,7 @@ class X11ComputerBackend:
     def _takeover_active(self, settings: Settings) -> bool:
         from conveyor.desktop.human_takeover import HumanTakeoverStore
 
-        return HumanTakeoverStore(settings).current(agents.takeover_scope(self.agent_id)) is not None
+        return HumanTakeoverStore(settings).current(agent_desktop_files.takeover_scope(self.agent_id)) is not None
 
     async def _prepare(self) -> None:
         """A bare desktop has nothing to look at: have the browser up first.
@@ -604,9 +604,7 @@ class X11ComputerBackend:
             logger.warning("agent %s: browser bootstrap skipped", self.agent_id)
             self._prepared = True
             return
-        from conveyor.entrypoints.agent_desktops import request_browser
-
-        request_browser(self.settings, self.agent_id)
+        agent_desktop_files.request_browser(self.settings, self.agent_id)
         deadline = time.monotonic() + BROWSER_WAIT_SECONDS
         while time.monotonic() < deadline:
             if self._takeover_active(self.settings):

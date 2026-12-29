@@ -143,8 +143,9 @@ async def _handle_card_action(msg: Any) -> None:
                 return
             approve = action in ("relay_approve", "relay_confirm")
             from conveyor.channels import approval_relay
+            from conveyor.web.approval_relay_consumer import lane_busy_text
             row = approval_relay.get_relay_row(settings, token) or {}
-            busy = approval_relay.lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+            busy = lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
             if busy:
                 await port.send_new(inbound, busy)
                 return
@@ -196,7 +197,7 @@ def _stale_card_job(runner: Any, inbound: Any, action: str, card_job_id: Any) ->
     if action not in ("apply", "discard", "diff", "cancel") or not card_job_id:
         return ""
     try:
-        from conveyor.core.job_lanes import runner_for_chat
+        from conveyor.agents.agent_lanes import runner_for_chat
         lane_runner = runner_for_chat(runner, settings, inbound.channel, inbound.chat_id)
         if action == "cancel":
             current = getattr(getattr(lane_runner, "current_job", None), "id", None)
@@ -327,10 +328,10 @@ async def main() -> None:
     consumer = None
     if getattr(settings, "approval_relay_enabled", False):
         try:
-            from conveyor.channels import approval_relay
+            from conveyor.web.approval_relay_consumer import RelayConsumer
             def make_feishu_port(chat_id: str):
                 return FeishuOutbound(_get_channel())
-            consumer = approval_relay.RelayConsumer(settings, channel="feishu", port_factory=make_feishu_port)
+            consumer = RelayConsumer(settings, channel="feishu", port_factory=make_feishu_port)
             consumer.start()
         except Exception:
             logger.exception("Failed to start approval relay consumer in feishu bot")

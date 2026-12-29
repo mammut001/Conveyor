@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from channel.types import InboundMessage
+from conveyor.agents.agent_conversations import refinement_id
 from handlers.job_queue import JobQueue
 from conveyor.core.refinement_store import (
     APPLIED,
@@ -231,6 +232,37 @@ class MultiTurnRefinementTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_queue_row_records_the_worktree_the_runner_created(self):
+        """The row is what tells a restarted process which folder a job owns."""
+        import json
+        queue = JobQueue()
+        queue.configure(self.settings, self.runner, recover=False)
+        msg = InboundMessage(
+            channel="web", operator_id="operator", chat_id="bound-chat",
+            message_id="m1", text="first", chat_type="p2p",
+        )
+
+        async def prepare():
+            _, _, queued = await queue.enqueue("fix", "first", msg, FakePort(), self.runner)
+            await queue.dequeue(require_idle=True)
+            return queued
+
+        queued = asyncio.run(prepare())
+        runtime = self._job("runtime-bound")
+        queue.bind_runtime_job(queued.id, runtime)
+
+        def recorded():
+            conn = queue._get_conn()
+            try:
+                row = conn.execute("SELECT metadata_json FROM queued_jobs WHERE id = ?", (queued.id,)).fetchone()
+                return json.loads(row[0]).get("worktree_path")
+            finally:
+                conn.close()
+
+        self.assertIsNone(recorded())
+        path = asyncio.run(self.runner._create_worktree(runtime))
+        self.assertEqual(recorded(), str(path))
+
     def test_stale_queued_refinement_fails_closed_instead_of_creating_new_worktree(self):
         queue = JobQueue()
         queue.configure(self.settings, self.runner, recover=False)
@@ -313,9 +345,9 @@ class MultiTurnRefinementTests(unittest.TestCase):
             channel="web", operator_id="operator", chat_id="chat-a",
             message_id="m3", text="为什么你刚才这么改？", chat_type="p2p",
         )
-        self.assertTrue(should_route_refinement(self.settings, active_msg))
-        self.assertFalse(should_route_refinement(self.settings, other_msg))
-        self.assertFalse(should_route_refinement(self.settings, question))
+        self.assertTrue(should_route_refinement(self.settings, active_msg, refinement_id))
+        self.assertFalse(should_route_refinement(self.settings, other_msg, refinement_id))
+        self.assertFalse(should_route_refinement(self.settings, question, refinement_id))
 
     def test_stable_session_identity_separates_channel_operator_and_chat(self):
         base = stable_session_id("web", "same", "operator-a")

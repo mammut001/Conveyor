@@ -12,15 +12,10 @@ import time
 from typing import Any, Callable
 import uuid
 
-from handlers.tools.audit import audit_tool_event
-from handlers.tools.confirm import PendingToolAction
-from conveyor.channels.approval_relay_consumer import (
-    PrefixedOutboundPort,
-    RelayConsumer,
-    _RELAY_TASKS,
-    start_relay_worker,
-)
-from conveyor.channels.approval_relay_db import (
+from conveyor.core.tool_audit import audit_tool_event
+from conveyor.core.tool_confirm import PendingToolAction
+from conveyor.channels.prefixed_port import PrefixedOutboundPort  # noqa: F401 - kept importable from here
+from conveyor.core.approval_relay_db import (
     _HOUSEKEEPING_INTERVAL_SECONDS,
     _last_housekeeping,
     _housekeeping_lock,
@@ -29,8 +24,9 @@ from conveyor.channels.approval_relay_db import (
     is_relay_enabled,
     db_path,
     _connect,
+    _record_notification,
 )
-from conveyor.channels.approval_relay_notifiers import (
+from conveyor.core.approval_relay_notifiers import (
     NotificationRateLimiter,
     ApprovalNotificationRequest,
     ApprovalNotifier,
@@ -120,31 +116,6 @@ def _resolve_target(channel: str, settings: Any) -> str | None:
             return str(open_id)
         return None
     return None
-
-
-def _record_notification(
-    settings: Any,
-    token: str,
-    channel: str,
-    target: str,
-    external_id: str,
-) -> None:
-    try:
-        conn = _connect(settings)
-        try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO relay_notifications (
-                        token, channel, target, external_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (token, channel, target, external_id, time.time()),
-                )
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("Failed to record notification for token %s", token, exc_info=True)
 
 
 def _notify_publish(
@@ -306,7 +277,7 @@ def publish(
             conn.close()
 
         _dispatch_notification(_notify_publish, settings, action, summary=summary, danger=danger, source=source)
-        from conveyor.web.web_push import queue_notification
+        from conveyor.core.web_push import queue_notification
         queue_notification(settings, action.token, "draft" if action.tool_name in
                            ("email.send", "github.comment", "github.create_issue") else "approval")
         return True
@@ -427,14 +398,6 @@ def decide(
     except Exception:
         logger.exception("Error in approval_relay.decide for token %s", token)
         return "unknown"
-
-
-def lane_busy_text(settings: Any, tool_name: str) -> str:
-    """Busy text when approving tool_name now would find the Pi lane taken, else ''."""
-    if tool_name != "pi.destructive_task":
-        return ""
-    from handlers.tools.executors import PI_LANE_BUSY_TEXT, pi_lane_busy
-    return PI_LANE_BUSY_TEXT if pi_lane_busy(settings) else ""
 
 
 def release_claim(settings: Any, token: str, claimed_at: float) -> bool:

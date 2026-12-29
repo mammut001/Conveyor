@@ -70,7 +70,7 @@ def _parse(text: str) -> tuple[str, Any, bool] | None:
 
 
 def _last_turn_mentions_reminder(settings: Settings, msg: InboundMessage) -> bool:
-    from handlers.session import get_recent_turns
+    from conveyor.agents.chat_session import get_recent_turns
     turns = get_recent_turns(settings, msg, n=1)
     return bool(turns) and any(_NOUN in str(turns[-1].get(k) or "") for k in ("user", "assistant"))
 
@@ -121,7 +121,7 @@ def _is_owner(settings: Settings, msg: InboundMessage) -> bool:
 
 
 def _remember(settings: Settings, msg: InboundMessage, text: str, *, user_text: str, kind: str) -> None:
-    from handlers.session import append_turn
+    from conveyor.agents.chat_session import append_turn
     # Web writes its own transcript rows (run_web_chat), so only other channels mirror here.
     append_turn(settings, msg, user_text, text, kind=kind, mirror_transcript=msg.channel != "web")
 
@@ -135,7 +135,7 @@ async def _answer(msg: InboundMessage, port: Any, settings: Settings, text: str,
 
 async def _open_card(msg: InboundMessage, port: Any, settings: Settings, runner: Any,
                      reminder_id: int, user_text: str) -> None:
-    from handlers.tools.confirm import get_pending_for_context
+    from conveyor.core.tool_confirm import get_pending_for_context
     from handlers.tools.runner import _invoke_tool
     arg = str(reminder_id)
     await _invoke_tool(msg, port, settings, "reminders.cancel", arg, runner=runner)

@@ -39,8 +39,9 @@ import stat
 from http import HTTPStatus
 from typing import Any
 
-from conveyor.agents import agent_supervisor as ags
-from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.runtime import worktree as runtime_worktree
+from conveyor.agents.supervisor.service import common as service_common
+from conveyor.agents.supervisor.service import git_paths
 
 log = logging.getLogger("conveyor.supervisor_diff")
 
@@ -113,28 +114,28 @@ _STATUS_MAP = {
 
 def _resolve_worktree(settings: Any, raw_worktree_path: Any) -> str:
     """Canonicalize + contain a worktree path before any git command touches it."""
-    canon = svc._canonical_internal_path(str(raw_worktree_path or ""))
+    canon = git_paths._canonical_internal_path(str(raw_worktree_path or ""))
     if not canon:
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.NOT_FOUND,
             "任务尚未关联 worktree，无法读取 diff",
             code="worktree_missing",
         )
-    managed_root = svc._canonical_internal_path(str(svc._managed_worktree_root(settings)))
+    managed_root = git_paths._canonical_internal_path(str(git_paths._managed_worktree_root(settings)))
     if not (canon == managed_root or canon.startswith(managed_root + os.sep)):
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.FORBIDDEN,
             "worktree 不在受管目录内，拒绝读取 diff",
             code="worktree_outside_managed_root",
         )
     if not os.path.isdir(canon):
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.NOT_FOUND,
             "worktree 已不存在，无法读取 diff",
             code="worktree_missing",
         )
-    if not ags.is_git_worktree(canon):
-        raise svc.SupervisorServiceError(
+    if not runtime_worktree.is_git_worktree(canon):
+        raise service_common.SupervisorServiceError(
             HTTPStatus.BAD_REQUEST,
             "worktree 不是有效的 git 工作树",
             code="invalid_worktree",
@@ -155,7 +156,7 @@ def _resolve_base(settings: Any, worktree: str, base_sha: Any, fallback_base_sha
     head = _head_sha(settings, worktree)
     if head:
         return head
-    raise svc.SupervisorServiceError(
+    raise service_common.SupervisorServiceError(
         HTTPStatus.BAD_REQUEST,
         "无法确定 diff 基准提交（base_sha 无效且 HEAD 不可用）",
         code="diff_base_unresolved",
@@ -413,7 +414,7 @@ def build_worktree_diff(
     # files to a repository-defined filter program.
     risks = repo_exec_risks(settings, worktree) if not risks_already_checked else []
     if risks:
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.CONFLICT,
             unsafe_repo_message(risks),
             code=CODE_UNSAFE_REPO_CONFIG,

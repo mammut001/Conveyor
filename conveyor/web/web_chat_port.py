@@ -7,7 +7,8 @@ import time
 from typing import Any
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import get_pending, _CONFIRM_TTL_SECONDS
+from conveyor.core.collecting_port import CollectingPort  # noqa: F401 - web_chat imports it from here
+from conveyor.core.tool_confirm import get_pending, _CONFIRM_TTL_SECONDS
 from conveyor.core.transcript_store import get_transcript_store
 
 logger = logging.getLogger("conveyor.web_chat")
@@ -290,27 +291,3 @@ class WebChatPort(OutboundPort):
                 )
         except Exception:
             logger.exception("Failed to persist web chat turn to TranscriptStore")
-
-
-class CollectingPort:
-    supports_inline_buttons = False
-    supports_attachments = False
-
-    def __init__(self) -> None:
-        self.replies: list[str] = []
-
-    async def reply(self, msg: InboundMessage, text: str) -> str | None:
-        self.replies.append(text)
-        return "ok"
-
-    async def send_new(self, msg: InboundMessage, text: str) -> str | None:
-        self.replies.append(text)
-        return "ok"
-
-    async def edit_progress(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
-        self.replies.append(text)
-        return True
-
-    @property
-    def result_text(self) -> str:
-        return "\n".join(self.replies).strip()

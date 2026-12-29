@@ -16,7 +16,7 @@ import time
 import unicodedata
 from typing import Any
 
-from conveyor.agents import workers
+from conveyor.core import workers
 
 logger = logging.getLogger("conveyor.workers.login")
 

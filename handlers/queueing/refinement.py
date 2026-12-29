@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ class QueueRefinementMixin:
             session_id = str(row["session_id"] or "")
             refinement_intent = bool(row["refinement_intent"])
             runtime_job.external_id = queue_job_id
+            runtime_job.persist_queue_binding = partial(self.bind_runtime_job, queue_job_id)
             runtime_job.refinement_session_id = session_id
             runtime_job.refinement_intent = refinement_intent
             runtime_job.refinement_channel = str(row["channel"] or "")

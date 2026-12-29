@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from conveyor.channels import approval_inbox
 from conveyor.channels import approval_relay
+from conveyor.web import approval_relay_consumer
 from channel.types import InboundMessage, OutboundPort
 from handlers.tools.confirm import (
     PendingToolAction,
@@ -691,7 +692,7 @@ class TestApprovalRelayEndToEndHandoff(unittest.TestCase):
         approval_relay.publish(self.settings, action, summary="Add note", danger="write", source="chat")
 
         port = MockOutbound()
-        consumer = approval_relay.RelayConsumer(
+        consumer = approval_relay_consumer.RelayConsumer(
             self.settings,
             channel="telegram",
             port_factory=lambda _cid: port,
@@ -716,7 +717,7 @@ class TestApprovalRelayEndToEndHandoff(unittest.TestCase):
         action = create_pending("notes.add", "web item", "web_op", "web_chat", "web")
         approval_relay.publish(self.settings, action, summary="Web note", danger="write", source="chat")
 
-        consumer = approval_relay.RelayConsumer(self.settings, channel="web")
+        consumer = approval_relay_consumer.RelayConsumer(self.settings, channel="web")
 
         # 2. Telegram user taps approve
         outcome = approval_relay.decide(self.settings, action.token, approve=True, via="telegram", decided_by="tg_op")
@@ -758,7 +759,7 @@ class TestApprovalRelayEndToEndHandoff(unittest.TestCase):
                 return await super().reply(msg, text)
 
         port = FlakyPort()
-        consumer = approval_relay.RelayConsumer(
+        consumer = approval_relay_consumer.RelayConsumer(
             self.settings,
             channel="telegram",
             port_factory=lambda _cid: port,
@@ -834,7 +835,7 @@ class TestApprovalRelayPiLaneBusy(unittest.TestCase):
         self.assertEqual(self._web_approve(action.token)["status"], "lane_busy")
         self.lane_busy = False
         self.assertEqual(self._web_approve(action.token)["status"], "accepted")
-        consumer = approval_relay.RelayConsumer(
+        consumer = approval_relay_consumer.RelayConsumer(
             self.settings, channel="telegram", port_factory=lambda _cid: MockOutbound(),
         )
         asyncio.run(consumer.poll_once())
@@ -850,7 +851,7 @@ class TestApprovalRelayPiLaneBusy(unittest.TestCase):
             "won",
         )
         self.lane_busy = True
-        consumer = approval_relay.RelayConsumer(
+        consumer = approval_relay_consumer.RelayConsumer(
             self.settings, channel=origin, port_factory=lambda _cid: MockOutbound(),
         )
         self.assertEqual(asyncio.run(consumer.poll_once()), 1)

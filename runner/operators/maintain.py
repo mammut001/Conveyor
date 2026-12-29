@@ -37,7 +37,7 @@ from runner.worktree import (
     _open_refinement_store,
     _protected_worktree_paths,
 )
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 async def clean_old_jobs(self, keep: int = 20) -> str:
     # Per-job log dirs only. Daily worktrees are shared across jobs, so
     # they are cleaned separately by clean_old_worktrees().

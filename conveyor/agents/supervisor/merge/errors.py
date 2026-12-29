@@ -5,7 +5,7 @@ from http import HTTPStatus
 from typing import Any
 
 from conveyor.agents import supervisor_diff as diff_mod
-from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.service import common as service_common
 from conveyor.core.redaction import redact_text
 
 MAX_MESSAGE_CHARS = 200
@@ -36,13 +36,13 @@ CODE_COMMIT_FAILED = "commit_failed"
 CODE_MERGE_ABORT_FAILED = "merge_abort_failed"
 CODE_MISSING_GIT_IDENTITY = "missing_git_identity"
 
-WORKTREE_FOLDER_MISSING_MESSAGE = svc.WORKTREE_FOLDER_MISSING_MESSAGE
+WORKTREE_FOLDER_MISSING_MESSAGE = service_common.WORKTREE_FOLDER_MISSING_MESSAGE
 
 # --------------------------------------------------------------------------
 # errors
 # --------------------------------------------------------------------------
 
-class SupervisorMergeError(svc.SupervisorServiceError):
+class SupervisorMergeError(service_common.SupervisorServiceError):
     """`SupervisorServiceError` that can carry extra payload keys.
 
     Used for `merge_conflict`, where the owner also needs the conflicting paths

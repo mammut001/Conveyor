@@ -63,7 +63,7 @@ def is_light_message(msg: Any, text: str) -> bool:
 
 
 def _last_turn_awaits_reply(settings: Any, msg: Any) -> bool:
-    from handlers.session import get_recent_turns
+    from conveyor.agents.chat_session import get_recent_turns
 
     turns = get_recent_turns(settings, msg, n=1)
     if not turns:
@@ -95,7 +95,7 @@ async def answer_if_busy(msg: Any, settings: Any, runner: Any, text: str) -> str
             return None
 
         from conveyor.agents.agents import agent_for_chat, instructions_for_chat
-        from handlers.session import build_context_prompt
+        from conveyor.agents.chat_session import build_context_prompt
         from personal_tools.memory_scope import allowed_for, owner_for_chat
 
         agent_name, agent_instructions = instructions_for_chat(settings, msg.channel, msg.chat_id)

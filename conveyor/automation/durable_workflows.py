@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from conveyor.core.redaction import redact_text
+from conveyor.core.workflow_errors import WorkflowConflict, WorkflowNotFound
 
 KINDS = frozenset({"work", "browser", "documents", "human", "submission"})
 HUMAN_KINDS = frozenset({"human", "submission"})
@@ -30,14 +31,6 @@ MAX_STEPS = 40
 MAX_ATTEMPTS = 5
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,95}$")
 _ID_RE = re.compile(r"^[a-f0-9]{32}$")
-
-
-class WorkflowConflict(Exception):
-    """A stale revision, used request ID, or illegal state transition."""
-
-
-class WorkflowNotFound(Exception):
-    pass
 
 
 def _label(value: Any, limit: int) -> str:

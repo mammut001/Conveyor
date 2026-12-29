@@ -24,7 +24,7 @@ async def _restart(msg, port, _runner, settings, arg):
 
 
 async def _audit_tools(msg, port, _runner, settings, arg):
-    from handlers.tools.audit import read_audit_tail
+    from conveyor.core.tool_audit import read_audit_tail
     from conveyor.core.redaction import redact_text, truncate
     n = _int_arg(arg.strip().split()[0] if arg.strip() else "", default=10, lo=1, hi=50)
     records = read_audit_tail(settings, n)

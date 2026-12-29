@@ -913,7 +913,7 @@ async def _await_and_audit(
             break
     if task.cancelled():
         return
-    from handlers.tools.audit import audit_tool_event
+    from conveyor.core.tool_audit import audit_tool_event
 
     exc = task.exception()
     if exc is not None:

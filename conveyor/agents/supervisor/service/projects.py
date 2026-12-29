@@ -27,10 +27,10 @@ from .git_paths import (
 )
 from .repositories import (
     _format_repository,
-    _get_repo_row,
 )
 from .store import (
     _connect,
+    _get_repo_row,
 )
 from . import repositories
 from . import worktrees

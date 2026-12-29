@@ -52,9 +52,9 @@ def send_email(settings: Settings, to: str, subject: str, body: str) -> ToolResu
         return ToolResult(ok=False, text=f"⚠️ {err}")
 
     if getattr(settings, "outbound_allowlist", ""):
-        from conveyor.channels.outbound_draft_cards import _allowlist, _recipients
+        from conveyor.core.outbound_policy import check_allowlist, recipients_of
         try:
-            _allowlist(settings, _recipients(to, required=True))
+            check_allowlist(settings, recipients_of(to, required=True))
         except ValueError:
             return ToolResult(ok=False, text="⚠️ 收件人不在允许列表中")
 

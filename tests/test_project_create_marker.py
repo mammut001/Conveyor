@@ -1,6 +1,7 @@
 """R19: the `.conveyor-project-create` rollback marker must not stay in the owner's repo."""
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -78,8 +79,24 @@ class ProjectCreateMarkerTests(unittest.TestCase):
 
     def test_startup_recovery_survives_a_cleanup_failure(self) -> None:
         from conveyor.agents import agent_supervisor as ags
-        with patch.object(svc, "clear_stale_project_create_markers", side_effect=RuntimeError("boom")):
-            self.assertIsInstance(ags.recover_on_startup(self.settings), list)
+        from conveyor.agents.supervisor.service import projects, worker
+
+        calls = []
+
+        def cleanup(_settings):
+            calls.append("cleanup")
+            raise RuntimeError("boom")
+
+        async def start_worker() -> None:
+            manager = worker.SupervisorWorkerManager(asyncio.get_running_loop())
+            manager._settings = self.settings
+            manager._closed = True  # only the start-up step, no claiming
+            await manager._run_loop()
+
+        with patch.object(projects, "clear_stale_project_create_markers", side_effect=cleanup), \
+                patch.object(ags, "recover_on_startup", side_effect=lambda _s: calls.append("tasks") or []):
+            asyncio.run(start_worker())
+        self.assertEqual(calls, ["cleanup", "tasks"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,9 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from conveyor.agents import agent_supervisor as ags
+from conveyor.agents import supervisor_validation
+from conveyor.agents.supervisor.goals import constants as goal_constants
+from conveyor.agents.supervisor.goals import store as goal_store
 
 from .common import (
     MAX_NAME_CHARS,
@@ -20,11 +23,11 @@ from .common import (
 from .git_paths import (
     _canonical_internal_path,
     _detect_default_branch,
-    _validate_id_token,
     validate_git_repository_root,
 )
 from .store import (
     _connect,
+    _get_repo_row,
 )
 from .worktrees import (
     _active_tasks_by_worktree,
@@ -58,12 +61,9 @@ def _format_repository(
 def _repo_validation_source(settings: Any, repo_id: str) -> str:
     """Per-repository validation source: 'env' | 'repo' | 'none'.
 
-    Lets the UI warn about missing checks without an extra call. Lazy import
-    keeps supervisor_validation (which lazily imports this module) cycle-free.
+    Lets the UI warn about missing checks without an extra call.
     """
     try:
-        from conveyor.agents import supervisor_validation
-
         return supervisor_validation.compute_validation_source(settings, repo_id)
     except Exception:
         return "none"
@@ -193,9 +193,7 @@ def _repo_has_active_task(settings: Any, repo_row: dict[str, Any]) -> bool:
 def _repo_has_running_goal(settings: Any, repo_id: str) -> bool:
     """True when the goals DB has a running/waiting goal for `repo_id`."""
     try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        db_file = goals_mod._db_path(settings)
+        db_file = goal_store._db_path(settings)
     except Exception:
         return False
     if not Path(db_file).exists():
@@ -207,9 +205,9 @@ def _repo_has_running_goal(settings: Any, repo_id: str) -> bool:
     try:
         conn.row_factory = sqlite3.Row
         active_states = (
-            goals_mod.GOAL_RUNNING,
-            goals_mod.GOAL_WAITING_QUOTA,
-            goals_mod.GOAL_WAITING_USER,
+            goal_constants.GOAL_RUNNING,
+            goal_constants.GOAL_WAITING_QUOTA,
+            goal_constants.GOAL_WAITING_USER,
         )
         placeholders = ",".join("?" for _ in active_states)
         row = conn.execute(
@@ -286,20 +284,3 @@ def unarchive_repository(settings: Any, repo_id: str) -> dict[str, Any]:
     return _format_repository(settings, dict(updated))
 
 
-def _get_repo_row(settings: Any, repo_id: str) -> dict[str, Any]:
-    rid = _validate_id_token(repo_id, "repo_id")
-    conn = _connect(settings)
-    try:
-        row = conn.execute(
-            "SELECT * FROM supervisor_repositories WHERE id = ?",
-            (rid,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise SupervisorServiceError(
-            HTTPStatus.NOT_FOUND,
-            f"找不到这个仓库（{rid}）",
-            code="repository_not_found",
-        )
-    return dict(row)

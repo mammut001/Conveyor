@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents import workers
+from conveyor.core import workers
 from conveyor.core.redaction import redact_text
 
 # 只支持内置 Pi：别的执行者没有「模型设置」这一层，测不了。
@@ -228,7 +228,7 @@ def _probe_child_env(settings: Any) -> dict[str, str]:
         env["CODEX_TELEGRAM_JOB"] = "1"
         env["CODEX_RUNNER_HOME"] = str(run_ops.RUNNER_HOME)
     try:
-        from conveyor.browser.egress_proxy import proxy_env
+        from conveyor.core.egress_proxy import proxy_env
 
         env = proxy_env(env, settings)
     except Exception:  # pragma: no cover - defensive: proxy is optional

@@ -99,7 +99,7 @@ def _emit_refinement_closed(self, chain: dict | None, *, state: str, reason: str
     if not job_id:
         return
     try:
-        from conveyor.agents.agent_events import emit_event
+        from conveyor.core.agent_events import emit_event
         emit_event(
             self.settings,
             "refinement.closed",

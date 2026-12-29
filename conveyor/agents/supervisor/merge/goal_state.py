@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from conveyor.agents import agent_supervisor as ags
+from conveyor.agents.supervisor.goals import constants as goal_constants
+from conveyor.agents.supervisor.goals import store as goal_store
 from conveyor.agents.supervisor.merge.errors import MAX_MESSAGE_CHARS
+from conveyor.agents.supervisor.runtime import locks as runtime_locks
 
 DEFAULT_COMMIT_MESSAGE = "Conveyor：任务改动"
 GOAL_COMMIT_MESSAGE_TEMPLATE = "Conveyor：{title}"
@@ -16,30 +18,10 @@ GOAL_COMMIT_MESSAGE_TEMPLATE = "Conveyor：{title}"
 # rule 2: no active task / running goal on the worktree
 # ---------------------------------------------------------------------------
 
-def _goal_running_state() -> str:
-    try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        return str(goals_mod.GOAL_RUNNING)
-    except Exception:
-        return "running"
-
-
-def _goal_achieved_state() -> str:
-    try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        return str(goals_mod.GOAL_ACHIEVED)
-    except Exception:
-        return "achieved"
-
-
 def _goals_db_rows(settings: Any, sql: str, params: tuple[Any, ...]) -> list[sqlite3.Row]:
     """Read-only rows from the goals DB; empty when it does not exist yet."""
     try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        db_file = goals_mod._db_path(settings)
+        db_file = goal_store._db_path(settings)
     except Exception:
         return []
     if not Path(db_file).exists():
@@ -64,13 +46,13 @@ def _running_goal_ids(settings: Any, worktree_id: str) -> list[str]:
         "SELECT id, state FROM supervisor_goals WHERE worktree_id = ?",
         (worktree_id,),
     )
-    active_states = (_goal_running_state(), "waiting_quota")
+    active_states = (goal_constants.GOAL_RUNNING, goal_constants.GOAL_WAITING_QUOTA)
     return [str(row["id"]) for row in rows if str(row["state"] or "") in active_states]
 
 
 def _busy_message(settings: Any, scope: dict[str, Any]) -> str:
     worktree_path = str(scope["worktree_path"])
-    if ags.has_active_task_for_worktree(settings, worktree_path):
+    if runtime_locks.has_active_task_for_worktree(settings, worktree_path):
         return "这个 worktree 上还有正在跑的任务，等它结束后再合并"
     running = _running_goal_ids(settings, str(scope["worktree_id"]))
     if running:
@@ -93,7 +75,7 @@ def _goal_title_for_commit(settings: Any, worktree_id: str) -> str:
         return ""
     # Newest first, then (stable) the achieved goal of this worktree wins.
     ranked = sorted(rows, key=lambda r: str(r["created_at"] or ""), reverse=True)
-    ranked.sort(key=lambda r: 0 if str(r["state"] or "") == _goal_achieved_state() else 1)
+    ranked.sort(key=lambda r: 0 if str(r["state"] or "") == goal_constants.GOAL_ACHIEVED else 1)
     return str(ranked[0]["title"] or "").strip()
 
 

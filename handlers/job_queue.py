@@ -185,7 +185,7 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
         if self._settings is None:
             return
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(self._settings, kind, job_id, payload or {}, session_id=session_id)
         except Exception:
             logger.exception("Could not persist agent event %s for %s", kind, job_id)
@@ -203,7 +203,8 @@ class JobQueue(QueueStoreMixin, QueueRecoveryMixin, QueueRefinementMixin, QueueV
     def _lane_for(self, msg: Any, runner: Any) -> str:
         """Lane of a new job. A conversation only gets its own lane when a
         separate runner can actually be created for it."""
-        from conveyor.core.job_lanes import DEFAULT_LANE, lane_for_chat, runner_for_lane
+        from conveyor.agents.agent_lanes import lane_for_chat, runner_for_lane
+        from conveyor.core.job_lanes import DEFAULT_LANE
 
         settings = getattr(runner, "settings", None) or self._settings
         lane = lane_for_chat(settings, msg.channel, msg.chat_id)

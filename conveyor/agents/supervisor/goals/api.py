@@ -208,7 +208,7 @@ def _require_executor_check(settings: Any, role_overrides: dict[str, Any]) -> No
     Only the SAVED result is read: a live check would block the owner's click
     for up to a minute. No saved result means nothing is known yet → allow.
     """
-    from conveyor.agents import workers as workers_mod
+    from conveyor.core import workers as workers_mod
 
     try:
         state = workers_mod.load_workers_state(settings)

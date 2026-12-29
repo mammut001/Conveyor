@@ -19,6 +19,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Literal
 
+from channel.mentions import is_addressed_to_bot  # noqa: F401 - imported from here by the adapters
 from channel.types import InboundMessage, OutboundPort, ReplyContext
 
 if TYPE_CHECKING:
@@ -193,18 +194,6 @@ def claim_query(reply: ReplyContext) -> str:
 def memo_text_with_quote(text: str, reply: ReplyContext) -> str:
     """"记一下" replying to a message saves the quoted message."""
     return f"{(text or '').strip()} {_clip(reply.text, MAX_QUOTED_CHARS)}".strip()
-
-
-def is_addressed_to_bot(msg: InboundMessage) -> bool:
-    """Whether the bot should act on this message at all.
-
-    Private chats: always. Group chats: only when the bot is @mentioned or
-    the message replies to the bot — the same rule Grok-style bots use, so
-    the bot stays quiet in group conversation that is not meant for it.
-    """
-    if msg.chat_type == "p2p":
-        return True
-    return bool(msg.mentioned_bot)
 
 
 async def _factcheck_evidence(settings: "Settings", reply: ReplyContext) -> str:

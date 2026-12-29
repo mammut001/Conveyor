@@ -75,7 +75,7 @@ class JobProgress:
         outgoing = truncate(message_text)
         if self.queue_job_id and not already_stored:
             try:
-                from conveyor.agents.agent_events import emit_event
+                from conveyor.core.agent_events import emit_event
                 emit_event(
                     self.settings, "assistant.delta", self.queue_job_id,
                     {"text": outgoing}, session_id=self.msg.chat_id,

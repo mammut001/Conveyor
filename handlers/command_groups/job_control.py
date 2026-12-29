@@ -118,7 +118,7 @@ async def _journal(msg, port, runner, _settings, arg):
 
 async def _context(msg, port, _runner, settings, _arg):
     """Show the compact recent session summary for this chat/operator."""
-    from handlers.session import get_recent_turns
+    from conveyor.agents.chat_session import get_recent_turns
     turns = get_recent_turns(settings, msg)
     if not turns:
         await port.reply(msg, "暂无会话记录。")
@@ -137,7 +137,7 @@ async def _context(msg, port, _runner, settings, _arg):
 
 async def _forget(msg, port, _runner, settings, _arg):
     """Clear this chat/operator session and chat tier history."""
-    from handlers.session import clear_session
+    from conveyor.agents.chat_session import clear_session
     from handlers.chat import chat_key, reset
     removed = clear_session(settings, msg)
     reset(chat_key(msg, settings), settings=settings)

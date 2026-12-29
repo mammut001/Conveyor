@@ -95,7 +95,7 @@ def record_result(
     queue_job_id: str | None,
 ) -> None:
     """Persist session turn, optional task turn, chat memory bridge, and terminal event."""
-    from handlers.session import append_turn
+    from conveyor.agents.chat_session import append_turn
 
     skip_transcript = getattr(port, "handles_transcript_directly", False)
     append_turn(
@@ -135,7 +135,7 @@ def record_result(
 
     if queue_job_id:
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 settings,
                 "assistant.completed" if (cancelled or not job.error) else "assistant.failed",

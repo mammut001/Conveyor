@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from conveyor.core import outbound_policy
 from conveyor.core.config import Settings
 from mcp_client.manager import MCPManager, get_mcp_manager
 from mcp_client.types import MCPToolSpec, ServerConfig
@@ -18,6 +19,10 @@ def get_mcp_tool_spec(settings: Settings | None, tool_name: str) -> MCPToolSpec 
     return get_mcp_manager().get_tool_spec(settings, tool_name)
 
 
+def _is_outbound(settings: Settings, tool_name: str) -> bool:
+    return outbound_policy.is_outbound(settings, tool_name, mcp_spec=get_mcp_tool_spec)
+
+
 async def run_mcp_tool(
     settings: Settings,
     tool_name: str,
@@ -29,10 +34,9 @@ async def run_mcp_tool(
 ) -> str:
     """Execute an MCP tool."""
     if getattr(settings, "outbound_allowlist", ""):
-        from conveyor.channels.outbound_draft_cards import is_outbound, _parse
-        if is_outbound(settings, tool_name):
+        if _is_outbound(settings, tool_name):
             try:
-                _parse(settings, tool_name, arg)
+                outbound_policy.parse(settings, tool_name, arg, outbound=_is_outbound)
             except ValueError:
                 from conveyor.core.action_result import ActionResult
                 return ActionResult("Outbound recipient not permitted by allowlist", ok=False)

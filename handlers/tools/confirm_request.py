@@ -5,14 +5,14 @@ import logging
 
 from channel.types import InboundMessage, OutboundPort
 from conveyor.core.config import Settings
-from handlers.tools.audit import audit_tool_event
-from handlers.tools.confirm import (
+from conveyor.core.tool_audit import audit_tool_event
+from conveyor.core.tool_confirm import (
     create_pending,
     get_pending_for_context,
     pop_pending,
     PendingToolAction,
 )
-from handlers.tools.registry import get_tool
+from conveyor.core.tool_registry import get_tool
 from handlers.tools.tool_policy import _danger_label, _memory_blocked
 
 logger = logging.getLogger("handlers.tools.runner")
@@ -106,7 +106,7 @@ async def _request_confirmation(
         channel=msg.channel,
     )
     if is_outbound_draft:
-        from handlers.tools.confirm import set_pending_ttl
+        from conveyor.core.tool_confirm import set_pending_ttl
         set_pending_ttl(pending.token, cards.expiry_seconds(settings))
         try:
             cards.register(settings, pending)
@@ -129,7 +129,7 @@ async def _request_confirmation(
         )
     except Exception:
         logger.debug("Failed to publish to approval relay", exc_info=True)
-    from conveyor.web.web_push import queue_notification
+    from conveyor.core.web_push import queue_notification
     if not published_to_relay:
         queue_notification(settings, pending.token, "draft" if is_outbound_draft else "approval")
     audit_tool_event(

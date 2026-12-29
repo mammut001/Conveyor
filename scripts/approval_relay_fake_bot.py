@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from conveyor.channels import approval_relay
+from conveyor.web import approval_relay_consumer
 from channel.types import InboundMessage, OutboundPort
 from handlers.tools.confirm import PendingToolAction, create_pending, get_pending
 from conveyor.core.redaction import redact_text
@@ -116,7 +117,7 @@ async def create_and_consume(
 
     tool_runner.run_tool = _stub_run_tool  # type: ignore[assignment]
 
-    consumer = approval_relay.RelayConsumer(
+    consumer = approval_relay_consumer.RelayConsumer(
         settings,
         channel="telegram",
         poll_interval=poll_interval,

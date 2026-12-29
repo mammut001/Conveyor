@@ -20,6 +20,7 @@ from handlers.tools.registry import TOOL_REGISTRY, DangerLevel
 from handlers.tools.runner import _request_confirmation, run_tool
 from personal_tools.registry import PERSONAL_TOOL_REGISTRY, register_personal_tools
 from conveyor.core.redaction import redact_text
+from conveyor.core.tool_text import format_tool_result, parse_tool_arg as _parse_tool_arg
 from runner.chat_client import ChatConfig, ChatError, complete_chat
 from handlers.chat_tool_policy import (  # noqa: F401
     REVERSE_TOOL_MAP,
@@ -34,6 +35,9 @@ from handlers.chat_tool_policy import (  # noqa: F401
     build_tool_schemas,
 )
 
+if TYPE_CHECKING:
+    from conveyor.agents.subagents import ChildTools
+
 logger = logging.getLogger(__name__)
 
 # Appended once the tool step budget runs out, right before the final no-tools call.
@@ -41,16 +45,6 @@ _STEP_BUDGET_EXHAUSTED_NOTE = (
     "工具调用次数已用完，之后不能再调用任何工具。"
     "请现在基于已经获取到的信息直接作答，并明确说明哪些内容无法确认。"
 )
-
-
-def format_tool_result(tool_name: str, raw_res: Any, max_len: int = 4000) -> str:
-    """Format, redact, truncate, and wrap tool result as untrusted XML."""
-    raw_str = redact_text(str(raw_res or ""))
-    truncated = raw_str[:max_len] if len(raw_str) > max_len else raw_str
-    # Any closing-tag spelling ("</ tool-result>", "</tool-result x>") must not end the block.
-    neutralized = re.sub(r"<\s*/\s*tool-result\s*>", "&lt;/tool-result&gt;", truncated, flags=re.IGNORECASE)
-    neutralized = re.sub(r"<\s*/\s*tool-result", "&lt;/tool-result", neutralized, flags=re.IGNORECASE)
-    return f'<tool-result name="{tool_name}" untrusted="true">\n{neutralized}\n</tool-result>'
 
 
 # Condensing replaces the blind cut of an over-long tool result with one extra,
@@ -139,22 +133,24 @@ class ToolLoopResult:
     messages: list[dict] = field(default_factory=list)
 
 
-def _parse_tool_arg(raw_args: Any) -> str:
-    if isinstance(raw_args, dict):
-        val = raw_args.get("arg", "")
-        return str(val) if val is not None else ""
-    if isinstance(raw_args, str):
-        trimmed = raw_args.strip()
-        if not trimmed:
-            return ""
-        try:
-            parsed = json.loads(trimmed)
-            if isinstance(parsed, dict):
-                val = parsed.get("arg", "")
-                return str(val) if val is not None else ""
-        except (json.JSONDecodeError, ValueError):
-            return ""
-    return ""
+def subagent_tools() -> "ChildTools":
+    """This tier's tools and approval policy, for a background sub-agent."""
+    from conveyor.agents.subagents import ChildTools
+    from handlers.chat import chat_key, remember
+    from handlers.tools import runner as tools_runner
+
+    def remember_turn(msg: InboundMessage, settings: Settings, user_text: str, answer: str) -> None:
+        remember(chat_key(msg, settings), user_text, answer,
+                 settings.chat_history_turns, settings=settings)
+
+    return ChildTools(
+        build_schemas=build_tool_schemas,
+        get_spec=_get_tool_spec,
+        is_exposed=is_exposed,
+        run_tool=tools_runner.run_tool,
+        request_confirmation=tools_runner._request_confirmation,
+        remember=remember_turn,
+    )
 
 
 async def _tool_progress(port, msg, placeholder, text: str) -> None:
@@ -446,7 +442,8 @@ async def run_tool_loop(
                 if real_tool_name.startswith("subagent."):
                     from conveyor.agents import subagents
                     raw_res = await subagents.dispatch(settings, real_tool_name, arg,
-                                                       msg=msg, port=port, config=config)
+                                                       msg=msg, port=port, config=config,
+                                                       tools=subagent_tools())
                 elif real_tool_name == "agents.parallel":
                     raw_res = await run_tool(
                         settings,

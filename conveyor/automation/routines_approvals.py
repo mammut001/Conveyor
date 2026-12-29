@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from conveyor.automation.routines_store import _connect, _run_status_for_decision, init_db
+from conveyor.core.routines_store import _connect, _run_status_for_decision, init_db
 from conveyor.core.redaction import truncate
 
 logger = logging.getLogger("conveyor.routines")
@@ -69,7 +69,7 @@ def approval_ttl_seconds(settings: Any) -> int:
 
 def persist_routine_approval(settings: Any, token: str, routine_id: int) -> bool:
     """Extend a routine-generated pending approval's TTL and persist it to SQLite."""
-    from handlers.tools.confirm import set_pending_ttl
+    from conveyor.core.tool_confirm import set_pending_ttl
 
     action = set_pending_ttl(token, approval_ttl_seconds(settings))
     if action is None:
@@ -125,7 +125,7 @@ def update_routine_approval_arg(settings: Any, token: str, new_arg: str) -> bool
 def expire_routine_approvals(settings: Any, now: float | None = None) -> int:
     """Mark persisted routine approvals past their TTL as expired (DB + inbox)."""
     import time as _time
-    from handlers.tools.confirm import pop_pending
+    from conveyor.core.tool_confirm import pop_pending
 
     now_ts = _time.time() if now is None else now
     init_db(settings)
@@ -160,7 +160,7 @@ def expire_routine_approvals(settings: Any, now: float | None = None) -> int:
 
 def restore_routine_approvals(settings: Any, now: float | None = None) -> int:
     """Re-load pending routine approvals into the in-memory store after a restart."""
-    from handlers.tools.confirm import PendingToolAction, restore_pending
+    from conveyor.core.tool_confirm import PendingToolAction, restore_pending
 
     expire_routine_approvals(settings, now=now)
     conn = _connect(settings)

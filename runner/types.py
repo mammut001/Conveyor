@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from conveyor.core.config import Settings, load_settings
 from conveyor.core.env_flags import env_flag
 from conveyor.core.redaction import SECRET_VALUE_PATTERNS, redact_text, safe_json, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 from enum import Enum
 from dataclasses import dataclass, field
@@ -219,6 +219,9 @@ class Job:
     # Stable queue/control-plane id. The runner keeps its existing timestamp
     # id for logs/worktrees; clients correlate through this optional adapter.
     external_id: str | None = None
+    # Set by the queue that owns external_id: writes this job's current state
+    # (its worktree, its refinement chain) back to the queued row.
+    persist_queue_binding: Callable[["Job"], None] | None = field(default=None, repr=False, compare=False)
     worktree_created: bool = False
     # True only when the operator approved this destructive task through the
     # approval step (handlers/tools/executors.py). Never derived from prompt text.

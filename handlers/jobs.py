@@ -325,9 +325,9 @@ async def _execute_codex_job(
             return
     # Each lane has its own runner, so jobs of different agents can overlap
     # and "the current job" means this conversation's.
-    from conveyor.core.job_lanes import runner_for_chat
+    from conveyor.agents.agent_lanes import runner_for_chat
     runner = runner_for_chat(runner, getattr(runner, "settings", None), msg.channel, msg.chat_id)
-    from handlers.session import build_context_prompt
+    from conveyor.agents.chat_session import build_context_prompt
     from conveyor.agents.agents import instructions_for_chat, profile_block, workspace_for_chat
     ctx_prompt = (
         profile_block(*instructions_for_chat(runner.settings, msg.channel, msg.chat_id))
@@ -337,7 +337,7 @@ async def _execute_codex_job(
 
     if queue_job_id:
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 runner.settings, "assistant.started", queue_job_id, {},
                 session_id=msg.chat_id,
@@ -423,7 +423,7 @@ class RecoveredOutboundPort:
         """Send without the live channel: the Feishu bot runs in another process."""
         app_id = getattr(self.settings, "lark_app_id", "")
         app_secret = getattr(self.settings, "lark_app_secret", "")
-        from conveyor.channels import feishu_text_api
+        from conveyor.core import feishu_text_api
         loop = asyncio.get_running_loop()
         if card is not None:
             return await loop.run_in_executor(

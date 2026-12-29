@@ -115,8 +115,9 @@ The default is OFF, independently of `CONVEYOR_SUBAGENTS_ENABLED`.
 `CONVEYOR_SUBAGENTS_MAX_STEPS=3`, `CONVEYOR_SUBAGENTS_MAX_TOKENS=1800`, and
 `CONVEYOR_SUBAGENTS_TIMEOUT_SECONDS=90` bound each child. Model generation
 tokens are bounded; prompt/input tokens are separately restricted by short goals
-and capped tool outputs. At startup, previously queued/running rows are marked
-`interrupted` rather than restarted. Parent `/cancel` or `/chat_clear` cancels children.
+and capped tool outputs. At startup, queued/running rows left by a process that
+is gone (or older than 15 minutes) are marked `interrupted` rather than
+restarted; children of another live process are left alone. Parent `/cancel` or `/chat_clear` cancels children.
 
 Children receive only an explicitly chosen subset of the parent's exposed tools.
 Their model cannot spawn another child. READs use the parent's durable egress

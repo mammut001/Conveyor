@@ -7,7 +7,7 @@ from pathlib import Path
 
 from runner.types import Job, JobRecord
 from conveyor.core.redaction import redact_text, truncate
-from scripts.job_metadata import job_sort_time, load_job_metadata, metadata_text
+from conveyor.core.job_metadata import job_sort_time, load_job_metadata, metadata_text
 
 MEMORY_FILENAME = "MEMORY.md"
 

@@ -8,6 +8,7 @@ from typing import Any, Callable
 from conveyor.agents import agent_supervisor as ags
 from conveyor.core.redaction import redact_text, truncate
 
+from . import projects
 from .common import (
     is_enabled,
 )
@@ -20,6 +21,16 @@ log = logging.getLogger("conveyor.supervisor_service")
 # ---------------------------------------------------------------------------
 # Owned Asyncio Worker Manager on WebConsoleServer's loop
 # ---------------------------------------------------------------------------
+
+def _remove_stale_project_markers(settings: Any) -> None:
+    """Files an interrupted project creation left behind. A failure never stops recovery."""
+    try:
+        removed = projects.clear_stale_project_create_markers(settings)
+        if removed > 0:
+            log.info("removed %d stale project-create marker(s)", removed)
+    except Exception:
+        log.debug("stale project marker cleanup failed", exc_info=True)
+
 
 class SupervisorWorkerManager:
     """Owns at most one durable queue consumer on a `WebConsoleServer`'s event loop.
@@ -125,6 +136,7 @@ class SupervisorWorkerManager:
             self._recovered_once = True
             try:
                 if self._settings is not None and is_enabled(self._settings):
+                    _remove_stale_project_markers(self._settings)
                     ags.recover_on_startup(self._settings)
                     from conveyor.agents.supervisor_goals import recover_on_startup as recover_goals_on_startup
 

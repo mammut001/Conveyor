@@ -101,7 +101,7 @@ AGY read roles use a session-scoped permission deny profile; these tool permissi
 
 ## 执行者池 / pool executor
 
-`pool` is a Supervisor executor that chooses a worker from the 执行者 pool (`conveyor/agents/workers.py`) for each role call. It does not run an agent of its own. It hands the call to the matching Supervisor adapter, so that adapter's read-only and sandbox rules still apply.
+`pool` is a Supervisor executor that chooses a worker from the 执行者 pool (`conveyor/core/workers.py`) for each role call. It does not run an agent of its own. It hands the call to the matching Supervisor adapter, so that adapter's read-only and sandbox rules still apply.
 
 ### Selecting it
 
@@ -127,7 +127,7 @@ AGY read roles use a session-scoped permission deny profile; these tool permissi
 - Each attempt is a separate execution record with its own executor and model. The web console shows a switch note between a failed attempt and the next one.
 - CLI workers (`claude-code`, `agy`, `cmd`) run with their own saved model (`/api/workers/<id>/model`). Pi resolves its provider and model via `resolve_pi_provider` (`CONVEYOR_PI_*` > saved 模型设置 > chat-model bridge > Pi default), so a pool worker model is never passed to Pi. The Supervisor role model is never passed to pool workers.
 - Cooling is shared with the chat pool (`runner/pooled.py`). If every candidate hits a quota, the error starts with "执行者池里的执行者额度都用完了：".
-- Usage readers live in `conveyor/agents/worker_usage.py`. Antigravity usage needs a running local Antigravity language server; without one, the pool relies on quota errors alone. See also the [worker pool notes](workers.md).
+- Usage readers live in `conveyor/core/worker_usage.py`. Antigravity usage needs a running local Antigravity language server; without one, the pool relies on quota errors alone. See also the [worker pool notes](workers.md).
 - `scripts/supervisor_pool_smoke.py` runs the real flow with fake `claude`, `agy` and `pi` binaries and stubbed detection.
 
 ## Host Validation Commands (`CONVEYOR_AGENT_SUPERVISOR_VALIDATION_COMMANDS_JSON`)

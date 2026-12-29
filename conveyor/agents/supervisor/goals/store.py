@@ -10,13 +10,15 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable
 
-from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.service import common as service_common
 from conveyor.core.redaction import redact_text, truncate
 
 from .constants import (
     EVAL_STALE_SECONDS,
     GOAL_MODE_OUTCOME,
     MAX_REASON_CHARS,
+    MAX_TITLE_CHARS,
+    TITLE_ELLIPSIS,
 )
 
 log = logging.getLogger("conveyor.supervisor_goals")
@@ -25,8 +27,8 @@ _SCHEMA_INIT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[tuple[str, int, int]] = set()
 _REPLY_LOCKS_GUARD = threading.Lock()
 _REPLY_LOCKS: dict[str, threading.Lock] = {}
-_GOAL_INFLIGHT_STATES = svc._INFLIGHT_STATES | frozenset({"pending_dispatch"})
-_GOAL_ACTIVE_TASK_STATES = svc._ACTIVE_WORKTREE_STATES | frozenset({"pending_dispatch"})
+_GOAL_INFLIGHT_STATES = service_common._INFLIGHT_STATES | frozenset({"pending_dispatch"})
+_GOAL_ACTIVE_TASK_STATES = service_common._ACTIVE_WORKTREE_STATES | frozenset({"pending_dispatch"})
 
 
 def _goal_reply_lock(goal_id: str) -> threading.Lock:
@@ -154,9 +156,9 @@ def _deadline_passed(goal: dict[str, Any], *, at: datetime | None = None) -> boo
     return now_dt >= deadline_dt
 
 
-def _service_error(status: int | HTTPStatus, message: str, *, code: str | None = None) -> svc.SupervisorServiceError:
+def _service_error(status: int | HTTPStatus, message: str, *, code: str | None = None) -> service_common.SupervisorServiceError:
     """HTTP-mappable error in the exact same JSON shape as every other supervisor route."""
-    return svc.SupervisorServiceError(status, message, code=code)
+    return service_common.SupervisorServiceError(status, message, code=code)
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +500,18 @@ def _claim_iteration(settings: Any, goal_id: str, n: int) -> bool:
         conn.close()
 
 
+def _display_title(text: str) -> str:
+    """One-line title: whitespace collapsed, cut at `MAX_TITLE_CHARS` with 「…」.
+
+    Never the `...[truncated]` marker from `truncate()` (an 81-character single-line
+    outcome used to collapse into nothing but that marker).
+    """
+    collapsed = " ".join(redact_text(str(text or "")).split())
+    if len(collapsed) > MAX_TITLE_CHARS:
+        return collapsed[:MAX_TITLE_CHARS] + TITLE_ELLIPSIS
+    return collapsed
+
+
 def _record_decision(
     settings: Any,
     goal_id: str,
@@ -509,7 +523,6 @@ def _record_decision(
     passed: bool = False,
     round_title: str = "",
 ) -> None:
-    from .inputs import _display_title
     conn = _connect(settings)
     try:
         conn.execute("BEGIN IMMEDIATE")

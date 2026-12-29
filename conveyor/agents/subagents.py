@@ -8,30 +8,44 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
-from pathlib import Path
-import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
-from handlers.tools.registry import DangerLevel, ToolSpec
+from conveyor.core.tool_registry import DangerLevel, ToolSpec
 from conveyor.core.env_flags import is_true
 from conveyor.core.redaction import redact_text
+from conveyor.core.subagent_records import _connect, reconcile
+from conveyor.core.tool_text import format_tool_result, func_to_tool_name, parse_tool_arg
 from runner.chat_client import complete_chat, config_from_settings
 
 log = logging.getLogger("subagents")
 _DEPTH = contextvars.ContextVar("background_subagent_depth", default=0)
 _LOCK = threading.RLock()
 _RUNNING: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task, tuple[str, str, str]]] = {}
-_READY: set[str] = set()
 _KILLED = False
 NAMES = ("subagent.spawn", "subagent.status", "subagent.cancel", "subagent.result")
 _TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted", "approval_required"}
+
+
+@dataclass(frozen=True)
+class ChildTools:
+    """The chat tier's tools and approval policy, handed in by the chat tier.
+
+    There is no default: a child without them must fail, not run unchecked.
+    """
+
+    build_schemas: Callable[..., list[dict]]
+    get_spec: Callable[[str, Any], Any]
+    is_exposed: Callable[[str, Any, Any], bool]
+    run_tool: Callable[..., Awaitable[Any]]
+    request_confirmation: Callable[..., Awaitable[Any]]
+    remember: Callable[[Any, Any, str, str], None]
 
 
 def enabled(settings: Any) -> bool:
@@ -52,37 +66,6 @@ def _limit(settings: Any, key: str, default: int, low: int, high: int) -> int:
         return max(low, min(high, int(value)))
     except (ValueError, TypeError):
         return default
-
-
-def _path(settings: Any) -> Path:
-    return Path(settings.codex_memory_root) / "subagents.db"
-
-
-def _connect(settings: Any) -> sqlite3.Connection:
-    path = _path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(str(path), timeout=3)
-    os.chmod(path, 0o600)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA busy_timeout=3000")
-    db.execute("""CREATE TABLE IF NOT EXISTS children (
-        id TEXT PRIMARY KEY, parent TEXT NOT NULL, operator TEXT NOT NULL,
-        channel TEXT NOT NULL, chat_id TEXT NOT NULL, goal TEXT NOT NULL,
-        status TEXT NOT NULL, created_at REAL NOT NULL, started_at REAL,
-        finished_at REAL, result_summary TEXT NOT NULL DEFAULT '')""")
-    return db
-
-
-def reconcile(settings: Any, *, force: bool = False) -> None:
-    """Once per DB in this process, abandon work lost across a restart."""
-    path = str(_path(settings).resolve())
-    with _LOCK:
-        if path in _READY and not force:
-            return
-        with _connect(settings) as db:
-            db.execute("UPDATE children SET status='interrupted', finished_at=? "
-                       "WHERE status IN ('queued','running')", (time.time(),))
-        _READY.add(path)
 
 
 def _save(settings: Any, identifier: str, **values: Any) -> None:
@@ -172,22 +155,22 @@ def _owner(msg: Any) -> tuple[str, str, str]:
     return (msg.operator_id, msg.channel, msg.chat_id)
 
 
-def _parent_tools(settings: Any, msg: Any) -> dict[str, dict]:
-    from handlers.chat_tools import build_tool_schemas, func_to_tool_name
+def _parent_tools(settings: Any, msg: Any, tools: ChildTools) -> dict[str, dict]:
     from personal_tools.long_term_memory import allowed_for
     from conveyor.agents import agent_context
     scope = (dict(operator_id=msg.operator_id, channel=msg.channel, chat_id=msg.chat_id)
              if agent_context.enabled(settings) else {})
     return {
         func_to_tool_name(s["function"]["name"]): s
-        for s in build_tool_schemas(
+        for s in tools.build_schemas(
             settings, memory_allowed=allowed_for(settings, msg), **scope)
         if not func_to_tool_name(s["function"]["name"]).startswith(("agents.", "subagent."))
     }
 
 
 async def spawn(settings: Any, *, goal: str, tools_subset: list[str], msg: Any,
-                port: Any, config: Any = None, parent_tools: dict[str, dict] | None = None) -> dict:
+                port: Any, tools: ChildTools, config: Any = None,
+                parent_tools: dict[str, dict] | None = None) -> dict:
     if not enabled(settings):
         raise ValueError("background subagents disabled")
     if in_child():
@@ -198,7 +181,7 @@ async def spawn(settings: Any, *, goal: str, tools_subset: list[str], msg: Any,
             any(not isinstance(t, str) for t in tools_subset) or
             len(set(tools_subset)) != len(tools_subset)):
         raise ValueError("tools_subset must contain at most 50 unique tool names")
-    parent_tools = _parent_tools(settings, msg) if parent_tools is None else parent_tools
+    parent_tools = _parent_tools(settings, msg, tools) if parent_tools is None else parent_tools
     if not set(tools_subset).issubset(parent_tools):
         raise ValueError("child tools must be a subset of the parent's exposed tools")
     if config is None:
@@ -213,12 +196,12 @@ async def spawn(settings: Any, *, goal: str, tools_subset: list[str], msg: Any,
         if len(_RUNNING) >= _limit(settings, "background_subagents_max", 3, 1, 32):
             raise ValueError("subagent concurrency cap reached")
         with _connect(settings) as db:
-            db.execute("INSERT INTO children (id,parent,operator,channel,chat_id,goal,status,created_at)"
-                       " VALUES (?,?,?,?,?,?,?,?)",
-                       (identifier, parent, *owner, goal.strip(), "queued", time.time()))
+            db.execute("INSERT INTO children (id,parent,operator,channel,chat_id,goal,status,created_at,owner_pid)"
+                       " VALUES (?,?,?,?,?,?,?,?,?)",
+                       (identifier, parent, *owner, goal.strip(), "queued", time.time(), os.getpid()))
         loop = asyncio.get_running_loop()
         task = loop.create_task(_run_child(settings, identifier, goal.strip(), tools_subset,
-                                           [parent_tools[t] for t in tools_subset], msg, port, config))
+                                           [parent_tools[t] for t in tools_subset], msg, port, config, tools))
         _RUNNING[identifier] = (loop, task, owner)
         task.add_done_callback(lambda _t, i=identifier: _forget(i))
         parent_task = asyncio.current_task()
@@ -246,9 +229,8 @@ def _arg(raw: Any) -> dict:
 
 
 async def _run_child(settings: Any, identifier: str, goal: str, names: list[str],
-                     schemas: list[dict], msg: Any, port: Any, config: Any) -> None:
-    from handlers.chat_tools import _get_tool_spec, _parse_tool_arg, format_tool_result, is_exposed
-    from handlers.tools.runner import _request_confirmation, run_tool
+                     schemas: list[dict], msg: Any, port: Any, config: Any,
+                     tools: ChildTools) -> None:
     from conveyor.browser import egress_taint
     token = _DEPTH.set(1)
     outcome, summary = "completed", ""
@@ -294,14 +276,14 @@ async def _run_child(settings: Any, identifier: str, goal: str, names: list[str]
                         raise asyncio.CancelledError()
                     fn = (call.get("function") or {})
                     name = fn.get("name", "").replace("__", ".")
-                    spec = _get_tool_spec(name, settings)
+                    spec = tools.get_spec(name, settings)
                     if (name not in allowed or name.startswith(("subagent.", "agents.")) or
-                            not is_exposed(name, spec, settings) or spec is None):
+                            not tools.is_exposed(name, spec, settings) or spec is None):
                         response = "denied: child tool not in parent's exposed subset"
                     else:
                         raw = _arg(fn.get("arguments") or {})
                         arg = (json.dumps(raw, ensure_ascii=False) if name.startswith("mcp.")
-                               else _parse_tool_arg(raw))
+                               else parse_tool_arg(raw))
                         danger = spec.danger
                         tainted_outbound = egress_taint.requires_approval(
                             settings, name, operator_id=msg.operator_id,
@@ -309,7 +291,7 @@ async def _run_child(settings: Any, identifier: str, goal: str, names: list[str]
                         if danger != DangerLevel.READ or tainted_outbound:
                             if not getattr(settings, "approval_inbox_enabled", False):
                                 return "Approval Inbox is required; child write/outbound action blocked"
-                            await _request_confirmation(msg, port, settings, name, arg)
+                            await tools.request_confirmation(msg, port, settings, name, arg)
                             return "Approval requested for " + name + "; action not executed"
                         if name in ("browser.read_webpage", "browser.browse_site"):
                             from personal_tools.browser_read import approval_required as read_approval
@@ -318,9 +300,9 @@ async def _run_child(settings: Any, identifier: str, goal: str, names: list[str]
                             if check(settings, arg, msg.operator_id):
                                 if not getattr(settings, "approval_inbox_enabled", False):
                                     return "Approval Inbox required for browser access; blocked"
-                                await _request_confirmation(msg, port, settings, name, arg)
+                                await tools.request_confirmation(msg, port, settings, name, arg)
                                 return "Approval requested for browser access; not executed"
-                        response = await run_tool(
+                        response = await tools.run_tool(
                             settings, name, arg, operator_id=msg.operator_id,
                             channel=msg.channel, chat_id=msg.chat_id)
                     messages.append({"role": "tool", "tool_call_id":call.get("id", ""),
@@ -364,24 +346,21 @@ async def _run_child(settings: Any, identifier: str, goal: str, names: list[str]
             note = f"🧩 Subagent {identifier[:8]} ({outcome}): {summary[:900]}"
             # Send a new message; WebChatPort persists it even when SSE closed.
             await asyncio.wait_for(port.send_new(msg, note), timeout=5)
-            from handlers.chat import chat_key, remember
-            from handlers.chat_tools import format_tool_result
-            remember(chat_key(msg, settings), f"[Background child {identifier} finished; untrusted result]",
-                     format_tool_result("subagent.result", note, max_len=1000),
-                     settings.chat_history_turns, settings=settings)
+            tools.remember(msg, settings, f"[Background child {identifier} finished; untrusted result]",
+                           format_tool_result("subagent.result", note, max_len=1000))
         except Exception:
             log.exception("Cannot deliver subagent %s completion", identifier)
 
 
 async def dispatch(settings: Any, name: str, raw: Any, *, msg: Any, port: Any,
-                   config: Any = None) -> str:
+                   tools: ChildTools, config: Any = None) -> str:
     if name not in NAMES or not enabled(settings) or in_child():
         return "subagent tool disabled"
     try:
         data = _arg(raw)
         if name == "subagent.spawn":
             res = await spawn(settings, goal=data.get("goal"), tools_subset=data.get("tools_subset", []),
-                              msg=msg, port=port, config=config)
+                              msg=msg, port=port, tools=tools, config=config)
         else:
             identifier = data.get("id", "")
             if not isinstance(identifier, str) or len(identifier) != 32:

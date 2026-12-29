@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event
+from conveyor.core.agent_events import emit_event
+from conveyor.core.pi_binary import resolve_pi_bin
 from conveyor.core.redaction import redact_text, truncate
 from runner.core import CodexRunner
 from runner.delete_guard import make_guard_dir, prepend_guard_to_path
@@ -44,7 +45,7 @@ from runner.pi_child_env import (
     write_pi_isolated_config,
     write_pi_provider_config,
 )
-from runner.pi_models import (
+from conveyor.core.pi_models import (
     PI_BUILTIN_PROVIDERS,
     PI_BUILTIN_PROVIDER_SNAPSHOT,
     PI_PROVIDER_KEY_ENV,
@@ -62,7 +63,7 @@ from runner.pi_models import (
     pi_wire_api_name,
     sanitize_pi_provider_id,
 )
-from runner.pi_provider import (
+from conveyor.core.pi_provider import (
     PI_CHAT_BRIDGE_KEY_ENV,
     PI_CHAT_BRIDGE_PROVIDER,
     PiProviderSelection,
@@ -120,7 +121,6 @@ _COMMAND_PREFIXES = frozenset({"sudo", "time", "nice", "nohup", "xargs", "env", 
 _ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _LS_RECURSIVE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _declared_timeout(args: Any) -> float | None:
@@ -217,22 +217,6 @@ def _tool_time_limit(job: Job, tool_name: str, args: Any) -> float:
     ):
         return TOOL_LIMIT_SEARCH_SECONDS
     return TOOL_LIMIT_DEFAULT_SECONDS
-
-
-def vendored_pi_bin() -> Path:
-    """Path of the Pi binary installed by scripts/install_pi.sh (may not exist)."""
-    return _REPO_ROOT / "vendor" / "pi" / "node_modules" / ".bin" / "pi"
-
-
-def resolve_pi_bin(settings: Any) -> str:
-    """CONVEYOR_PI_BIN > settings.pi_bin > vendored binary > `pi` on PATH."""
-    explicit = str(os.getenv("CONVEYOR_PI_BIN") or getattr(settings, "pi_bin", "") or "").strip()
-    if explicit:
-        return explicit
-    vendored = vendored_pi_bin()
-    if vendored.is_file():
-        return str(vendored)
-    return "pi"
 
 
 @dataclass(frozen=True)

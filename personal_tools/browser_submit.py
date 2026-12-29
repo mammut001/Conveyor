@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from handlers.tools.confirm import create_pending
+from conveyor.core.tool_confirm import create_pending
 from personal_tools.base import ToolResult
 from personal_tools.browser_read import (
     _db, _operator_key, _requested_url, approval_required as path_approval_required,
@@ -103,7 +103,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
             published=approval_relay.publish(settings,pending,summary=visible,
                                              danger="write",source="chat")
             if getattr(settings,"approval_relay_enabled",False) and not published:
-                from handlers.tools.confirm import pop_pending
+                from conveyor.core.tool_confirm import pop_pending
                 pop_pending(pending.token)
                 advance(settings,token,"pending","denied")
                 raise ExternalPolicyDenied("g3_relay_unavailable")
@@ -116,7 +116,7 @@ async def prepare(settings,arg,*,operator_id,channel="web",chat_id="",**_kwargs)
         if channel == "telegram":
             from conveyor.browser.browser_g3_notifications import origin_telegram
             if not await origin_telegram(settings,pending,visible):
-                from handlers.tools.confirm import pop_pending
+                from conveyor.core.tool_confirm import pop_pending
                 pop_pending(pending.token)
                 approval_relay.mark_local(settings,pending.token,"cancelled")
                 advance(settings,token,"pending","denied")

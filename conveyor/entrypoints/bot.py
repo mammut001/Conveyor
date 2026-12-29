@@ -192,7 +192,7 @@ async def goal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/goal <objective> | status | stop — unattended iterate-and-verify loop (goal_loop)."""
     if not await _guard(update):
         return
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
     message = update.effective_message
     command = goal_loop.parse_goal_command(message.text if message else "")
     if command is None:
@@ -206,7 +206,7 @@ async def goal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def _telegram_goal_driver(inbound: InboundMessage, bot):
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
     from channel.telegram import TelegramChatOutbound
 
     def port_factory(_prompt: str):
@@ -219,7 +219,7 @@ def _telegram_goal_driver(inbound: InboundMessage, bot):
 
 
 def _resume_telegram_goals(application: Application) -> None:
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
 
     def driver_for(state):
         ctx = state.ctx or {}
@@ -446,7 +446,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
         chat = update.effective_chat
         chat_id = str(getattr(chat, "id", "") or "")
-        from handlers.tools.audit import audit_tool_event
+        from conveyor.core.tool_audit import audit_tool_event
         audit_tool_event(
             settings,
             operator_id=user_id,
@@ -465,6 +465,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     from conveyor.channels import approval_relay
+    from conveyor.web.approval_relay_consumer import lane_busy_text
     data = query.data or ""
     parts = data.split(":")
     if len(parts) != 3 or parts[0] != "relay" or parts[1] not in ("approve", "reject"):
@@ -475,7 +476,7 @@ async def relay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     approve = (action == "approve")
 
     row = approval_relay.get_relay_row(settings, token) or {}
-    busy = approval_relay.lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
+    busy = lane_busy_text(settings, row.get("tool_name") or "") if approve else ""
     if busy:
         await query.answer(busy, show_alert=True)
         return
@@ -825,13 +826,13 @@ async def post_init(application: Application) -> None:
     )
     if getattr(settings, "approval_relay_enabled", False):
         try:
-            from conveyor.channels import approval_relay
             from channel.telegram import TelegramChatOutbound
+            from conveyor.web.approval_relay_consumer import RelayConsumer
 
             def make_tg_port(chat_id: str):
                 return TelegramChatOutbound(application.bot, chat_id=chat_id)
 
-            consumer = approval_relay.RelayConsumer(settings, channel="telegram", port_factory=make_tg_port)
+            consumer = RelayConsumer(settings, channel="telegram", port_factory=make_tg_port)
             application.bot_data["approval_relay_consumer"] = consumer
             consumer.start()
         except Exception:

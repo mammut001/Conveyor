@@ -23,7 +23,7 @@ from .snapshot import (
 from .store import (
     _canonical_path,
 )
-from .tasks import (
+from .task_reads import (
     task_cancelled,
 )
 from . import spawn

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event
+from conveyor.core.agent_events import emit_event
 from conveyor.core.action_result import action_ok
 from conveyor.core.redaction import redact_text, truncate
 
@@ -59,7 +59,7 @@ class ApprovalsMixin:
             self.settings, "approval.required", job_id,
             {"approval_id": approval_id, "action": action, "expires_in_seconds": 300},
         )
-        from conveyor.web.web_push import queue_notification
+        from conveyor.core.web_push import queue_notification
         queue_notification(self.settings, approval_id)
         return {"id": approval_id, "job_id": job_id, "action": action, "status": "pending", "event_id": event.event_id}
 
@@ -83,7 +83,7 @@ class ApprovalsMixin:
         finally:
             connection.close()
 
-        from handlers.tools.confirm import list_pending, _CONFIRM_TTL_SECONDS
+        from conveyor.core.tool_confirm import list_pending, _CONFIRM_TTL_SECONDS
         from handlers.tools.registry import get_tool
         from personal_tools.registry import get_personal_tool
         from conveyor.core.transcript_store import session_identity

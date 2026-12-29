@@ -150,7 +150,7 @@ async def maybe_handle(msg: Any, port: Any, settings: Any, text: str) -> bool:
     if not handled:
         return False
     await _render_card(msg, port, settings, session_id, reply_text, card)
-    from handlers.session import record_side_turn
+    from conveyor.agents.chat_session import record_side_turn
 
     record_side_turn(
         settings,

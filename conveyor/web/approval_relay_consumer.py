@@ -6,56 +6,24 @@ import logging
 from typing import Any, Callable
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import (
+from conveyor.core.tool_confirm import (
     PendingToolAction,
     get_pending,
     list_pending,
 )
-from conveyor.channels.approval_relay_db import is_relay_enabled
+from conveyor.channels import approval_relay as relay
+from conveyor.channels.prefixed_port import PrefixedOutboundPort
+from conveyor.core.approval_relay_db import is_relay_enabled
 
 logger = logging.getLogger("conveyor.approval_relay")
 
-# -----------------------------------------------------------------------------
-# Outbound Port Wrapper & Relay Consumer
-# -----------------------------------------------------------------------------
 
-class PrefixedOutboundPort(OutboundPort):
-    supports_inline_buttons = False
-    supports_attachments = False
-
-    def __init__(self, inner: OutboundPort, prefix: str) -> None:
-        self._inner = inner
-        self._prefix = prefix
-        self.supports_inline_buttons = getattr(inner, "supports_inline_buttons", False)
-        self.supports_attachments = getattr(inner, "supports_attachments", False)
-        self.handles_transcript_directly = getattr(inner, "handles_transcript_directly", False)
-
-    def _prefix_text(self, text: str) -> str:
-        return f"{self._prefix}\n\n{text}" if text else self._prefix
-
-    async def reply(self, msg: InboundMessage, text: str) -> str | None:
-        # Leave placeholder replies unprefixed so ports like WebChatPort still
-        # recognise them as placeholders instead of final answers.
-        out = text if text in ("⏳ 收到，处理中...", "⏳ 收到, 处理中...", "💭 …") else self._prefix_text(text)
-        return await self._inner.reply(msg, out)
-
-    async def send_new(self, msg: InboundMessage, text: str) -> str | None:
-        return await self._inner.send_new(msg, self._prefix_text(text))
-
-    async def edit_progress(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
-        return await self._inner.edit_progress(msg, placeholder_id, self._prefix_text(text))
-
-    async def deliver_final(self, msg: InboundMessage, placeholder_id: str, text: str) -> bool:
-        return await self._inner.deliver_final(msg, placeholder_id, self._prefix_text(text))
-
-    async def send_failure(self, msg: InboundMessage, text: str) -> str | None:
-        return await self._inner.send_failure(msg, self._prefix_text(text))
-
-    async def note_queued(self, msg: InboundMessage, text: str) -> None:
-        return await self._inner.note_queued(msg, self._prefix_text(text))
-
-    async def reply_with_buttons(self, msg: InboundMessage, text: str, buttons: list[list[dict]]) -> str | None:
-        return await self._inner.reply_with_buttons(msg, self._prefix_text(text), buttons)
+def lane_busy_text(settings: Any, tool_name: str) -> str:
+    """Busy text when approving tool_name now would find the Pi lane taken, else ''."""
+    if tool_name != "pi.destructive_task":
+        return ""
+    from handlers.tools.executors import PI_LANE_BUSY_TEXT, pi_lane_busy
+    return PI_LANE_BUSY_TEXT if pi_lane_busy(settings) else ""
 
 
 class RelayConsumer:
@@ -71,7 +39,6 @@ class RelayConsumer:
         port_factory: Callable[[str], OutboundPort] | None = None,
         get_local_pending_fn: Callable[[], list[PendingToolAction]] | None = None,
     ) -> None:
-        from conveyor.channels import approval_relay as relay
         self.settings = settings
         self.channel = channel
         self.instance_id = instance_id or relay.INSTANCE_ID
@@ -89,7 +56,6 @@ class RelayConsumer:
         return {a.token: a for a in actions}
 
     async def poll_once(self) -> int:
-        from conveyor.channels import approval_relay as relay
         if not is_relay_enabled(self.settings):
             return 0
         local_map = self._get_local_actions()
@@ -141,12 +107,12 @@ class RelayConsumer:
                     if self.port_factory:
                         raw_port = self.port_factory(action.chat_id)
                     else:
-                        from conveyor.web.web_chat import CollectingPort
+                        from conveyor.core.collecting_port import CollectingPort
                         raw_port = CollectingPort()
                     prefixed_port = PrefixedOutboundPort(raw_port, prefix)
                     if approve:
                         # The "已在… 批准" prefix would contradict a busy-lane answer.
-                        busy = relay.lane_busy_text(self.settings, action.tool_name)
+                        busy = lane_busy_text(self.settings, action.tool_name)
                         if busy:
                             relay.release_claim(self.settings, token, row["claimed_at"])
                             await raw_port.reply(msg, busy)

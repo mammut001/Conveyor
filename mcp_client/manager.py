@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from conveyor.core.config import Settings
-from handlers.tools.registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 from mcp_client.client import execute_call_tool, execute_list_tools, MCPClientError
 from mcp_client.config import (
     clean_target,
@@ -386,12 +386,14 @@ class MCPManager:
 
         return None
 
-    def get_exposed_schemas(self, settings: Settings) -> list[dict[str, Any]]:
-        """Build OpenAI function schemas for all exposed MCP tools across enabled servers."""
+    def get_exposed_schemas(self, settings: Settings, func_names: dict[str, str]) -> list[dict[str, Any]]:
+        """Build OpenAI function schemas for all exposed MCP tools across enabled servers.
+
+        ``func_names`` maps function names to tool names. Names already in it are
+        taken; the MCP tools that are exposed are added to it.
+        """
         if not getattr(settings, "mcp_enabled", False):
             return []
-
-        from handlers.chat_tools import REVERSE_TOOL_MAP
 
         cfg_path = _resolve_config_path(settings)
         servers, _ = load_mcp_servers(cfg_path)
@@ -421,14 +423,14 @@ class MCPManager:
                     )
                     continue
 
-                if func_name in REVERSE_TOOL_MAP and REVERSE_TOOL_MAP[func_name] != tool.name:
+                if func_name in func_names and func_names[func_name] != tool.name:
                     logger.warning(
                         "Collision mapping function name '%s' for tool %s (already mapped to %s)",
-                        func_name, tool.name, REVERSE_TOOL_MAP[func_name],
+                        func_name, tool.name, func_names[func_name],
                     )
                     continue
 
-                REVERSE_TOOL_MAP[func_name] = tool.name
+                func_names[func_name] = tool.name
 
                 schema_raw = tool.input_schema
                 if isinstance(schema_raw, dict) and schema_raw.get("type") == "object":

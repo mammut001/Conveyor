@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from conveyor.agents import agents
+from conveyor.agents import agent_lanes
 from conveyor.core import job_lanes
 from conveyor.agents.agents import AgentStore
 from channel.types import InboundMessage
@@ -59,32 +60,32 @@ class Case(unittest.TestCase):
 
 class LaneTests(Case):
     def test_only_agents_with_their_own_folder_get_a_lane(self) -> None:
-        lane = lambda agent, channel="web": job_lanes.lane_for_chat(  # noqa: E731
+        lane = lambda agent, channel="web": agent_lanes.lane_for_chat(  # noqa: E731
             self.settings, channel, agents.chat_id_for(agent["id"]) if agent else "42")
         self.assertEqual(lane(self.a), self.a["id"])
         self.assertEqual(lane(self.b), self.b["id"])
         self.assertEqual(lane(self.plain), "default")           # shares the configured workspace
         self.assertEqual(lane(None, "telegram"), "default")
         one = _settings(self.root, agent_parallel_jobs=1)
-        self.assertEqual(job_lanes.lane_for_chat(one, "web", agents.chat_id_for(self.a["id"])), "default")
+        self.assertEqual(agent_lanes.lane_for_chat(one, "web", agents.chat_id_for(self.a["id"])), "default")
 
     def test_each_lane_has_its_own_runner(self) -> None:
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
         self.assertIsNot(mine, self.runner)
         self.assertEqual((mine.lane, self.runner.lane), (self.a["id"], "default"))
-        self.assertIs(job_lanes.runner_for_lane(self.runner, self.a["id"]), mine)       # stable
-        self.assertIs(job_lanes.runner_for_lane(mine, "default"), self.runner)           # from any lane
-        self.assertIs(job_lanes.runner_for_lane(mine, self.b["id"]), job_lanes.runner_for_lane(self.runner, self.b["id"]))
+        self.assertIs(agent_lanes.runner_for_lane(self.runner, self.a["id"]), mine)       # stable
+        self.assertIs(agent_lanes.runner_for_lane(mine, "default"), self.runner)           # from any lane
+        self.assertIs(agent_lanes.runner_for_lane(mine, self.b["id"]), agent_lanes.runner_for_lane(self.runner, self.b["id"]))
         self.assertEqual(set(job_lanes.lane_runners(mine)), {"default", self.a["id"], self.b["id"]})
 
     def test_a_test_double_stays_in_one_lane(self) -> None:
         double = mock.Mock()
-        self.assertIs(job_lanes.runner_for_lane(double, "default"), double)
-        self.assertIs(job_lanes.runner_for_lane(double, "x1"), double)
-        self.assertIs(job_lanes.runner_for_chat(double, mock.Mock(), "web", "agent-x1"), double)
+        self.assertIs(agent_lanes.runner_for_lane(double, "default"), double)
+        self.assertIs(agent_lanes.runner_for_lane(double, "x1"), double)
+        self.assertIs(agent_lanes.runner_for_chat(double, mock.Mock(), "web", "agent-x1"), double)
 
     def test_running_job_is_found_on_its_lane(self) -> None:
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
         mine.current_job = mock.Mock(external_id="q7")
         self.assertIs(job_lanes.runner_of_job(self.runner, "q7"), mine)
         self.assertIsNone(job_lanes.runner_of_job(self.runner, "q8"))
@@ -251,8 +252,8 @@ class RecordTests(Case):
     def test_each_runner_sees_its_own_lanes_jobs_as_last_and_running(self) -> None:
         self.write("20260101-000001-aaaaaaaa", None)                       # written before lanes existed
         self.write("20260101-000002-bbbbbbbb", self.a["id"], state="running")
-        mine = job_lanes.runner_for_lane(self.runner, self.a["id"])
-        other = job_lanes.runner_for_lane(self.runner, self.b["id"])
+        mine = agent_lanes.runner_for_lane(self.runner, self.a["id"])
+        other = agent_lanes.runner_for_lane(self.runner, self.b["id"])
         self.assertEqual([r.id for r in mine.job_records(10, lane=mine.lane)], ["20260101-000002-bbbbbbbb"])
         self.assertEqual([r.id for r in self.runner.job_records(10, lane="default")], ["20260101-000001-aaaaaaaa"])
         self.assertEqual(other.job_records(10, lane=other.lane), [])

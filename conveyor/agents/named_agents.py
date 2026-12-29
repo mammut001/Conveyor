@@ -151,7 +151,7 @@ def routine_belongs(settings, channel, chat_id, routine):
 
 def message_spec():
     from types import SimpleNamespace
-    from handlers.tools.registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     # Requires operator approval before writing to a different transcript.
     return SimpleNamespace(summary="Send an approved agent-to-agent transcript message (JSON: to, text)",
                            danger=DangerLevel.WRITE)

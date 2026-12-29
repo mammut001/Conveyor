@@ -307,6 +307,10 @@ from conveyor.agents.supervisor.runtime.stream_parsers import (
     _parse_pi_stream,
     _pi_stdout_line_filter,
 )
+from conveyor.agents.supervisor.runtime.task_reads import (
+    get_task,
+    task_cancelled,
+)
 from conveyor.agents.supervisor.runtime.tasks import (
     MAX_CONCURRENT_FLOWS,
     _UNSET,
@@ -314,7 +318,6 @@ from conveyor.agents.supervisor.runtime.tasks import (
     create_task,
     dispatch_task,
     effective_acceptance,
-    get_task,
     invalidate_acceptance,
     latest_acceptance,
     list_handoffs,
@@ -326,7 +329,6 @@ from conveyor.agents.supervisor.runtime.tasks import (
     set_task_goal,
     start_repair,
     summary,
-    task_cancelled,
     task_states,
     transition,
 )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -65,9 +66,9 @@ def _resolve_git_dir(repo_root: Path, value: str) -> Path:
 def _known_workspace_roots(self) -> set[Path]:
     """Repositories this installation works in: the configured workspace and
     each agent's project folder."""
-    from conveyor.agents import agents
+    from conveyor.core.agent_workspaces import workspace_roots
 
-    return {self.settings.codex_workspace_root.resolve()} | agents.workspace_roots(self.settings)
+    return {self.settings.codex_workspace_root.resolve()} | workspace_roots(self.settings)
 
 
 async def _validated_workspace(self, workspace: Path) -> Path:
@@ -179,14 +180,18 @@ def _persist_refinement_binding(self, job: Job, event_kind: str) -> None:
     queue_job_id = str(getattr(job, "external_id", "") or "")
     if queue_job_id:
         try:
-            from handlers.job_queue import get_job_queue
-            get_job_queue().bind_runtime_job(queue_job_id, job)
+            if job.persist_queue_binding is None:
+                # The queue shows where a job works from this record.
+                logging.getLogger("conveyor.worktree").warning(
+                    "Job %s has no queue binding; its worktree is not recorded", queue_job_id)
+            else:
+                job.persist_queue_binding(job)
         except Exception:
             # The SQLite chain row is already authoritative. Queue metadata is
             # observability only and should not invalidate a safe binding.
             pass
         try:
-            from conveyor.agents.agent_events import emit_event
+            from conveyor.core.agent_events import emit_event
             emit_event(
                 self.settings,
                 event_kind,
@@ -204,7 +209,6 @@ def _persist_refinement_binding(self, job: Job, event_kind: str) -> None:
 
 
 async def _create_worktree(self, job: Job) -> Path:
-    import logging
     from conveyor.core.refinement_store import RefinementStore
 
     logger = logging.getLogger("conveyor.worktree")
@@ -530,7 +534,6 @@ async def reconcile_orphans(
     dry_run: bool = False,
     ttl_seconds: int = 24 * 3600,
 ) -> dict:
-    import logging
 
     logger = logging.getLogger("conveyor.worktree")
 
@@ -603,7 +606,7 @@ async def reconcile_orphans(
                 removed.append(str(child))
                 logger.info("Removed orphan worktree: %s", child)
                 try:
-                    from conveyor.agents.agent_events import emit_event
+                    from conveyor.core.agent_events import emit_event
                     emit_event(
                         self.settings,
                         "worktree.orphan_reconciled",

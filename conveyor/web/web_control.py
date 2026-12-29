@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from conveyor.agents.agent_events import emit_event, get_event_store
+from conveyor.core.agent_events import emit_event, get_event_store
 from handlers.job_queue import JobQueue
 from conveyor.core.runtime_control import COMMAND_CANCEL, get_runtime_control
 from conveyor.core.transcript_store import get_transcript_store, session_identity
@@ -368,7 +368,7 @@ class WebControl(SessionViewsMixin, ApprovalsMixin, ComputerMixin, AgentViewsMix
         }
 
     def workers_payload(self, force_detect: bool = False) -> dict[str, Any]:
-        from conveyor.agents import workers
+        from conveyor.core import workers
         return workers.get_workers_payload(self.settings, force_detect=force_detect)
 
     # ---- agents -----------------------------------------------------------

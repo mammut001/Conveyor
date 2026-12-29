@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 from channel.types import InboundMessage, OutboundPort
-from handlers.tools.confirm import (
+from conveyor.core.tool_confirm import (
     PendingToolAction,
     _CONFIRM_TTL_SECONDS,
     get_pending,
@@ -136,7 +136,7 @@ def _record_console_turn(settings: Any, msg: InboundMessage, prompt: str, port: 
     if not text or kind in ("error", "notice", "status", "tool_approval"):
         return
     try:
-        from handlers.session import append_turn
+        from conveyor.agents.chat_session import append_turn
         append_turn(settings, msg, prompt or msg.text, text, kind=kind, mirror_transcript=False)
     except Exception:
         logger.debug("Failed to bridge console web turn to session context", exc_info=True)
@@ -186,7 +186,7 @@ async def run_web_chat(
         if await try_resolve_confirmation(msg, port, settings):
             _finish("answered", record=not (pi_confirmed and get_pending(pending_before.token) is None))
             return
-        from conveyor.agents import goal_loop
+        from conveyor.automation import goal_loop
         goal_command = goal_loop.parse_goal_command(prompt)
         if goal_command is not None:
             await port.reply(msg, await goal_loop.handle_goal_command(
@@ -240,7 +240,8 @@ async def run_web_chat(
         # /api/chat uses this bridge rather than handlers.dispatch. Route
         # through the same human approval card before the ordinary chat tier.
         from conveyor.agents import main_router
-        if await main_router.maybe_route(msg, port, settings):
+        if await main_router.maybe_route(msg, port, settings,
+                                         request_confirmation=_request_confirmation):
             _finish("answered")
             return
         host_tool = readonly_host_tool(prompt, settings)
@@ -385,7 +386,7 @@ async def decide_tool_approval(
         and status in ("accepted", "rejected")
     ):
         try:
-            from handlers.session import append_turn
+            from conveyor.agents.chat_session import append_turn
             arg_text = pending.arg.strip()
             user_label = (
                 f"{msg.text}：{pending.tool_name} {arg_text}"
@@ -415,7 +416,7 @@ async def decide_tool_approval(
 
 def _goal_web_driver(msg: InboundMessage, settings: Any, runner: Any) -> Any:
     """Queue-backed /goal driver whose iterations and progress land in this web session."""
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
     from conveyor.web.console.outbound import WebOutbound
 
     durable = session_identity(msg.channel, msg.chat_id, msg.operator_id)
@@ -440,7 +441,7 @@ def goal_loop_web_driver(msg: InboundMessage, settings: Any, runner: Any, _port:
 
 def resume_goal_loops(settings: Any, runner: Any) -> int:
     """Continue /goal runs that were active when the web service last stopped."""
-    from conveyor.agents import goal_loop
+    from conveyor.automation import goal_loop
 
     def driver_for(state: Any) -> Any | None:
         ctx = state.ctx or {}

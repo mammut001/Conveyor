@@ -16,7 +16,7 @@ import argparse
 import asyncio
 import sys
 
-from handlers.tools.registry import DangerLevel
+from conveyor.core.danger_level import DangerLevel
 
 ALLOWED_TOOLS = ("reminders.create", "reminders.list", "reminders.due")
 # Belt and braces: an allowlisted tool must also be one that needs no confirmation.

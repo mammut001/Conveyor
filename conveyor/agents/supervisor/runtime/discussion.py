@@ -151,7 +151,7 @@ def format_project_notes(snapshot: str | None) -> str:
 
 
 def _resolve_task_repo_id(settings: Any, metadata: dict[str, Any] | None, repo_path: str) -> str:
-    """Resolve repo_id from task metadata 'repo_id' or by matching repo_path to supervisor_service repositories."""
+    """Resolve repo_id from task metadata 'repo_id' or by matching repo_path to the registered repositories."""
     if isinstance(metadata, dict):
         raw_id = metadata.get("repo_id")
         if isinstance(raw_id, str) and raw_id.strip():
@@ -160,18 +160,16 @@ def _resolve_task_repo_id(settings: Any, metadata: dict[str, Any] | None, repo_p
     if not canon:
         return ""
     try:
-        from conveyor.agents import supervisor_service as svc
+        # The rows are enough: listing the repositories would also synchronise
+        # every worktree, with git calls and database writes.
+        from ..service import store as service_store
 
-        repo_map, _ = svc._lookup_scope_ids_by_paths(settings)
+        repo_map, _ = service_store._lookup_scope_ids_by_paths(settings)
         if canon in repo_map and repo_map[canon]:
             return str(repo_map[canon]).strip()
-        for repo in svc.list_repositories(settings):
-            if not isinstance(repo, dict):
-                continue
-            r_path = _canonical_path(repo.get("path") or repo.get("canonical_path") or "")
-            r_id = str(repo.get("id") or "").strip()
-            if r_path == canon and r_id:
-                return r_id
+        for repo_id, path in service_store._active_repositories(settings):
+            if repo_id.strip() and _canonical_path(path) == canon:
+                return repo_id.strip()
     except Exception:
         pass
     return ""

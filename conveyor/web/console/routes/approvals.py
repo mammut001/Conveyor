@@ -32,7 +32,7 @@ def _get_approval_inbox(handler: Any) -> None:
 def _post_approval_decide(handler: Any, parts: list[str], body: Any) -> None:
     approval_id = parts[2]
     is_approve = (parts[3] == "approve")
-    from handlers.tools.confirm import get_pending
+    from conveyor.core.tool_confirm import get_pending
     from conveyor.channels import outbound_draft_cards as cards
     if getattr(handler.server.control, "settings", None) is not None and cards.is_draft_token(handler.server.control.settings, approval_id):
         handler._json(HTTPStatus.CONFLICT, {"error": "Use outbound draft Send / Deny endpoint"})
@@ -87,7 +87,7 @@ def _post_inbox_draft(handler: Any, parts: list[str], body: Any) -> None:
 
 
 def _decide_inbox_pending(handler: Any, settings: Any, approval_id: str, is_approve: bool, body: Any) -> bool:
-    from handlers.tools.confirm import get_pending
+    from conveyor.core.tool_confirm import get_pending
     pending = get_pending(approval_id)
     if pending is not None:
         if pending.channel != "web":
@@ -161,7 +161,8 @@ def _decide_inbox_relay(handler: Any, settings: Any, approval_id: str, is_approv
             if isinstance(body, dict) and "draft" in body and body.get("draft") is not None:
                 handler._json(HTTPStatus.BAD_REQUEST, {"error": "relay items cannot be edited from web console"})
                 return True
-            busy = approval_relay.lane_busy_text(settings, relay_row.get("tool_name") or "") if is_approve else ""
+            from conveyor.web.approval_relay_consumer import lane_busy_text
+            busy = lane_busy_text(settings, relay_row.get("tool_name") or "") if is_approve else ""
             if busy:
                 # Nothing ran and the row stays pending, so a later approve can still run it.
                 handler._json(HTTPStatus.OK, {

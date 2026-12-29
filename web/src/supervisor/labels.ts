@@ -165,7 +165,7 @@ export function supCoordinatorLabel(executor?: string | null): string {
   return /[\u4e00-\u9fff]/.test(label) ? label : '内置对话模型'
 }
 
-// Mirrors the worker pool's quota pattern (conveyor/agents/workers_state.py): only clear evidence
+// Mirrors the worker pool's quota pattern (conveyor/core/workers_state.py): only clear evidence
 // counts. A bare "429" sits inside line numbers and test names, and a bare "quota" inside file
 // names such as tests/test_quota.py, so either one alone would label an ordinary failure as a
 // used-up quota and hide the real reason from the owner. Same for rate limits: the words count,

@@ -8,8 +8,8 @@ from typing import Any, Callable
 from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import agent_supervisor_pool as worker_pool
 from conveyor.agents import supervisor_service as svc
-from conveyor.agents import worker_usage
-from conveyor.agents import workers
+from conveyor.core import worker_usage
+from conveyor.core import workers
 
 from .constants import (
     DECISION_CONTINUE,

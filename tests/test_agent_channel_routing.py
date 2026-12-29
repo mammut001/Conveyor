@@ -77,7 +77,7 @@ class ChannelRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def command(self,msg):
         port=Port()
         from handlers.dispatch import dispatch
-        with (patch("conveyor.core.job_lanes.runner_for_chat",side_effect=lambda runner,*a:runner),
+        with (patch("conveyor.agents.agent_lanes.runner_for_chat",side_effect=lambda runner,*a:runner),
               patch.object(importlib.import_module("handlers.dispatch"), "try_resolve_confirmation",
                     new_callable=AsyncMock,return_value=False)):
             await dispatch(msg,port,self.settings,object())

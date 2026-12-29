@@ -8,6 +8,8 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -99,6 +101,34 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
                 chat_id=chat_id_for(self.a["id"])), "未知工具: agent.delegate")
         with sqlite3.connect(str(self.store.path)) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_mailbox'").fetchone())
+
+    async def test_without_the_tool_policy_delegation_fails_instead_of_granting(self):
+        with patch.object(delegation, "_tool_policy", None):
+            with self.assertRaisesRegex(RuntimeError, "tool policy not installed"):
+                delegation.allowed_tools(self.settings, self.source, self.target, ["notes.search"])
+            with self.assertRaisesRegex(RuntimeError, "tool policy not installed"):
+                self.enqueue()
+        self.assertEqual([r for r in self.rows() if r["kind"] == "task"], [])
+        self.assertTrue(self.enqueue().startswith("agent task queued: "))
+
+    def test_every_entry_point_installs_the_tool_policy(self):
+        """Delegation needs handlers.tools; each surface must have loaded it by its first turn."""
+        entries = {
+            "bots": "import handlers.dispatch",
+            # The import run_web_chat starts with.
+            "web": "import conveyor.web.web_chat; import handlers.tools.runner",
+            # The import a delegated turn starts with.
+            "delegated turn": "import agent_coordination.agent_delegation_turn; import handlers.chat_tools",
+        }
+        root = Path(__file__).resolve().parents[1]
+        for name, code in entries.items():
+            with self.subTest(entry=name):
+                proc = subprocess.run(
+                    [sys.executable, "-c", code + "; from agent_coordination import agent_delegation as d; "
+                     "assert all(map(callable, d._installed_policy()))"],
+                    cwd=root, env=dict(os.environ, PYTHONPATH=str(root)),
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
     async def test_migration_preserves_legacy_mail_and_parent_links(self):
         with patch.dict(os.environ, {"CONVEYOR_AGENT_DELEGATION": "0"}):
@@ -610,7 +640,7 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         with patch("agent_coordination.agent_delegation_turn.execute", side_effect=running_child), \
              patch("handlers.tools.executors.exec_computer_stop",
                    new_callable=AsyncMock, return_value="stopped"), \
-             patch("conveyor.core.job_lanes.runner_for_chat", side_effect=lambda runner, *a: runner), \
+             patch("conveyor.agents.agent_lanes.runner_for_chat", side_effect=lambda runner, *a: runner), \
              patch.object(importlib.import_module("handlers.dispatch"), "try_resolve_confirmation",
                    new_callable=AsyncMock, return_value=False), \
              patch.object(importlib.import_module("handlers.dispatch"), "run_command",

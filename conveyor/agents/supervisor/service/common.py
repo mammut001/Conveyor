@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Any, Callable
 
-from conveyor.agents import agent_supervisor as ags
 from conveyor.core.redaction import redact_text, truncate
+
+from ..runtime import roles as runtime_roles
 
 log = logging.getLogger("conveyor.supervisor_service")
 
@@ -90,7 +91,7 @@ def _utc_now() -> str:
 
 
 def is_enabled(settings: Any) -> bool:
-    return bool(settings is not None and ags.enabled(settings))
+    return bool(settings is not None and runtime_roles.enabled(settings))
 
 
 def require_enabled(settings: Any) -> None:

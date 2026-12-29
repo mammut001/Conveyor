@@ -180,7 +180,7 @@ def _record_action_turn(
         assistant_text = outcome
     if not assistant_text:
         return
-    from handlers.session import record_side_turn
+    from conveyor.agents.chat_session import record_side_turn
 
     record_side_turn(
         settings,

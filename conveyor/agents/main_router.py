@@ -70,7 +70,7 @@ def spec(settings):
     """Internal confirmation-only action: deliberately absent from model tools."""
     if not enabled(settings):
         return None
-    from handlers.tools.registry import DangerLevel
+    from conveyor.core.danger_level import DangerLevel
     from types import SimpleNamespace
     return SimpleNamespace(
         summary="Route a task to a named Agent after explicit owner approval.",
@@ -251,8 +251,11 @@ async def choose(settings, msg, *, model=None):
         return Decision(None, reason="ambiguous")
 
 
-async def maybe_route(msg, port, settings):
-    """Intercept the owner's normal main chat only when a safe target exists."""
+async def maybe_route(msg, port, settings, *, request_confirmation):
+    """Intercept the owner's normal main chat only when a safe target exists.
+
+    ``request_confirmation`` shows the approval card; nothing is delegated here.
+    """
     if not enabled(settings):
         return False
     decision = await choose(settings, msg)
@@ -264,10 +267,9 @@ async def maybe_route(msg, port, settings):
         agent_id=decision.agent_id or "default", reason=decision.reason)
     if decision.agent_id is None:
         return False
-    from handlers.tools.runner import _request_confirmation
     payload = json.dumps({"to": decision.agent_id, "task": decision.task,
                           "tools_subset": list(decision.tools)}, ensure_ascii=True)
-    await _request_confirmation(msg, port, settings, "main.route_delegate", payload)
+    await request_confirmation(msg, port, settings, "main.route_delegate", payload)
     return True
 
 

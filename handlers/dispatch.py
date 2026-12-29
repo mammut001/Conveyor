@@ -92,7 +92,7 @@ async def dispatch(
 
     # Commands in a conversation act on that conversation's lane: /status,
     # /cancel, /diff and /apply in an agent's chat mean that agent's jobs.
-    from conveyor.core.job_lanes import runner_for_chat
+    from conveyor.agents.agent_lanes import runner_for_chat
     runner = runner_for_chat(runner, settings, msg.channel, msg.chat_id)
 
     if await try_resolve_confirmation(msg, port, settings):
@@ -216,7 +216,7 @@ async def dispatch(
         quick = await answer_if_busy(msg, settings, runner, msg.text)
         if quick is not None:
             await port.reply(msg, quick)
-            from handlers.session import append_turn
+            from conveyor.agents.chat_session import append_turn
             append_turn(
                 settings, msg, msg.text, quick, kind="chat",
                 mirror_transcript=not getattr(port, "handles_transcript_directly", False),
@@ -228,7 +228,8 @@ async def dispatch(
     # Owner-only main router: never intercept confirmations, commands, safety
     # stops or attachments. A decision does not authorize delegation.
     from conveyor.agents import main_router
-    if await main_router.maybe_route(msg, port, settings):
+    from handlers.tools.runner import _request_confirmation
+    if await main_router.maybe_route(msg, port, settings, request_confirmation=_request_confirmation):
         return
 
     if (
@@ -303,7 +304,7 @@ async def dispatch(
     # executed prompt remains the operator's own text — no model output is
     # ever converted into a new instruction.
     if chat_enabled(settings) and not routes_to_agent(msg.text, settings):
-        if should_route_refinement(settings, msg):
+        if should_route_refinement(settings, msg, agent_conversations.refinement_id):
             await handle_codex_job(
                 msg, port, runner, mode=JobMode.FIX, prompt=prompt,
             )

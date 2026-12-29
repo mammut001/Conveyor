@@ -44,10 +44,11 @@ from .git_paths import (
 )
 from .repositories import (
     _format_repository,
-    _get_repo_row,
 )
 from .store import (
     _connect,
+    _get_repo_row,
+    _lookup_scope_ids_by_paths,
 )
 from .worktrees import (
     _sync_repo_worktrees,
@@ -157,23 +158,6 @@ def _resolve_repo_and_worktree(
         "请选择仓库和工作目录",
         code="missing_scope",
     )
-
-
-def _lookup_scope_ids_by_paths(settings: Any) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
-    """Return `(repo_path -> repo_id, wt_path -> (repo_id, wt_id))` for safe task view enrichment."""
-    conn = _connect(settings)
-    try:
-        repos = {
-            str(r["canonical_path"]): str(r["id"])
-            for r in conn.execute("SELECT id, canonical_path FROM supervisor_repositories").fetchall()
-        }
-        wts = {
-            str(w["canonical_path"]): (str(w["repo_id"]), str(w["id"]))
-            for w in conn.execute("SELECT id, repo_id, canonical_path FROM supervisor_worktrees").fetchall()
-        }
-        return repos, wts
-    finally:
-        conn.close()
 
 
 def _enrich_task_dict(
