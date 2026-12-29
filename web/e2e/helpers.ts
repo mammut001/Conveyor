@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Page, Request } from '@playwright/test'
 
 /** Which top-bar area holds each page; pages not listed here live in 设置 (更多 on a phone). */
 const AREA_OF: Record<string, string> = {
@@ -78,3 +78,20 @@ export async function openModelSettings(page: Page): Promise<void> {
   if ((await settingsBtn.getAttribute('aria-expanded')) !== 'true') await settingsBtn.click()
   await page.locator('#shell-nav-menu').getByRole('button', { name: /^模型与理解指令/ }).click()
 }
+
+/**
+ * App.tsx and the 工作 list poll some of the same addresses. Only the list reads past the browser's
+ * cache; a test cannot see that on a request, so the page marks it. Call this before `goto`.
+ */
+export async function markWorkListRequests(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const headers = new Headers(init?.headers)
+      if (init?.cache === 'no-store') headers.set('x-no-store', '1')
+      return original(input, { ...init, headers })
+    }
+  })
+}
+
+export const fromWorkList = (request: Request) => request.headers()['x-no-store'] === '1'

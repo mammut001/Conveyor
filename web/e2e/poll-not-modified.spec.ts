@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { openPage } from './helpers'
+import { fromWorkList, markWorkListRequests, openPage } from './helpers'
 
 // The console polls /api/sessions, /api/jobs and /api/agents. The server sends an ETag on them and
 // answers 304 (no body) to a matching If-None-Match; the page must keep showing the stored list.
@@ -131,6 +131,7 @@ test('after locking and unlocking with another token no If-None-Match is sent', 
 
 test('a 304 returns the body of its own ETag, not one an older overlapping poll stored meanwhile', async ({ page }) => {
   await install(page)
+  await markWorkListRequests(page)
   const tags = { queued: '"jobs-e0"', running: '"jobs-e1"', completed: '"jobs-e2"' }
   type JobState = keyof typeof tags
   const jobsBody = (state: JobState) => ({ jobs: [{
@@ -148,10 +149,11 @@ test('a 304 returns the body of its own ETag, not one an older overlapping poll 
   // Answers for the next /api/jobs requests, in the order they are sent; later ones get 'queued'.
   const plans: ((route: Route, ifNoneMatch: string | undefined) => Promise<unknown>)[] = []
   await page.route('**/api/jobs', route => {
-    // Only the console's own polls (they send a Content-Type) take part, not the chat's resume check.
-    const plan = route.request().headers()['content-type'] ? plans.shift() : undefined
-    if (plan) return plan(route, route.request().headers()['if-none-match'])
-    return reply(route, 'queued')
+    // Only the console's own polls take part: not the 工作 list, and not the chat's resume check,
+    // which never names a version.
+    const ifNoneMatch = route.request().headers()['if-none-match']
+    const plan = ifNoneMatch && !fromWorkList(route.request()) ? plans.shift() : undefined
+    return plan ? plan(route, ifNoneMatch) : reply(route, 'queued')
   })
 
   await page.goto('/')

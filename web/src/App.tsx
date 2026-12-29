@@ -355,10 +355,8 @@ export default function App() {
     const signal = options.signal || pollAbortRef.current.signal
     const cache = etagCacheRef.current
     const method = options.method || (options.json === undefined ? 'GET' : 'POST')
-    // Shell.tsx still writes its own JSON bodies (PR #350 is changing that file), so the type is set here.
-    // poll-not-modified.spec.ts and work-list.spec.ts also know these polls from the others by it.
     const ask = (headers: Record<string, string> = {}) => send(token, path, {
-      ...options, signal, headers: { 'Content-Type': 'application/json', ...headers, ...options.headers },
+      ...options, signal, headers: { ...headers, ...options.headers },
     })
     const parse = async (response: Response): Promise<T> => {
       if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }

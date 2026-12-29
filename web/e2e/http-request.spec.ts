@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { createConditionalReader, createEtagCache } from '../src/http/conditionalGet'
 import { apiFor, errorText, request, RequestError, send } from '../src/http/request'
-import { forgetToken, rememberedToken, savedToken, saveToken } from '../src/http/token'
+import { dropToken, forgetToken, rememberedToken, savedToken, saveToken } from '../src/http/token'
 
 // web/src/http is the console's only way to the server. These tests call its functions directly,
 // with stand-ins for fetch and for the browser's storage; no page is opened.
@@ -225,11 +225,14 @@ test.describe('the access token', () => {
     expect([savedToken(), rememberedToken()]).toEqual(['two', ''])
   })
 
-  test('can be forgotten without locking this tab', () => {
+  test('can be forgotten without locking this tab, and is gone everywhere once it is locked', () => {
     replace('sessionStorage', storage()); replace('localStorage', storage())
     saveToken('one', true)
     forgetToken()
     expect([savedToken(), rememberedToken()]).toEqual(['one', ''])
+    saveToken('one', true)
+    dropToken()
+    expect([savedToken(), rememberedToken()]).toEqual(['', ''])
   })
 
   test('counts as missing when the browser blocks storage', () => {
@@ -237,6 +240,6 @@ test.describe('the access token', () => {
       Object.defineProperty(globalThis, name, { configurable: true, get() { throw new Error('blocked') } })
     }
     expect([savedToken(), rememberedToken()]).toEqual(['', ''])
-    expect(() => forgetToken()).not.toThrow()
+    expect(() => dropToken()).not.toThrow()
   })
 })

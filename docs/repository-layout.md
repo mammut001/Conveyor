@@ -66,8 +66,8 @@ Inside `conveyor/agents/supervisor/`, import the module that defines a name (`se
 
 ## Web console
 
-`web/src/http/` is the only place that talks to the server. A page calls `request()`, which takes and returns JSON and throws a `RequestError` with the server's sentence, code and status, or `send()` when it needs the raw reply. The access token, the JSON type, the error format and the cache for unchanged lists (304) are known nowhere else. A page that looks at a failed reply itself asks `replyProblem()` what it says.
+`web/src/http/` is the only place that talks to the server. A page calls `request()`, which takes and returns JSON and throws a `RequestError` with the server's sentence, code and status, or `send()` when it needs the raw reply. A change can also be answered with `null`: it was made, but the reply was cut off on the way, so the page reads the new state again. The access token, the JSON type, the error format and the cache for unchanged lists (304) are known nowhere else. A page that looks at a failed reply itself asks `replyProblem()` what it says.
 
-That folder imports nothing from the pages, and no module in `web/src` may import itself through others. `tests/test_console_requests.py` checks these rules and lists the two files that still have to be converted.
+That folder imports nothing from the pages, and no module in `web/src` may import itself through others. `tests/test_console_requests.py` checks these rules and names the one file that still has to be converted.
 
 The MCP example is in `deploy/examples/mcp_servers.toml`; historical project notes are in `docs/project-history.md`. Standard `requirements.txt`, README files, contribution policies and the Makefile remain at the root for tooling and repository navigation.

@@ -16,8 +16,8 @@ PRIVATE = (
     (re.compile(r"conveyor-token"), "where the access token is stored: use http/token"),
 )
 
-# PR 350 is changing these two files. Convert them after it is merged; this list may only get shorter.
-NOT_CONVERTED = {"components/ConversationList.tsx", "ux/Shell.tsx"}
+# PR 350 rewrites this file. Convert it after that is merged; this list may only get shorter.
+NOT_CONVERTED = {"components/ConversationList.tsx"}
 
 IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*['"](\.{1,2}/[^'"\n]+)['"]""")
 

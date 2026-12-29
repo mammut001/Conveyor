@@ -20,3 +20,9 @@ export function saveToken(token: string, remember: boolean): void {
 export function forgetToken(): void {
   try { localStorage.removeItem(KEY) } catch { /* storage unavailable */ }
 }
+
+/** The console is locked: this tab has no token any more either. */
+export function dropToken(): void {
+  forgetToken()
+  try { sessionStorage.removeItem(KEY) } catch { /* storage unavailable */ }
+}

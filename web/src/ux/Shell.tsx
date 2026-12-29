@@ -12,11 +12,12 @@ import { TranscriptPanel } from '../components/TranscriptPanel'
 import { terminalJobState, type TranscriptMessage } from '../runtime'
 import type { JobEvent as EventItem } from '../jobEvents'
 import type { ApiCall } from '../http/request'
+import { dropToken } from '../http/token'
 import { AREA_ICONS, AREA_LABELS, CONNECTION_LABELS, LockConfirmDialog, SETTINGS_GROUPS, SHORTCUT_PREFIX, ShellIcon, VIEW_AREA, VIEW_DESCRIPTIONS, VIEW_LABELS, VIEW_SUBTITLES, shellErrorText, type ConnectionState, type ShellArea, type ShellView } from './shellNav'
 import { ChangedFileList, ClampedText, DiffBody, DiffStat, ToolCallCard } from '../components/TaskParts'
 import { SetupChecklist } from '../components/SetupChecklist'
 import { describeJobError, durationText, eventKindLabel, expiryText, modeLabel, nodeStatusLabel, nodeTypeLabel, toolDisplayName, type ChangesOutcome, type ToolCall } from '../taskText'
-import { formatTime, forgetToken, hostScreenRequestDetail, hostScreenRequestLabel, hostScreenRequestPending, isChatSessionId, isSupervisorWorktreeSessionId, sessionLabel, sessionListTitle, stateLabel, type ActiveRefinement, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type RunSummary, type Session, type SessionDetail, type SystemStatus } from './consoleModel'
+import { formatTime, hostScreenRequestDetail, hostScreenRequestLabel, hostScreenRequestPending, isChatSessionId, isSupervisorWorktreeSessionId, sessionLabel, sessionListTitle, stateLabel, type ActiveRefinement, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type RunSummary, type Session, type SessionDetail, type SystemStatus } from './consoleModel'
 import { AuthenticatedImage, ContextSection, Empty, KeyValue, ProviderSettings, StatusBadge } from './lateConsole'
 import { WorkFrame, WorkList } from '../components/WorkList'
 
@@ -439,7 +440,7 @@ export function ConsoleShell({
 
     // With PWA disabled, locking retains exactly the legacy console behaviour.
     if (system?.features?.pwa) void leavePwa(token).catch(() => undefined)
-    forgetToken(); sessionStorage.removeItem('conveyor-token')
+    dropToken()
     setToken(''); setAuthenticated(false); setRememberToken(false)
   }
 
