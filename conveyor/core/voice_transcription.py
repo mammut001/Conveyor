@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from conveyor.core.env_fields import read_number
 from conveyor.core.env_flags import env_flag
 
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
@@ -43,8 +44,8 @@ def enabled() -> bool:
 
 def _int_config(name: str, default: int, max_value: int) -> int:
     try:
-        value = int(os.getenv(name, str(default)))
-    except ValueError:
+        value = read_number(name, default)
+    except RuntimeError:
         raise VoiceError(f"Invalid {name} configuration", 503, code="stt_config_invalid") from None
     if not 1 <= value <= max_value:
         raise VoiceError(f"Invalid {name} configuration", 503, code="stt_config_invalid")

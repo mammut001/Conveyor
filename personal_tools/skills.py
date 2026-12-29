@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text
 
 logger = logging.getLogger(__name__)
@@ -567,3 +567,11 @@ async def skill_create(
         return ToolResult(True, f"Created skill '{skill['name']}' (slug: {skill['slug']})")
     except ValueError as exc:
         return ToolResult(False, str(exc))
+
+
+TOOLS = (
+    PersonalTool("skill.list", "列出可用技能 (slug 和描述)", DangerLevel.READ, skill_list, keywords=("技能", "skill")),
+    PersonalTool("skill.load", "加载技能操作说明 (<slug>)", DangerLevel.READ, skill_load, keywords=("加载技能", "load skill")),
+    PersonalTool("skill.create", "创建技能 (需确认) (<名称> | <描述> | <正文>)", DangerLevel.WRITE, skill_create,
+                 keywords=("创建技能", "新建技能")),
+)

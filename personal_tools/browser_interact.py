@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.browser_read import (
     _connect, _db, _operator_key, _requested_url, GRANT_SECONDS, TEXT_LIMIT,
 )
@@ -161,3 +161,13 @@ async def approve_and_browse(settings, arg, *, operator_id):
         return ActionResult(f"browser denied: {exc}", ok=False)
     except (OSError, sqlite3.Error, TimeoutError):
         return ActionResult("browser denied: g2_unavailable", ok=False)
+
+
+TOOLS = (
+    PersonalTool(
+        "browser.browse_site",
+        "G2 typed approved-site browsing: JSON {url,actions}; operator approval required",
+        DangerLevel.READ,
+        browse_site_adapter,
+    ),
+)

@@ -52,6 +52,7 @@ from conveyor.agents.agent_supervisor import (
     transition,
     update_deployment_stage,
 )
+from scripts.harness_common import no_installed_agents
 
 
 def run_git(cwd: Path | str, *args: str) -> str:
@@ -65,6 +66,7 @@ def run_git(cwd: Path | str, *args: str) -> str:
 
 
 def main() -> int:
+    no_installed_agents()
     tmp = Path(tempfile.mkdtemp(prefix="agent-supervisor-smoke-"))
     try:
         # 1. Setup disposable git repository

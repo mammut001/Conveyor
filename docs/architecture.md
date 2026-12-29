@@ -255,9 +255,9 @@ Slash 命令 `/load` `/vps` `/htop` `/ps` 等在 `COMMAND_TABLE` 注册。Telegr
 
 ```
 personal_tools/
-  base.py      ToolResult / PersonalToolSpec / BasePersonalTool; DangerLevel 复用
+  base.py      ToolResult / PersonalTool; DangerLevel 复用
   store.py     SQLite @ codex_memory_root/personal_tools.db（含 delivery 列迁移）
-  registry.py  notes.* / reminders.* 注册 + 执行（传递 channel/chat_id 上下文）
+  registry.py  收集各模块的 TOOLS 表 + 执行（传递 channel/chat_id 上下文）
   notes.py     笔记 CRUD
   reminders.py 提醒 CRUD + 简单时间解析
   reminder_parse.py  in 10m / in 2h / tomorrow HH:MM / ISO 解析
@@ -486,7 +486,7 @@ Smoke：`scripts/job_queue_smoke.py`（13 项：enqueue/dequeue、FIFO 顺序、
 personal_tools/
   store.py                 project_profiles + active_projects 表
   projects.py              项目工具实现
-  registry.py              项目工具注册
+  registry.py              收集 projects.TOOLS
   briefing.py              集成活跃项目到每日简报
 handlers/
   commands.py              项目 slash 命令
@@ -715,7 +715,6 @@ Research 流程：
 | `WEB_FETCH_ENABLED` | true | 启用 Web Fetch |
 | `WEB_FETCH_TIMEOUT_SECONDS` | 10 | 超时秒数 |
 | `WEB_FETCH_MAX_BYTES` | 2000000 | 最大字节数 |
-| `WEB_FETCH_MAX_REDIRECTS` | 3 | 最大重定向 |
 | `WEB_USER_AGENT` | ConveyorBot/0.1 | User-Agent |
 | `WEB_SEARCH_BACKEND` | disabled | 搜索后端 |
 | `WEB_SEARCH_API_KEY` | — | 搜索 API key |

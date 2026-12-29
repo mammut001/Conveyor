@@ -16,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - Windows has no flock
     fcntl = None
 
+from conveyor.core.env_fields import read_text
 from conveyor.core.workers_catalog import CATALOG, _CATALOG_BY_ID
 
 logger = logging.getLogger("conveyor.workers")
@@ -94,7 +95,7 @@ def classify_failure(text: str) -> tuple[str, int] | None:
 def get_state_path(settings: Any) -> Path:
     root = getattr(settings, "codex_memory_root", None)
     if not root:
-        root = Path(os.getenv("CODEX_MEMORY_ROOT", "~/.codex")).expanduser()
+        root = Path(read_text("CODEX_MEMORY_ROOT", default="~/.codex")).expanduser()
     return Path(root) / "state" / "workers.json"
 
 

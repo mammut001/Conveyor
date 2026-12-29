@@ -331,3 +331,10 @@ def print_results(results: Iterable[CheckResult]) -> bool:
         print(result.line())
         ok = ok and result.ok
     return ok
+
+
+def no_installed_agents() -> None:
+    """Say that no agent program is installed, instead of starting the owner's own ones to ask them."""
+    from conveyor.core import workers
+
+    workers.detect_worker = lambda worker: {"installed": False, "version": None, "path": None, "auth": "unknown"}

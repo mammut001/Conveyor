@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 if TYPE_CHECKING:
@@ -205,3 +205,13 @@ async def planner_triage_adapter(settings: Settings, arg: str, **kw) -> ToolResu
 
 async def planner_schedule_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     return ToolResult(ok=True, text=SCHEDULE_REVIEW.command)
+
+
+TOOLS = (
+    PersonalTool("planner.list", "列出 Planner Profiles", DangerLevel.READ, planner_status_adapter, keywords=("planner", "计划")),
+    PersonalTool("planner.today", "今日优先级分析", DangerLevel.READ, planner_today_adapter, keywords=("优先", "今天干啥")),
+    PersonalTool("planner.dev", "开发计划", DangerLevel.READ, planner_dev_adapter, keywords=("开发计划",)),
+    PersonalTool("planner.health", "项目健康检查", DangerLevel.READ, planner_health_adapter, keywords=("项目健康",)),
+    PersonalTool("planner.triage", "邮件分类整理", DangerLevel.READ, planner_triage_adapter, keywords=("整理邮件",)),
+    PersonalTool("planner.schedule", "日程审查", DangerLevel.READ, planner_schedule_adapter, keywords=("日程安排",)),
+)

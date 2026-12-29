@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.store import PersonalToolsStore
 
 
@@ -62,3 +62,11 @@ async def notes_delete(settings: Settings, arg: str, *, operator_id: str, **_kw)
     if store.delete_note(operator_id, note_id):
         return ToolResult(True, f"已删除笔记 #{note_id}")
     return ToolResult(False, f"笔记 #{note_id} 不存在。")
+
+
+TOOLS = (
+    PersonalTool("notes.add", "添加本地笔记", DangerLevel.WRITE_SAFE, notes_add, keywords=("笔记", "note")),
+    PersonalTool("notes.search", "搜索本地笔记", DangerLevel.READ, notes_search),
+    PersonalTool("notes.list_recent", "列出最近笔记", DangerLevel.READ, notes_list_recent),
+    PersonalTool("notes.delete", "删除本地笔记 (需确认)", DangerLevel.DESTRUCTIVE, notes_delete),
+)

@@ -320,6 +320,26 @@ class TestMCPConfigValidation(unittest.TestCase):
         self.assertIsNone(err)
         self.assertIsNone(srv.validation_error)
 
+    def test_a_wrong_kind_of_value_names_the_field(self) -> None:
+        """An invalid entry says which field is wrong and still shows the fields read before it."""
+        stdio = {"transport": "stdio", "command": sys.executable, "allow_tools": ["*"]}
+        cases = [
+            ("transport", "ws"), ("args", "a b"), ("args", ["a", 1]), ("cwd", 5),
+            ("allow_tools", "*"), ("read_only_tools", [1]),
+            ("env", ["A"]), ("env", {"A": 1}), ("env_from", {"A": 1}),
+            ("headers", "A: b"), ("headers_from", ["A"]),
+            ("timeout_seconds", True), ("timeout_seconds", "30"), ("max_output_chars", 4000.0),
+            ("enabled", "true"), ("trust_read_only_hint", 1),
+        ]
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                srv, err = validate_server_config("srv", {**stdio, field: value})
+                self.assertIn(field, err or "")
+                self.assertEqual(srv.command, None if field == "transport" else sys.executable)
+                self.assertEqual((srv.env, srv.enabled, srv.timeout_seconds), ({}, True, 30))
+        self.assertIsNone(validate_server_config("srv", stdio)[1])
+        self.assertIn("JSON object", validate_server_config("srv", ["not an object"])[1] or "")
+
     def test_max_20_servers_limit(self) -> None:
         servers = {}
         for i in range(25):

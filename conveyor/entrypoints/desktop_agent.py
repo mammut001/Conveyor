@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from conveyor.core.config import Settings, load_runtime_settings
+from conveyor.core.env_fields import read_text
 from conveyor.desktop.desktop_screenshot import capture_screenshot_once
 from conveyor.desktop.desktop_cua import build_driver
 
@@ -38,7 +39,7 @@ except ImportError:
 
 
 def _control_plane_url() -> str:
-    return os.getenv("CONVEYOR_CONTROL_PLANE_URL", "http://127.0.0.1:8766").rstrip("/")
+    return read_text("CONVEYOR_CONTROL_PLANE_URL", default="http://127.0.0.1:8766").rstrip("/")
 
 
 def post_json(url: str, token: str, data: dict) -> dict:

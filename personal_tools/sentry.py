@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import truncate
 from personal_tools.sentry_state import (
     STATE_FILE,
@@ -647,3 +647,22 @@ async def teammate_run_tool(settings: Settings, arg: str, **_kwargs: Any) -> Too
     return ToolResult(ok=True, text=await asyncio.to_thread(run_teammate_command, settings, arg))
 
 
+TOOLS = (
+    PersonalTool("teammate", "全天候智能体队友综合控制 (/teammate [check|pause|resume|mute])", DangerLevel.WRITE_SAFE, teammate_run_tool,
+                 keywords=("队友", "teammate", "哨兵", "sentry")),
+    PersonalTool("teammate.status", "查看全天候智能体队友状态与配置", DangerLevel.READ, teammate_status_tool,
+                 keywords=("队友状态", "哨兵状态", "巡检状态")),
+    PersonalTool("teammate.check", "立即执行全系统与项目健康巡检", DangerLevel.READ, teammate_check_tool,
+                 keywords=("系统巡检", "立刻巡检", "排查", "体检", "patrol")),
+    PersonalTool("teammate.pause", "暂停全天候队友的主动预警推送", DangerLevel.WRITE_SAFE, teammate_pause_tool,
+                 keywords=("暂停巡检", "暂停预警", "暂停提醒")),
+    PersonalTool("teammate.resume", "恢复全天候队友的主动巡检与预警推送", DangerLevel.WRITE_SAFE, teammate_resume_tool,
+                 keywords=("恢复巡检", "恢复预警", "恢复提醒")),
+    PersonalTool(
+        "teammate.pulse",
+        "智能体队友晨会早报与晚间总结 (/teammate pulse [morning|evening])",
+        DangerLevel.READ,
+        teammate_pulse_tool,
+        keywords=("今日早报", "今日晚报", "队友简报", "每日脉搏", "pulse"),
+    ),
+)

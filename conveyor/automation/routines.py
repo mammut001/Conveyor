@@ -326,7 +326,7 @@ async def run_single_routine(
     # Telegram delivery
     if "telegram" in deliver:
         token = getattr(settings, "telegram_bot_token", None)
-        if token and token != "feishu-only-unused":
+        if token:
             try:
                 tg_target = None
                 if origin_channel == "telegram" and origin_chat_id:

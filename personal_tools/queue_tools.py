@@ -6,7 +6,7 @@ as the /queue command.
 from __future__ import annotations
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 
 
 async def queue_status_adapter(
@@ -22,3 +22,8 @@ async def queue_status_adapter(
     queue = get_job_queue()
     status = await queue.get_queue_status()
     return ToolResult(ok=True, text=status)
+
+
+TOOLS = (
+    PersonalTool("queue.status", "查看任务队列状态", DangerLevel.READ, queue_status_adapter, keywords=("队列", "queue")),
+)

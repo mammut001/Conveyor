@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.web_fetch import validate_url
 from conveyor.core.redaction import redact_text, truncate
 
@@ -250,3 +250,8 @@ async def web_search_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     if err:
         return ToolResult(ok=False, text=f"⚠️ {err}")
     return ToolResult(ok=True, text=truncate(format_results(results)))
+
+
+TOOLS = (
+    PersonalTool("web.search", "Web 搜索", DangerLevel.READ, web_search_adapter, keywords=("搜索", "search"), blocking=True),
+)

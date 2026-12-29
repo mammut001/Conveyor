@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from conveyor.core.atomic_file import write_text_atomic
@@ -40,315 +41,98 @@ def clean_target(server: ServerConfig) -> str:
     return ""
 
 
+class _Invalid(Exception):
+    """A server entry breaks a rule; the message is what the owner reads."""
+
+
+def _strings(raw: dict, key: str) -> list[str]:
+    value = raw.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise _Invalid(f"'{key}' must be a list of strings")
+    return list(value)
+
+
+def _mapping(raw: dict, key: str) -> dict[str, str]:
+    value = raw.get(key, {})
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise _Invalid(f"'{key}' must be a mapping of string to string")
+    return dict(value)
+
+
+def _from_env(raw: dict, key: str) -> dict[str, str]:
+    """Names of variables of this process. Only MCP_* may be handed to a server."""
+    value = _mapping(raw, key)
+    for name, variable in value.items():
+        if not variable.startswith("MCP_"):
+            raise _Invalid(f"{key} '{name}' references invalid env var '{variable}': must start with MCP_")
+    return value
+
+
+def _integer(raw: dict, key: str, default: int, low: int, high: int) -> int:
+    value = raw.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise _Invalid(f"'{key}' must be an integer between {low} and {high}")
+    return value
+
+
+def _switch(raw: dict, key: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise _Invalid(f"'{key}' must be a boolean")
+    return value
+
+
 def validate_server(name: str, raw: dict, index: int) -> ServerConfig:
     """Validate a single server dictionary. Returns ServerConfig with validation_error if invalid."""
-    if index >= MAX_SERVERS:
-        return ServerConfig(
-            name=name,
-            transport=raw.get("transport", "stdio") if isinstance(raw, dict) else "stdio",
-            validation_error=f"Maximum {MAX_SERVERS} servers limit exceeded",
-        )
-
-    if not isinstance(raw, dict):
-        return ServerConfig(
-            name=name,
-            transport="stdio",
-            validation_error="Server definition must be a JSON object",
-        )
-
-    if not SERVER_NAME_RE.match(name):
-        return ServerConfig(
-            name=name,
-            transport=str(raw.get("transport", "stdio")),
-            validation_error=f"Invalid server name '{name}': must match ^[a-z0-9][a-z0-9_-]{{0,31}}$",
-        )
-
-    transport = raw.get("transport")
-    if transport not in ("stdio", "http"):
-        return ServerConfig(
-            name=name,
-            transport=str(transport or "stdio"),
-            validation_error=f"Invalid transport '{transport}': must be 'stdio' or 'http'",
-        )
-
-    command = None
-    args = []
-    cwd = None
-    url = None
-
-    if transport == "stdio":
-        raw_cmd = raw.get("command")
-        if not isinstance(raw_cmd, str) or not os.path.isabs(raw_cmd):
-            return ServerConfig(
-                name=name,
-                transport=transport,
-                validation_error="stdio transport requires an absolute 'command' path",
-            )
-        command = raw_cmd
-
-        raw_args = raw.get("args", [])
-        if not isinstance(raw_args, list) or not all(isinstance(a, str) for a in raw_args):
-            return ServerConfig(
-                name=name,
-                transport=transport,
-                command=command,
-                validation_error="'args' must be a list of strings",
-            )
-        args = list(raw_args)
-
-        raw_cwd = raw.get("cwd")
-        if raw_cwd is not None:
-            if not isinstance(raw_cwd, str):
-                return ServerConfig(
-                    name=name,
-                    transport=transport,
-                    command=command,
-                    args=args,
-                    validation_error="'cwd' must be a string",
-                )
-            cwd = raw_cwd
-
-    elif transport == "http":
-        raw_url = raw.get("url")
-        if not isinstance(raw_url, str) or not (
-            raw_url.startswith("http://") or raw_url.startswith("https://")
-        ):
-            return ServerConfig(
-                name=name,
-                transport=transport,
-                validation_error="http transport requires a URL starting with http:// or https://",
-            )
-        url = raw_url
-
-    # allow_tools validation
-    if "allow_tools" not in raw:
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            validation_error="'allow_tools' is required (list of strings or ['*'])",
-        )
-    raw_allow = raw.get("allow_tools")
-    if not isinstance(raw_allow, list) or not all(isinstance(t, str) for t in raw_allow):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            validation_error="'allow_tools' must be a list of strings",
-        )
-    allow_tools = list(raw_allow)
-
-    # read_only_tools validation
-    raw_ro = raw.get("read_only_tools", [])
-    if not isinstance(raw_ro, list) or not all(isinstance(t, str) for t in raw_ro):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            validation_error="'read_only_tools' must be a list of strings",
-        )
-    if "*" in raw_ro:
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            validation_error="'read_only_tools' cannot contain '*' wildcard",
-        )
-    read_only_tools = list(raw_ro)
-
-    # env and env_from validation
-    raw_env = raw.get("env", {})
-    if not isinstance(raw_env, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw_env.items()
-    ):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'env' must be a mapping of string to string",
-        )
-    env = {str(k): str(v) for k, v in raw_env.items()}
-
-    raw_env_from = raw.get("env_from", {})
-    if not isinstance(raw_env_from, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw_env_from.items()
-    ):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'env_from' must be a mapping of string to string",
-        )
-    for child_k, host_k in raw_env_from.items():
-        if not host_k.startswith("MCP_"):
-            return ServerConfig(
-                name=name,
-                transport=transport,
-                command=command,
-                args=args,
-                cwd=cwd,
-                url=url,
-                allow_tools=allow_tools,
-                read_only_tools=read_only_tools,
-                validation_error=f"env_from '{child_k}' references invalid env var '{host_k}': must start with MCP_",
-            )
-    env_from = {str(k): str(v) for k, v in raw_env_from.items()}
-
-    # headers and headers_from validation
-    raw_headers = raw.get("headers", {})
-    if not isinstance(raw_headers, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw_headers.items()
-    ):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'headers' must be a mapping of string to string",
-        )
-    headers = {str(k): str(v) for k, v in raw_headers.items()}
-
-    raw_headers_from = raw.get("headers_from", {})
-    if not isinstance(raw_headers_from, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw_headers_from.items()
-    ):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'headers_from' must be a mapping of string to string",
-        )
-    for header_k, host_k in raw_headers_from.items():
-        if not host_k.startswith("MCP_"):
-            return ServerConfig(
-                name=name,
-                transport=transport,
-                command=command,
-                args=args,
-                cwd=cwd,
-                url=url,
-                allow_tools=allow_tools,
-                read_only_tools=read_only_tools,
-                validation_error=f"headers_from '{header_k}' references invalid env var '{host_k}': must start with MCP_",
-            )
-    headers_from = {str(k): str(v) for k, v in raw_headers_from.items()}
-
-    # timeout_seconds validation
-    raw_timeout = raw.get("timeout_seconds", 30)
-    if not isinstance(raw_timeout, int) or isinstance(raw_timeout, bool) or raw_timeout < 1 or raw_timeout > 120:
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'timeout_seconds' must be an integer between 1 and 120",
-        )
-    timeout_seconds = int(raw_timeout)
-
-    # max_output_chars validation
-    raw_max_chars = raw.get("max_output_chars", 4000)
-    if not isinstance(raw_max_chars, int) or isinstance(raw_max_chars, bool) or raw_max_chars < 200 or raw_max_chars > 20000:
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'max_output_chars' must be an integer between 200 and 20000",
-        )
-    max_output_chars = int(raw_max_chars)
-
-    # enabled validation
-    raw_enabled = raw.get("enabled", True)
-    if not isinstance(raw_enabled, bool):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'enabled' must be a boolean",
-        )
-    enabled = bool(raw_enabled)
-
-    # trust_read_only_hint validation
-    raw_trust = raw.get("trust_read_only_hint", False)
-    if not isinstance(raw_trust, bool):
-        return ServerConfig(
-            name=name,
-            transport=transport,
-            command=command,
-            args=args,
-            cwd=cwd,
-            url=url,
-            allow_tools=allow_tools,
-            read_only_tools=read_only_tools,
-            validation_error="'trust_read_only_hint' must be a boolean",
-        )
-    trust_read_only_hint = bool(raw_trust)
-
-    return ServerConfig(
-        name=name,
-        transport=transport,
-        command=command,
-        args=args,
-        cwd=cwd,
-        url=url,
-        env=env,
-        env_from=env_from,
-        headers=headers,
-        headers_from=headers_from,
-        allow_tools=allow_tools,
-        read_only_tools=read_only_tools,
-        trust_read_only_hint=trust_read_only_hint,
-        timeout_seconds=timeout_seconds,
-        max_output_chars=max_output_chars,
-        enabled=enabled,
-        validation_error=None,
-    )
+    # What an invalid entry still shows about itself; everything else keeps its default.
+    shown: dict[str, Any] = {"name": name, "transport": "stdio"}
+    try:
+        if index >= MAX_SERVERS:
+            if isinstance(raw, dict):
+                shown["transport"] = raw.get("transport", "stdio")
+            raise _Invalid(f"Maximum {MAX_SERVERS} servers limit exceeded")
+        if not isinstance(raw, dict):
+            raise _Invalid("Server definition must be a JSON object")
+        transport = raw.get("transport")
+        shown["transport"] = str(transport or "stdio")
+        if not SERVER_NAME_RE.match(name):
+            raise _Invalid(f"Invalid server name '{name}': must match ^[a-z0-9][a-z0-9_-]{{0,31}}$")
+        if transport == "stdio":
+            command = raw.get("command")
+            if not isinstance(command, str) or not os.path.isabs(command):
+                raise _Invalid("stdio transport requires an absolute 'command' path")
+            shown["command"] = command
+            shown["args"] = _strings(raw, "args")
+            if not isinstance(raw.get("cwd"), str | None):
+                raise _Invalid("'cwd' must be a string")
+            shown["cwd"] = raw.get("cwd")
+        elif transport == "http":
+            url = raw.get("url")
+            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                raise _Invalid("http transport requires a URL starting with http:// or https://")
+            shown["url"] = url
+        else:
+            raise _Invalid(f"Invalid transport '{transport}': must be 'stdio' or 'http'")
+        if "allow_tools" not in raw:
+            raise _Invalid("'allow_tools' is required (list of strings or ['*'])")
+        shown["allow_tools"] = _strings(raw, "allow_tools")
+        read_only_tools = _strings(raw, "read_only_tools")
+        if "*" in read_only_tools:
+            raise _Invalid("'read_only_tools' cannot contain '*' wildcard")
+        shown["read_only_tools"] = read_only_tools
+        rest = {
+            "env": _mapping(raw, "env"),
+            "env_from": _from_env(raw, "env_from"),
+            "headers": _mapping(raw, "headers"),
+            "headers_from": _from_env(raw, "headers_from"),
+            "timeout_seconds": _integer(raw, "timeout_seconds", 30, 1, 120),
+            "max_output_chars": _integer(raw, "max_output_chars", 4000, 200, 20000),
+            "enabled": _switch(raw, "enabled", True),
+            "trust_read_only_hint": _switch(raw, "trust_read_only_hint", False),
+        }
+    except _Invalid as exc:
+        return ServerConfig(**shown, validation_error=str(exc))
+    return ServerConfig(**shown, **rest)
 
 
 def load_mcp_servers(config_path: Path) -> tuple[dict[str, ServerConfig], str | None]:

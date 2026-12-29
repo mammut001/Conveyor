@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -586,3 +586,17 @@ async def github_comment_adapter(settings: Settings, arg: str, **_kw) -> ToolRes
     number = parts[0].strip()
     body = parts[1].strip()
     return github_comment(settings, number, body)
+
+
+TOOLS = (
+    PersonalTool("github.status", "GitHub 连接状态", DangerLevel.READ, github_status_adapter, keywords=("github",), blocking=True),
+    PersonalTool("github.issues", "列出 Issues", DangerLevel.READ, github_issues_adapter, keywords=("issue",), blocking=True),
+    PersonalTool("github.issue", "查看 Issue 详情", DangerLevel.READ, github_issue_adapter, blocking=True),
+    PersonalTool("github.prs", "列出 Pull Requests", DangerLevel.READ, github_prs_adapter, keywords=("pr", "pull request"), blocking=True),
+    PersonalTool("github.pr", "查看 PR 详情", DangerLevel.READ, github_pr_adapter, blocking=True),
+    PersonalTool("github.ci", "CI 状态", DangerLevel.READ, github_ci_adapter, keywords=("ci", "构建"), blocking=True),
+    PersonalTool("github.create_issue", "创建 Issue (审计) (<标题> | <正文>)", DangerLevel.WRITE_SAFE, github_create_issue_adapter,
+                 keywords=("创建 issue",), blocking=True),
+    PersonalTool("github.comment", "评论 Issue/PR (需确认) (<编号> | <正文>)", DangerLevel.WRITE, github_comment_adapter,
+                 keywords=("评论",), blocking=True),
+)

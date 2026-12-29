@@ -1,22 +1,20 @@
-"""personal_tools/base.py — foundation types for Conveyor Personal Tools Hub.
+"""personal_tools/base.py — the types every personal tool module uses.
 
-Future phases (Gmail, Calendar, Contacts, GitHub) will implement
-BasePersonalTool subclasses here. OAuth tokens stay outside Codex
-prompt reach — only thin tool executors run server-side.
+OAuth tokens stay outside Codex prompt reach: only the executors, which run
+on the server, ever see them.
 """
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
 
-from conveyor.core.config import Settings
 from conveyor.core.danger_level import DangerLevel
 
 __all__ = [
     "DangerLevel",
     "ToolResult",
-    "PersonalToolSpec",
-    "BasePersonalTool",
+    "PersonalExecutor",
+    "PersonalTool",
 ]
 
 
@@ -26,19 +24,20 @@ class ToolResult:
     text: str
 
 
+PersonalExecutor = Callable[..., Awaitable[ToolResult]]
+
+
 @dataclass(frozen=True)
-class PersonalToolSpec:
-    """Registry entry for a namespaced personal tool (e.g. notes.add)."""
+class PersonalTool:
+    """One tool, e.g. notes.add: what the chat is told about it, and the function that runs it.
+
+    A module lists its tools in TOOLS, and registry.py collects them.
+    """
 
     name: str
     summary: str
     danger: DangerLevel
+    executor: PersonalExecutor
     keywords: tuple[str, ...] = ()
-
-
-class BasePersonalTool(Protocol):
-    """Server-side personal tool. Never receives OAuth secrets via Codex."""
-
-    spec: PersonalToolSpec
-
-    async def run(self, settings: Settings, arg: str, *, operator_id: str) -> ToolResult: ...
+    # Waits for the network, a subprocess or many files, so it runs in a thread of its own.
+    blocking: bool = False

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text
 from personal_tools.memory_scope import (
     enabled,
@@ -572,3 +572,13 @@ def api_list(
         "shared": shared(settings),
         "profile_cap": PROFILE_CAP,
     }
+
+
+TOOLS = (
+    PersonalTool("memory.remember", "记住一句话事实（跨会话；需确认；不存密钥）", DangerLevel.WRITE, memory_remember,
+                 keywords=("记住", "remember")),
+    PersonalTool("memory.forget", "删除一条长期记忆（<#id 或原句>；需确认；真正删除）", DangerLevel.WRITE, memory_forget,
+                 keywords=("忘掉", "忘记", "forget")),
+    PersonalTool("memory.list", "列出长期记忆（档案 + 日志）", DangerLevel.READ, memory_list, keywords=("记忆列表",)),
+    PersonalTool("memory.search", "搜索长期记忆", DangerLevel.READ, memory_search, keywords=("搜索记忆",)),
+)

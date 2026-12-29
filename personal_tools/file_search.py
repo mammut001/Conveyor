@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -392,3 +392,11 @@ async def files_search_adapter(settings: Settings, arg: str, **kw) -> ToolResult
 async def files_read_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     operator_id = kw.get("operator_id", "")
     return read_file(settings, arg, operator_id=operator_id)
+
+
+TOOLS = (
+    PersonalTool("files.list_roots", "列出搜索根目录", DangerLevel.READ, files_list_roots_adapter,
+                 keywords=("搜索根目录", "文件根目录"), blocking=True),
+    PersonalTool("files.search", "搜索文件", DangerLevel.READ, files_search_adapter, keywords=("搜索文件", "文件搜索"), blocking=True),
+    PersonalTool("files.read", "读取文件", DangerLevel.READ, files_read_adapter, keywords=("读取文件",), blocking=True),
+)

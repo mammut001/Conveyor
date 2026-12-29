@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.web_runtime import WebRuntime
 from personal_tools.web_search import SearchResult
 
@@ -240,3 +240,9 @@ async def project_research_adapter(settings: Settings, arg: str, **kw) -> ToolRe
     if len(parts) == 2 and parts[0].isdigit():
         return project_research_collect(settings, operator_id, parts[1], parts[0])
     return project_research_collect(settings, operator_id, arg)
+
+
+TOOLS = (
+    PersonalTool("research.run", "Web 研究", DangerLevel.READ, research_adapter, keywords=("研究", "research"), blocking=True),
+    PersonalTool("research.project", "项目相关研究", DangerLevel.READ, project_research_adapter, keywords=("项目研究",), blocking=True),
+)

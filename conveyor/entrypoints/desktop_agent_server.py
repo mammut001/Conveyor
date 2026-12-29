@@ -16,6 +16,7 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
 from conveyor.core.config import load_runtime_settings
+from conveyor.core.env_fields import read_text
 from conveyor.desktop.desktop_observe_requests import (
     claim_observe_request,
     complete_observe_request,
@@ -696,7 +697,7 @@ class DesktopAgentHTTPHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    host = os.getenv("CONVEYOR_DESKTOP_AGENT_SERVER_HOST", "127.0.0.1").strip()
+    host = read_text("CONVEYOR_DESKTOP_AGENT_SERVER_HOST", default="127.0.0.1")
     port_str = os.getenv("CONVEYOR_DESKTOP_AGENT_SERVER_PORT", "8766").strip()
     try:
         port = int(port_str)
