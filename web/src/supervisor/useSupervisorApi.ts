@@ -1,4 +1,5 @@
 import { useCallback } from 'react'
+import { replyBody } from '../replyBody'
 
 export function useSupervisorApi(token: string) {
   const apiCall = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -10,7 +11,7 @@ export function useSupervisorApi(token: string) {
         ...(init?.headers || {}),
       },
     })
-    const body = await res.json().catch(() => ({}))
+    const body = await replyBody(res, init?.method)
     if (!res.ok) {
       const err = new Error(body.error || body.message || `请求失败 (${res.status})`) as Error & { status?: number; code?: string }
       err.status = res.status

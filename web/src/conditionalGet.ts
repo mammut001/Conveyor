@@ -1,3 +1,5 @@
+import { replyBody } from './replyBody'
+
 /** Per-token conditional GET reader: keeps each parsed value alongside its ETag. */
 export class HttpStatusError extends Error {
   status: number
@@ -36,8 +38,7 @@ export function createConditionalReader(): ConditionalReader {
       const raw = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`
       throw new HttpStatusError(res.status, raw)
     }
-    const data = await res.json().catch(() => null)
-    const value = parse(data)
+    const value = parse(await replyBody(res))
     if (res.status === 200) {
       const etag = res.headers.get('ETag')
       if (etag) entries.set(path, { etag, value })

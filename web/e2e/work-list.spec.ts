@@ -34,7 +34,7 @@ async function install(page: Page, options: Options = {}) {
   const workflows = options.workflows ?? false
   const seen: Seen[] = []
   const state = {
-    jobsMode: 'ok' as 'ok' | 'fail',
+    jobsMode: 'ok' as 'ok' | 'fail' | 'cut',
     jobs: [RUNNING_JOB] as unknown[],
     sessions: [] as unknown[],
     jobsEtag: '"jobs-v1"',
@@ -87,6 +87,9 @@ async function install(page: Page, options: Options = {}) {
       const status = isWorkList && ifNoneMatch === state.jobsEtag ? 304 : 200
       if (isWorkList) seen.push({ path, ifNoneMatch, status })
       if (status === 304) return route.fulfill({ status: 304, headers: { etag: state.jobsEtag } })
+      if (isWorkList && state.jobsMode === 'cut') {
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { etag: state.jobsEtag }, body: '{"jobs": [{"id": "job-ru' })
+      }
       return json({ jobs: state.jobs }, 200, { etag: state.jobsEtag })
     }
     if (path === '/api/sessions') {
@@ -202,6 +205,30 @@ test('keeps rows on failed poll, clears note on recovery, and reuses rows on 304
   await expect(list.locator('.work-note')).toHaveCount(0)
   await expect(list.locator('.work-item')).toHaveCount(1)
   await expect(list).toContainText('一次改代码')
+})
+
+test('a reply cut off halfway keeps the rows, and the next poll asks for the full list again', async ({ page }) => {
+  await page.clock.install()
+  const { state, seen } = await install(page)
+  await page.goto('/#tasks')
+
+  const list = page.locator('.work-list')
+  await expect(list.locator('.work-item')).toHaveCount(1)
+
+  state.jobsMode = 'cut'
+  state.jobsEtag = '"jobs-v2"'
+  seen.length = 0
+  await page.clock.fastForward(5_100)
+  await expect.poll(() => seen.some(item => item.path === '/api/jobs' && item.status === 200)).toBe(true)
+  await expect(list.locator('.work-note')).toContainText('改代码没加载出来，其他的还在。')
+  await expect(list.locator('.work-item')).toHaveCount(1)
+
+  state.jobsMode = 'ok'
+  seen.length = 0
+  await page.clock.fastForward(5_100)
+  await expect.poll(() => seen.find(item => item.path === '/api/jobs')?.ifNoneMatch).toBe('"jobs-v1"')
+  await expect(list.locator('.work-note')).toHaveCount(0)
+  await expect(list.locator('.work-item')).toHaveCount(1)
 })
 
 test('initial failure shows the note without the empty message', async ({ page }) => {

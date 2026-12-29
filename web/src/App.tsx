@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { leavePwa } from './pwa'
 import type { Agent } from './components/AgentList'
+import { replyBody } from './replyBody'
 import type { TranscriptMessage } from './runtime'
 import { dropApproval, isStale } from './approvalFreshness'
 import type { JobEvent as EventItem } from './jobEvents'
@@ -365,7 +366,7 @@ export default function App() {
       response = await send()
     }
     if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
-    const body = await response.json().catch(() => ({}))
+    const body = await replyBody(response, init?.method)
     if (!response.ok) throw new Error(body.error || body.message || `Request failed (${response.status})`)
     if (cacheable) {
       const etag = response.headers.get('ETag')
