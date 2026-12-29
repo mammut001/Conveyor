@@ -439,6 +439,43 @@ test('typing as the new conversation textarea gets focus keeps carried text and 
   expect(gap).toEqual({ hits: 1, value: 'Carry text', start: 10, end: 10, voiceDisabled: true })
 })
 
+test('new conversation textarea is already activeElement at the commit observer microtask', async ({ page }) => {
+  const { releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+  const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
+  await openMenuAndPickBeta()
+  await page.keyboard.type('Keep focus')
+  await expect(input).toHaveValue('Keep focus')
+  await page.evaluate(() => {
+    const owner = document.querySelector('textarea[aria-label="给 Beta 发消息"]')
+    const state = window as unknown as {
+      __firstMoment?: { found: boolean; isActive: boolean; value: string; start: number; end: number }
+    }
+    state.__firstMoment = { found: false, isActive: false, value: '', start: -1, end: -1 }
+    const observer = new MutationObserver(() => {
+      const next = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="给 Beta 发消息"]')
+      if (!next || next === owner) return
+      observer.disconnect()
+      state.__firstMoment = {
+        found: true,
+        isActive: document.activeElement === next,
+        value: next.value,
+        start: next.selectionStart,
+        end: next.selectionEnd,
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
+  releaseCreate()
+  await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+  await expect(input).toHaveValue('Keep focus')
+  const firstMoment = await page.evaluate(() => (
+    window as unknown as {
+      __firstMoment?: { found: boolean; isActive: boolean; value: string; start: number; end: number }
+    }
+  ).__firstMoment)
+  expect(firstMoment).toEqual({ found: true, isActive: true, value: 'Keep focus', start: 10, end: 10 })
+})
+
 test('editing after queued enter cancels auto send', async ({ page }) => {
   const { chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
   const input = page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })
@@ -646,6 +683,39 @@ test('leading mention of a known assistant fills the composer without auto-sendi
   await expect(betaInput).toHaveValue('@Main check this')
   await page.waitForTimeout(100)
   expect(chatRequests).toHaveLength(0)
+})
+
+test('fast typing straight through the new conversation switch keeps every character', async ({ browser }) => {
+  const text = 'The quick brown fox jumps over the lazy dog and keeps typing!!'
+  expect(text).toHaveLength(62)
+  for (const releaseMs of [28, 34, 40, 46, 52]) {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    try {
+      const { fresh, chatRequests, releaseCreate, openMenuAndPickBeta } = await setupDelayedNewChat(page)
+      await openMenuAndPickBeta()
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        releaseCreate()
+      }
+      const timer = setTimeout(release, releaseMs)
+      try {
+        await page.keyboard.type(text, { delay: 4 })
+        release()
+        await page.keyboard.press('Enter')
+      } finally {
+        clearTimeout(timer)
+      }
+      await expect.poll(() => chatRequests.length).toBe(1)
+      expect(chatRequests[0]).toEqual({ message: text, session_id: fresh.session_id })
+      await expect(page.locator('.chat-composer-hint[role="status"]')).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: '给 Beta 发消息', exact: true })).toHaveValue('')
+    } finally {
+      await context.close()
+    }
+  }
 })
 
 test.describe('touch phone new conversation', () => {
