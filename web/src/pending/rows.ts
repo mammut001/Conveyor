@@ -44,6 +44,8 @@ export type PendingRow = {
   at: number
   open: boolean
   outcome?: string
+  /** Pressed, but the reply that says what came of it was cut off: while the server lists the row, that counts. */
+  uncertain?: boolean
   primary?: PendingAction
   secondary?: PendingAction
   domId: string
@@ -145,7 +147,7 @@ export function rowsFromInbox(items: unknown): PendingRow[] {
       primary: open ? (waiting ? { kind: 'approve', label: '批准' } : { kind: 'open', label: '去看' }) : undefined,
       secondary: open && waiting ? { kind: 'reject', label: '拒绝' } : undefined,
       domId: `pending-inbox-${id}`,
-      approvalId: waiting && approval && approval.id ? String(approval.id) : undefined,
+      approvalId: approval && approval.id ? String(approval.id) : undefined,
       inboxId: id,
     })
   }
@@ -366,10 +368,19 @@ export function rowsFromBrowser(approvals: unknown): PendingRow[] {
   return rows
 }
 
-/** Drop an inbox approval row when the same approval is already in the approval inbox. */
+/** The outcome of a press whose reply was cut off. */
+export const UNHEARD = '结果不确定'
+
+/** What a routine asks for is in the inbox and in the approval inbox: show it once. */
 export function dedupeRows(rows: PendingRow[]): PendingRow[] {
-  const approvalIds = new Set(rows.filter(row => row.source === 'approval' && row.approvalId).map(row => row.approvalId))
-  return rows.filter(row => !(row.source === 'inbox' && row.approvalId && approvalIds.has(row.approvalId)))
+  const idsIn = (source: PendingRow['source'], list: PendingRow[]) =>
+    new Set(list.filter(row => row.source === source && row.approvalId).map(row => row.approvalId))
+  // Where the page did not hear the outcome, the inbox says how it stands: that was read afterwards.
+  const inbox = idsIn('inbox', rows)
+  const left = rows.filter(row => !(row.source === 'approval' && row.outcome === UNHEARD && inbox.has(row.approvalId)))
+  const approvals = idsIn('approval', left)
+  // A result that nobody has looked at yet stays.
+  return left.filter(row => !(row.source === 'inbox' && approvals.has(row.approvalId) && (!row.open || row.primary?.kind === 'approve')))
 }
 
 export function orderRows(rows: PendingRow[]): PendingRow[] {
@@ -383,11 +394,14 @@ export function splitRows(rows: PendingRow[]): { open: PendingRow[]; history: Pe
 
 /** Force rows the user already handled into 历史, and keep ones the server dropped. */
 export function applyHandled(live: PendingRow[], handled: PendingRow[]): PendingRow[] {
-  const outcomes = new Map(handled.map(row => [row.key, row.outcome || '已处理']))
-  // A live reconciliation incident means the outcome is uncertain; never hide it behind an earlier click.
-  const merged = live.map(row => outcomes.has(row.key) && !row.reconciliation
-    ? { ...row, open: false, outcome: outcomes.get(row.key), primary: undefined, secondary: undefined }
-    : row)
+  const pressed = new Map(handled.map(row => [row.key, row]))
+  const merged = live.map(row => {
+    const before = pressed.get(row.key)
+    // A live reconciliation incident means the outcome is uncertain; never hide it behind an earlier click.
+    if (!before || row.reconciliation) return row
+    if (before.uncertain) return { ...row, uncertain: true }
+    return { ...row, open: false, outcome: before.outcome || '已处理', primary: undefined, secondary: undefined }
+  })
   const keys = new Set(merged.map(row => row.key))
   for (const row of handled) {
     if (!keys.has(row.key)) merged.push({ ...row, open: false, primary: undefined, secondary: undefined })

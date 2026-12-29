@@ -8,7 +8,6 @@
 .live-screen-thumb:hover .live-screen-open, .live-screen-thumb:focus-visible .live-screen-open { opacity: 1; }
 .live-screen-viewer { width: min(1280px, 100%); }
 .live-screen-viewer.controlling { border-color: #2f9e5b; box-shadow: 0 0 0 1px #2f9e5b, 0 24px 80px rgba(0, 0, 0, .55); }
-.live-screen-actions { display: flex; align-items: center; gap: 10px; }
 .live-screen-take, .live-screen-release { padding: 8px 15px; border: 1px solid transparent; border-radius: 9px; font-size: 13px; font-weight: 650; cursor: pointer; }
 .live-screen-take { background: #f5f7fa; color: #11151b; }
 .live-screen-take:hover:not(:disabled) { background: #fff; }
@@ -17,16 +16,20 @@
 .live-screen-viewer .screen-viewer-image-frame { padding: 0; }
 .live-screen-canvas { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; outline: none; }
 .live-screen-viewer.controlling .live-screen-canvas { cursor: default; touch-action: none; }
-.live-screen-footer { align-items: center; }
-.live-screen-footer form { display: flex; flex: 1; gap: 8px; min-width: 0; }
-.live-screen-footer input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #384252; border-radius: 8px; background: #11151b; color: #e8edf3; font-size: 12px; }
-.live-screen-footer form button { padding: 7px 12px; border: 1px solid #384252; border-radius: 8px; background: #1a2029; color: #d9e0ea; font-size: 12px; cursor: pointer; }
+.live-screen-viewer .screen-viewer-footer { align-items: center; }
+.live-screen-viewer form { display: flex; flex: 1; gap: 8px; min-width: 0; }
+.live-screen-viewer input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #384252; border-radius: 8px; background: #11151b; color: #e8edf3; font-size: 12px; }
+.live-screen-viewer form button { padding: 7px 12px; border: 1px solid #384252; border-radius: 8px; background: #1a2029; color: #d9e0ea; font-size: 12px; cursor: pointer; }
 .live-screen-error { color: #ff9c9c; }
 @media (hover: none) { .live-screen-open { opacity: 1; } }
 @media (max-width: 760px) {
-  .live-screen-footer { flex-direction: column; align-items: stretch; gap: 8px; }
-  .live-screen-actions { gap: 6px; }
+  .live-screen-viewer .screen-viewer-footer { flex-direction: column; align-items: stretch; gap: 8px; }
+  .live-screen-viewer .screen-viewer-actions { gap: 6px; }
+  .live-screen-viewer .screen-viewer-actions button:not(.close-button) { padding-inline: 10px; }
+  .live-screen-viewer input { min-height: 44px; }
 }
+/* An iPhone enlarges the whole page when a smaller input takes focus. */
+@media (pointer: coarse) { .live-screen-viewer input { font-size: 16px; } }
 
 .unlock-card label.remember-token { display: flex; align-items: flex-start; gap: 9px; margin: 0 0 14px; cursor: pointer; }
 .unlock-card label.remember-token input { width: auto; margin: 2px 0 0; padding: 0; }

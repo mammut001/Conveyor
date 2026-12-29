@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import '../ux/workers.css'
 
+import { replyBody } from '../http/replyBody'
+import { problemIn, send } from '../http/request'
 import {
   describeServerError,
   guideText,
@@ -9,9 +11,9 @@ import {
 } from '../workers/format'
 import type {
   Problem,
-  ServerError,
   SwitchLogEntry,
   Worker,
+  WorkersCall,
   WorkersPayload,
 } from '../workers/types'
 
@@ -65,18 +67,10 @@ export function WorkersPanel({ token }: { token: string }) {
     if (Array.isArray(data.switch_log)) setSwitchLog(data.switch_log)
   }, [])
 
-  const call = useCallback(async (path: string, method = 'GET', body?: unknown) => {
-    const headers: Record<string, string> = { Authorization: 'Bearer ' + token }
-    if (body !== undefined) headers['Content-Type'] = 'application/json'
-    const response = await fetch(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache: method === 'GET' ? 'no-store' : undefined,
-    })
-    if (!response.ok) return { ok: false as const, status: response.status, data: null, err: await readError(response) }
-    const data = await response.json().catch(() => null) as unknown
-    return { ok: true as const, status: response.status, data, err: {} as ServerError }
+  const call: WorkersCall = useCallback(async (path, method = 'GET', body) => {
+    const response = await send(token, path, { method, json: body, cache: method === 'GET' ? 'no-store' : undefined })
+    if (!response.ok) return { ok: false, status: response.status, data: null, err: await readError(response) }
+    return { ok: true, status: response.status, data: await replyBody(response, method), err: {} }
   }, [token])
 
   const load = useCallback(async () => {
@@ -100,6 +94,13 @@ export function WorkersPanel({ token }: { token: string }) {
       setLoaded(true)
     }
   }, [call, applyPayload])
+
+  // The server answers a change on this page with the new list; without that reply, read it.
+  const adopt = useCallback(async (reply: unknown, replace = false) => {
+    const data = reply as WorkersPayload | null
+    if (Array.isArray(data?.workers)) applyPayload(data, replace)
+    else await load()
+  }, [applyPayload, load])
 
   useEffect(() => {
     setLoaded(false)
@@ -156,7 +157,7 @@ export function WorkersPanel({ token }: { token: string }) {
         setActionProblem(describeServerError(res.err, '检测执行者失败，请稍后重试。'))
         return
       }
-      applyPayload(res.data as WorkersPayload)
+      await adopt(res.data)
       setNotice(hadPending ? '已完成检测。你还没保存的顺序和开关改动都还在，点「保存顺序」才会生效。' : '已完成执行者检测。')
     } catch {
       setActionProblem({ message: '无法连接服务器，检测未完成。' })
@@ -175,7 +176,7 @@ export function WorkersPanel({ token }: { token: string }) {
         setActionProblem(describeServerError(res.err, '刷新用量失败，请稍后重试。'))
         return
       }
-      applyPayload(res.data as WorkersPayload)
+      await adopt(res.data)
       setNotice('已刷新用量。')
     } catch {
       setActionProblem({ message: '无法连接服务器，用量没有刷新。' })
@@ -194,15 +195,14 @@ export function WorkersPanel({ token }: { token: string }) {
         setActionProblem(describeServerError(res.err, '测试没有跑成功，请稍后重试。'))
         return
       }
-      // The POST returns the full workers payload; adopt it so the card shows the fresh result.
-      const data = res.data as WorkersPayload | null
-      if (data && Array.isArray(data.workers)) applyPayload(data)
+      // The card then shows the fresh result.
+      await adopt(res.data)
     } catch {
       setActionProblem({ message: '无法连接服务器，测试没有跑。' })
     } finally {
       setCheckingId('')
     }
-  }, [call, applyPayload])
+  }, [call, adopt])
 
   const moveWorker = useCallback((index: number, direction: -1 | 1) => {
     const list = workersRef.current
@@ -236,7 +236,7 @@ export function WorkersPanel({ token }: { token: string }) {
         return
       }
       setOrderDirty(false)
-      applyPayload(res.data as WorkersPayload, true)
+      await adopt(res.data, true)
       setNotice('已保存执行者顺序。')
     } catch {
       setActionProblem({ message: '无法连接服务器，顺序没有保存。' })
@@ -255,26 +255,27 @@ export function WorkersPanel({ token }: { token: string }) {
         setActionProblem(describeServerError(res.err, '保存换班线失败，请稍后重试。'))
         return
       }
-      applyPayload(res.data as WorkersPayload)
+      await adopt(res.data)
       setNotice(`已保存：${labelOf(id)} 用量到 ${percent}% 时换下一个。`)
     } catch {
       setActionProblem({ message: '无法连接服务器，换班线没有保存。' })
     } finally {
       setSavingThresholdId('')
     }
-  }, [call, applyPayload, labelOf])
+  }, [call, adopt, labelOf])
 
   const installWorker = useCallback(async (worker: Worker) => {
     setInstallingId(worker.id)
     setActionProblem(null)
     try {
-      const response = await fetch(`/api/workers/${encodeURIComponent(worker.id)}/install`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: true }),
-      })
+      const response = await send(token, `/api/workers/${encodeURIComponent(worker.id)}/install`, { json: { confirm: true } })
       const data = await response.json().catch(() => null) as { ok?: boolean; output?: string; error?: string; code?: string } | null
-      const output = data?.output || data?.error || (response.ok ? '安装完成。' : `HTTP ${response.status}`)
+      if (response.ok && !data) {
+        setNotice(`${worker.label} 的安装结果没有传回来，请看下面的列表里它装好了没有。`)
+        await load()
+        return
+      }
+      const output = data?.output || problemIn(data).text || (response.ok ? '安装完成。' : `HTTP ${response.status}`)
       setInstallOutput(prev => ({
         ...prev,
         [worker.id]: { ok: Boolean(data?.ok), output },
@@ -302,14 +303,14 @@ export function WorkersPanel({ token }: { token: string }) {
         setActionProblem(describeServerError(res.err, '清除额度冷却失败。'))
         return
       }
-      applyPayload(res.data as WorkersPayload)
+      await adopt(res.data)
       setNotice(`已重置 ${labelOf(id) || id} 的额度状态。`)
     } catch {
       setActionProblem({ message: '无法连接服务器，清除额度冷却失败。' })
     } finally {
       setResettingId('')
     }
-  }, [call, applyPayload, labelOf])
+  }, [call, adopt, labelOf])
 
   const copyCommand = useCallback(async (text: string, origin: HTMLElement | null = null) => {
     try {

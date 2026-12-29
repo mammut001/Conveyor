@@ -1,3 +1,4 @@
+import { replyProblem } from '../http/request'
 import type { Problem, ServerError, SwitchLogEntry, Worker, WorkerCheck } from './types'
 
 export const MODEL_SEARCH_MIN = 15
@@ -132,19 +133,8 @@ export function overThresholdResetAt(worker: Worker): number | null {
 
 
 export async function readError(response: Response): Promise<ServerError> {
-  try {
-    const body = await response.json()
-    if (body && typeof body === 'object') {
-      return {
-        error: typeof body.error === 'string' ? body.error : undefined,
-        code: typeof body.code === 'string' ? body.code : undefined,
-        status: response.status,
-      }
-    }
-  } catch {
-    // ignore json parse error
-  }
-  return { error: `HTTP ${response.status}`, status: response.status }
+  const { text, code, status } = await replyProblem(response)
+  return { error: text || `HTTP ${status}`, code: code || undefined, status }
 }
 
 export function describeServerError(err: ServerError, fallback: string): Problem {

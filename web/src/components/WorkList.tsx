@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import './workList.css'
-import { createConditionalReader, HttpStatusError } from '../conditionalGet'
+import { createConditionalReader } from '../http/conditionalGet'
+import { RequestError } from '../http/request'
 import {
   defaultWorkKey, groupWorkRows, hasDistinctNext, rowsFromGoals, rowsFromJobs, rowsFromTasks, rowsFromWorkflows,
   splitWorkRows, type WorkGroup, type WorkRow,
@@ -74,7 +75,7 @@ export function WorkList({
           return await reader.read(token, path, data => pickList(data, keys))
         } catch (err) {
           // 404 and 409 mean this source is off. Anything else that is not OK is a failure.
-          if (err instanceof HttpStatusError && (err.status === 404 || err.status === 409)) return []
+          if (err instanceof RequestError && (err.status === 404 || err.status === 409)) return []
           failed.push({ label, raw: err instanceof Error ? err.message : '请求失败' })
           return null
         }

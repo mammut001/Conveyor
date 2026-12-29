@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { replyProblem, send } from '../http/request';
 import { ChatRequestError, describeChatError, formatChatTime } from './chatFormat';
 import { timeMs } from '../pending/rows';
 
@@ -36,15 +37,9 @@ export function OutboundDraftCard({ item, token, onDone }: {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(`/api/approval-inbox/${encodeURIComponent(item.id)}/draft`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expected_hash: item.draft_hash, draft, decision }),
-      });
-      const raw = await response.json().catch(() => null);
-      const result = raw && typeof raw === 'object' ? raw as { error?: unknown; status?: unknown } : {};
-      if (!response.ok) throw new ChatRequestError(typeof result.error === 'string' ? result.error : '', response.status);
-      const status = result.status;
+      const response = await send(token, `/api/approval-inbox/${encodeURIComponent(item.id)}/draft`, { json: { expected_hash: item.draft_hash, draft, decision } });
+      if (!response.ok) throw new ChatRequestError((await replyProblem(response)).text, response.status);
+      const status = (await response.json().catch(() => null) as { status?: unknown } | null)?.status;
       if (status !== 'sent' && status !== 'denied') {
         if (decision === 'send' || status === 'needs_reconciliation') {
           // The write may have gone out: say so and keep the card, so nothing is sent twice.

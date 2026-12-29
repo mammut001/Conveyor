@@ -70,7 +70,7 @@
 .host-screen-preview figcaption span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .screen-viewer-backdrop {
   position: fixed;
-  z-index: 40;
+  z-index: 1100;
   inset: 0;
   display: grid;
   place-items: center;
@@ -90,19 +90,29 @@
   background: #11151b;
   box-shadow: 0 30px 100px rgba(0, 0, 0, .46);
 }
-.screen-viewer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 18px 21px; border-bottom: 1px solid #29313d; }
+.screen-viewer-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 18px; padding: 18px 21px; border-bottom: 1px solid #29313d; }
 .screen-viewer-header .eyebrow { margin: 0 0 5px; color: #96a1b1; }
 .screen-viewer-header h2 { margin: 0; color: #f5f7fa; font-size: 16px; }
 .screen-viewer-header p:last-child { margin: 5px 0 0; color: #99a3b0; font-size: 11px; }
 .screen-viewer-header .close-button { border-color: #384252; color: #d9e0ea; background: #1a2029; }
-.screen-viewer-image-frame { display: grid; place-items: center; min-height: 0; padding: 18px; overflow: hidden; background: #080a0e; }
+.screen-viewer-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; white-space: nowrap; }
+.screen-viewer-image-frame { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; padding: 18px; overflow: hidden; background: #080a0e; }
 .screen-viewer-image-frame img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 .screen-viewer-footer { display: flex; justify-content: space-between; gap: 18px; padding: 11px 21px; border-top: 1px solid #29313d; color: #909aa8; font-size: 10px; line-height: 1.4; }
 
-@media (max-width: 620px) {
+@media (max-width: 620px), (max-height: 500px) {
   .screen-viewer-backdrop { padding: 0; }
   .screen-viewer { width: 100%; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
-  .screen-viewer-header { padding: 15px; }
+}
+@media (max-width: 620px) {
+  .screen-viewer-header { gap: 10px; padding: 15px; }
   .screen-viewer-image-frame { padding: 8px; }
-  .screen-viewer-footer { display: grid; gap: 4px; padding: 10px 15px; }
+  .screen-viewer-footer { display: grid; justify-content: stretch; gap: 4px; padding: 10px 15px; }
+}
+/* A phone held sideways: the height belongs to the picture. */
+@media (max-height: 500px) {
+  .screen-viewer-header { align-items: center; padding: 6px 14px; }
+  .screen-viewer-header .eyebrow, .screen-viewer-header p:last-child { display: none; }
+  .screen-viewer-image-frame { padding: 0; }
+  .screen-viewer-footer { padding: 5px 14px; }
 }

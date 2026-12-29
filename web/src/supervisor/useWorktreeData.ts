@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import { loadPendingDispatch } from './storage'
 import {
   isTaskInWorktreeContext,
@@ -27,7 +28,7 @@ export function useWorktreeData({
   refreshRepositories,
   setPendingByContext,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   token: string
   active: boolean
   selectedRepo: SupervisorRepo | null

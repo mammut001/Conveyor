@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import type { ApiCall } from '../http/request'
 import {
   computeFingerprint,
   generateRequestId,
@@ -68,7 +69,7 @@ export function useTaskActions({
   capabilities,
   setRetryPrepNote,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   contextKey: string
   selectedRepo: SupervisorRepo | null
   selectedWorktree: SupervisorWorktree | null
@@ -136,16 +137,17 @@ export function useTaskActions({
       let taskId = pending.taskId
       if (!taskId) {
         const created = await apiCall<SupervisorTask>('/api/supervisor/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             goal,
             repo_id: selectedRepo.id,
             worktree_id: selectedWorktree.id,
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             ...(sessionId ? { session_id: sessionId } : {}),
             request_id: pending.requestId,
-          }),
+          },
         })
+        // The request id makes a second press safe: it finds the task that is already there.
+        if (!created) throw new Error('服务器的回复没有传完，请再点一次「重试派发」。')
         taskId = created.id
         pending = { ...pending, taskId }
         savePendingDispatch(contextKey, pending)
@@ -155,11 +157,10 @@ export function useTaskActions({
       const dispatched = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(taskId)}/dispatch`,
         {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             roles: rolesPayload,
-          }),
+          },
         },
       )
 
@@ -171,6 +172,9 @@ export function useTaskActions({
 
       setDataByContext(prev => {
         const cur = prev[contextKey]
+        // Without the reply, the list that is read again below shows the newest task, which is this
+        // one. The owner's pick of an older task must not stand in its way.
+        if (!dispatched) return cur ? { ...prev, [contextKey]: { ...cur, userSelected: false } } : prev
         const prevTasks = cur?.tasks || []
         const updatedTasks = [dispatched, ...prevTasks.filter(t => t.id !== dispatched.id)]
         return {
@@ -227,11 +231,11 @@ export function useTaskActions({
       const updated = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(task.id)}/cancel`,
         {
-          method: 'POST',
-          body: JSON.stringify({ reason: '用户手动请求取消任务' }),
+          json: { reason: '用户手动请求取消任务' },
         },
       )
-      setDataByContext(prev => {
+      // Without the reply, the next poll shows it.
+      if (updated) setDataByContext(prev => {
         const cur = prev[contextKey]
         if (!cur) return prev
         return {
@@ -269,14 +273,13 @@ export function useTaskActions({
       const dispatched = await apiCall<SupervisorTask>(
         `/api/supervisor/tasks/${encodeURIComponent(selectedTask.id)}/dispatch`,
         {
-          method: 'POST',
-          body: JSON.stringify({
+          json: {
             ...(criteria ? { acceptance_criteria: criteria } : {}),
             roles: rolesPayload,
-          }),
+          },
         },
       )
-      if (contextKey) {
+      if (contextKey && dispatched) {
         setDataByContext(prev => {
           const cur = prev[contextKey]
           const prevTasks = cur?.tasks || []
@@ -323,10 +326,10 @@ export function useTaskActions({
     setDeployError('')
     try {
       const created = await apiCall<SupervisorDeployment>('/api/supervisor/deployments', {
-        method: 'POST',
-        body: JSON.stringify({ task_id: selectedTask.id }),
+        json: { task_id: selectedTask.id },
       })
-      setDataByContext(prev => {
+      // Without the reply, the next poll shows it.
+      if (created) setDataByContext(prev => {
         const cur = prev[contextKey]
         if (!cur) return prev
         return {

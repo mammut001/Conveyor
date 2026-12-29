@@ -317,6 +317,11 @@ async def run_web_chat(
         port.emit("done", {"outcome": "error"})
 
 
+# What the card in the conversation says afterwards. After any other outcome nothing was carried
+# out, and the card goes by its token: still waiting, or expired.
+_DECISIONS = {"accepted": "approved", "failed": "approved", "rejected": "denied"}
+
+
 async def decide_tool_approval(
     pending: PendingToolAction,
     approve: bool,
@@ -364,7 +369,7 @@ async def decide_tool_approval(
             metadata={
                 "approval_id": token,
                 "tool_name": pending.tool_name,
-                "decision": "not_run" if status == "lane_busy" else ("approved" if approve else "denied"),
+                "decision": _DECISIONS.get(status, "not_run"),
             },
         )
     except Exception:

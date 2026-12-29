@@ -1,5 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { replyBody } from '../http/replyBody';
+import { replyProblem, send } from '../http/request';
 import { type TaskSuggestion } from './taskDraftHandoff';
 import { useMediaQuery } from '../ux/shellNav';
 import {
@@ -28,6 +30,9 @@ import {
   takeNewConversation,
   useNewConversation,
 } from '../chat/newConversation';
+
+/** Done, but the reply was cut off: only the stored conversation knows what came of it. */
+const RESULT_LOST: ChatError = { message: '操作的结果没有传回来，点「重试」重新读取对话就能看到。', action: 'history' };
 
 function findMentionedAgent(
   text: string,
@@ -220,14 +225,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     // The panel says which conversation it is showing, so the 会话 sidebar can highlight it.
     onSessionChangeRef.current?.(sid);
     try {
-      const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sid)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, `/api/chat/history?session_id=${encodeURIComponent(sid)}`);
       if (version !== historyVersionRef.current) return null;
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || '', res.status);
-      }
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
       const data = await res.json();
       if (version !== historyVersionRef.current) return null;
       if (Array.isArray(data.messages)) {
@@ -363,55 +363,48 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     textareaRef.current?.focus();
   };
 
+  // Reading the conversation again would wipe words that only this page has: an answer that is
+  // being written, or the half of one that broke off.
+  const hasUnstored = () => sendingRef.current || messagesRef.current.some(m => m.interrupted);
+  const readResult = async () => {
+    const version = historyVersionRef.current + 1;
+    if (hasUnstored() || (!await loadHistory(sessionIdRef.current) && historyVersionRef.current === version)) setError(RESULT_LOST);
+  };
+
   const handleApprovalDecision = async (approvalId: string, approve: boolean) => {
     setApprovalsInProgress(prev => ({ ...prev, [approvalId]: true }));
     setError(null);
+    const settle = (status: string, result?: string) => setMessages(prev => prev.flatMap(m => {
+      if (m.pendingApproval?.id !== approvalId) return [m];
+      const { tool_name, arg, summary } = m.pendingApproval;
+      const settled: ChatMessage = { ...m, pendingApproval: undefined, resolvedApproval: { tool_name, arg, summary, status } };
+      return result ? [settled, { id: `result-${approvalId}`, role: 'assistant', text: result, created_at: new Date().toISOString() }] : [settled];
+    }));
     try {
-      const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({}),
-      });
-      // 404 = token already decided elsewhere or expired.
-      if (!res.ok && res.status !== 404) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || '', res.status);
+      const res = await send(token, `/api/approvals/${encodeURIComponent(approvalId)}/${approve ? 'approve' : 'reject'}`, { json: {} });
+      if (res.status === 404) {
+        // Expired, or decided elsewhere: the stored conversation knows which.
+        settle('expired');
+        onApprovalDecided?.();
+        if (!hasUnstored()) await loadHistory(sessionIdRef.current);
+        return;
       }
-      const data = res.ok ? await res.json() : { status: 'expired', result: '' };
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
+      const data = await replyBody(res, 'POST');
+      if (!data) {
+        settle('closed');
+        onApprovalDecided?.();
+        await readResult();
+        return;
+      }
       if (data.status === 'lane_busy') {
         // Nothing ran and the approval is still pending: keep the card and both buttons.
         setMessages(prev => [...prev, { id: `busy-${approvalId}-${Date.now()}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() }]);
         return;
       }
       // 'failed' was approved; the deletion did not finish and the result text says why.
-      const status = data.status === 'accepted' || data.status === 'failed' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired';
-      setMessages(prev => {
-        const next: ChatMessage[] = [];
-        for (const m of prev) {
-          if (m.pendingApproval?.id === approvalId) {
-            next.push({
-              ...m,
-              pendingApproval: undefined,
-              resolvedApproval: {
-                tool_name: m.pendingApproval.tool_name,
-                arg: m.pendingApproval.arg,
-                summary: m.pendingApproval.summary,
-                status,
-              },
-            });
-            if (data.result) {
-              next.push({ id: `result-${approvalId}`, role: 'assistant', text: data.result, created_at: new Date().toISOString() });
-            }
-          } else {
-            next.push(m);
-          }
-        }
-        return next;
-      });
-      if (onApprovalDecided) onApprovalDecided();
+      settle(data.status === 'accepted' || data.status === 'failed' ? 'approved' : data.status === 'rejected' ? 'denied' : 'expired', data.result);
+      onApprovalDecided?.();
     } catch (err) {
       const human = describeChatError(err, {
         fallback: approve ? '没能批准这个操作，请再试一次' : '没能拒绝这个操作，请再试一次',
@@ -497,26 +490,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     }
 
     try {
-      const res = await fetch(
-        voice ? `/api/chat/voice?session_id=${encodeURIComponent(sessionId)}` : '/api/chat',
-        {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': voice ? voice.type : 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: voice || JSON.stringify({
-            message: text,
-            session_id: sessionId || undefined,
-          }),
-        },
-      );
+      const res = voice
+        ? await send(token, `/api/chat/voice?session_id=${encodeURIComponent(sessionId)}`, {
+          method: 'POST', signal: controller.signal, headers: { 'Content-Type': voice.type }, body: voice,
+        })
+        : await send(token, '/api/chat', {
+          signal: controller.signal, json: { message: text, session_id: sessionId || undefined },
+        });
 
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new ChatRequestError(data.error || '', res.status);
-      }
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
       if (!res.body) {
         throw new ChatRequestError('Response body stream not available');
       }
@@ -794,18 +776,8 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     stoppingJobIdRef.current = jobId;
     setStoppingJobId(jobId);
     try {
-      const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new ChatRequestError(body.error || body.message || '', res.status);
-      }
+      const res = await send(token, `/api/jobs/${encodeURIComponent(jobId)}/cancel`, { json: {} });
+      if (!res.ok) throw new ChatRequestError((await replyProblem(res)).text, res.status);
     } catch (err) {
       if (stopJobIdRef.current === jobId && sessionIdRef.current === startedSession) {
         const human = describeChatError(err, {
@@ -833,6 +805,18 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (failed) void handleSend(undefined, undefined, failed);
   };
 
+  const openGoalForm = (goal: Record<string, unknown>) => onOpenSupervisorProject?.({
+    repoId: typeof goal.repo_id === 'string' ? goal.repo_id : '',
+    worktreeId: typeof goal.worktree_id === 'string' ? goal.worktree_id : undefined,
+    tab: 'goals',
+    goalOutcome: typeof goal.goal_outcome === 'string' ? goal.goal_outcome : undefined,
+  });
+
+  const fillInput = (text: string) => {
+    setInput(text);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
   const handleCardAction = async (card: ActionCard, btn: ActionCardButton) => {
     const payload = btn.payload || {};
     if (btn.action === 'open_workers') {
@@ -858,17 +842,9 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
     if (!btn.id || card.used || actionsInProgress[card.id]) return;
     setActionsInProgress(prev => ({ ...prev, [card.id]: true }));
     try {
-      const res = await fetch('/api/chat/actions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ action_id: btn.id }),
-      });
-      const data = await res.json().catch(() => ({}));
+      const res = await send(token, '/api/chat/actions', { json: { action_id: btn.id } });
       if (!res.ok) {
-        const msg = typeof data.error === 'string' && data.error ? data.error : '操作失败，请稍后再试';
+        const msg = (await replyProblem(res)).text || '操作失败，请稍后再试';
         if (res.status === 409) {
           setMessages(prev => prev.map(m => (
             m.actionCard?.id === card.id
@@ -881,6 +857,17 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
         return;
       }
 
+      const data = await replyBody(res, 'POST');
+      if (!data) {
+        onSupervisorActivity?.();
+        await readResult();
+        // These buttons go on with a step on this page. The stored conversation does not name it.
+        if (btn.action === 'edit_timed_goal') openGoalForm(payload);
+        else if (btn.action === 'prefill_create_project') fillInput('帮我创建一个项目叫 ');
+        else if (btn.action === 'prefill_timed_goal') fillInput(`${payload.repo_name ? `在 ${payload.repo_name} 上` : ''}持续改进 2 小时：`);
+        else if (btn.action === 'reject_clarified_intent') setError({ message: '服务器的回复没有传回来，请把刚才那句话再发一次。' });
+        return;
+      }
       const updatedCard: ActionCard = data.card || {
         ...card,
         used: true,
@@ -903,25 +890,15 @@ export function ChatPanel({ token, active = true, onPrepareTask, onApprovalDecid
       });
       onSupervisorActivity?.();
       if (data.client_action?.type === 'prefill_chat' && typeof data.client_action.text === 'string') {
-        setInput(data.client_action.text);
-        window.setTimeout(() => textareaRef.current?.focus(), 0);
+        fillInput(data.client_action.text);
       } else if (data.client_action?.type === 'normal_chat' && typeof data.client_action.text === 'string') {
         const rawText = data.client_action.text;
         window.setTimeout(() => {
           void handleSend(undefined, undefined, undefined, { overrideText: rawText, skipUserBubble: true });
         }, 0);
       } else if (data.client_action?.type === 'edit_timed_goal') {
-        const navPayload = (
-          data.client_action.payload && typeof data.client_action.payload === 'object'
-            ? data.client_action.payload
-            : payload
-        ) as Record<string, unknown>;
-        onOpenSupervisorProject?.({
-          repoId: typeof navPayload.repo_id === 'string' ? navPayload.repo_id : '',
-          worktreeId: typeof navPayload.worktree_id === 'string' ? navPayload.worktree_id : undefined,
-          tab: 'goals',
-          goalOutcome: typeof navPayload.goal_outcome === 'string' ? navPayload.goal_outcome : undefined,
-        });
+        const named = data.client_action.payload;
+        openGoalForm(named && typeof named === 'object' ? named : payload);
       }
     } catch {
       setError({ message: '操作暂时没连上服务，请稍后再试' });

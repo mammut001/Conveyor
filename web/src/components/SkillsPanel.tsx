@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { request, requestError, send } from '../http/request';
 import { formatWhen, friendlyError } from '../ux/knowledgeKit';
 
 export type SkillItem = {
@@ -68,18 +69,13 @@ export function SkillsPanel({ token, onUseInChat }: SkillsPanelProps) {
     if (disabledRef.current || !token) return;
     const gen = ++fetchGen.current;
     try {
-      const res = await fetch('/api/skills', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/skills');
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         return;
       }
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      if (!res.ok) throw await requestError(res);
       const data = (await res.json()) as SkillsResponse;
       if (gen !== fetchGen.current) return;
       setSkills(data.items || []);
@@ -129,28 +125,12 @@ export function SkillsPanel({ token, onUseInChat }: SkillsPanelProps) {
     try {
       if (editingSlug) {
         // Update existing skill
-        const res = await fetch(`/api/skills/${encodeURIComponent(editingSlug)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ name, description, triggers, body }),
-        });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `HTTP ${res.status}`);
-        }
+        await request(token, `/api/skills/${encodeURIComponent(editingSlug)}`, { method: 'PUT', json: { name, description, triggers, body } });
       } else {
         // Create new skill
         const payload: Record<string, unknown> = { name, description, triggers, body };
         if (slug.trim()) payload.slug = slug.trim();
-        const res = await fetch('/api/skills', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `HTTP ${res.status}`);
-        }
+        await request(token, '/api/skills', { json: payload });
       }
       closeForm();
       await load();
@@ -163,15 +143,7 @@ export function SkillsPanel({ token, onUseInChat }: SkillsPanelProps) {
 
   const handleToggleEnabled = async (skill: SkillItem) => {
     try {
-      const res = await fetch(`/api/skills/${encodeURIComponent(skill.slug)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ enabled: !skill.enabled }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      await request(token, `/api/skills/${encodeURIComponent(skill.slug)}`, { method: 'PUT', json: { enabled: !skill.enabled } });
       await load();
     } catch (err) {
       setError(friendlyError(err, '切换失败，请重试').message);
@@ -181,14 +153,8 @@ export function SkillsPanel({ token, onUseInChat }: SkillsPanelProps) {
   const handleDelete = async (slugToDelete: string) => {
     setDeleting(true);
     try {
-      const res = await fetch(`/api/skills/${encodeURIComponent(slugToDelete)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok && res.status !== 404) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      const res = await send(token, `/api/skills/${encodeURIComponent(slugToDelete)}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw await requestError(res);
       setConfirmDeleteSlug(null);
       await load();
     } catch (err) {
@@ -205,15 +171,7 @@ export function SkillsPanel({ token, onUseInChat }: SkillsPanelProps) {
     setImportBusy(true);
     setImportError('');
     try {
-      const res = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ markdown: md }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      await request(token, '/api/skills', { json: { markdown: md } });
       setIsImporting(false);
       setImportMarkdown('');
       await load();

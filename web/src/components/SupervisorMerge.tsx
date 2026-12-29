@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import { isMissingWorktree } from '../supervisor/format'
 import type { SupervisorWorktree } from '../supervisor/types'
 import { ChangedFileList, type FileStat } from './TaskParts'
@@ -97,7 +98,7 @@ export default function SupervisorMerge({
   apiCall,
   worktree,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   worktree: SupervisorWorktree
 }) {
   const [preview, setPreview] = useState<SupervisorMergePreview | null>(null)
@@ -147,9 +148,9 @@ export default function SupervisorMerge({
     try {
       const result = await apiCall<SupervisorMergeResult>(
         `/api/supervisor/worktrees/${encodeURIComponent(worktreeId)}/merge`,
-        { method: 'POST', body: JSON.stringify({ confirm: true }) },
+        { json: { confirm: true } },
       )
-      setMergedSha(shortMergeSha(result.merge_commit))
+      setMergedSha(shortMergeSha(result?.merge_commit))
       setConfirmOpen(false)
       reload()
     } catch (err) {

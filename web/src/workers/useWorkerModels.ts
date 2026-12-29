@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { describeServerError } from './format'
-import type { Problem, ServerError, Worker, WorkerModelsData, WorkersPayload } from './types'
+import type { Problem, Worker, WorkerModelsData, WorkersCall, WorkersPayload } from './types'
 
 export function useWorkerModels({
   call,
@@ -9,14 +9,7 @@ export function useWorkerModels({
   setWorkers,
   setActionProblem,
 }: {
-  call: (
-    path: string,
-    method?: string,
-    body?: unknown,
-  ) => Promise<
-    | { ok: false; status: number; data: null; err: ServerError }
-    | { ok: true; status: number; data: unknown; err: ServerError }
-  >
+  call: WorkersCall
   applyPayload: (data: WorkersPayload, replace?: boolean) => void
   setWorkers: Dispatch<SetStateAction<Worker[]>>
   setActionProblem: Dispatch<SetStateAction<Problem | null>>

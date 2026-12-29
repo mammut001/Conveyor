@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
+import type { ApiCall } from '../../http/request'
 import { goalChineseError } from './text'
 import type { Goal, GoalDetail } from './types'
 
@@ -13,7 +14,7 @@ export function useGoalExtend({
   setFormRequested,
   refresh,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   shownGoal: Goal | null
   contextKey: string
   readOnly: boolean
@@ -47,14 +48,13 @@ export function useGoalExtend({
         const res = await apiCall<GoalDetail>(
           `/api/supervisor/goals/${encodeURIComponent(shownGoal.id)}/extend`,
           {
-            method: 'POST',
-            body: JSON.stringify({
+            json: {
               rounds,
               ...(message ? { message } : {}),
-            }),
+            },
           },
         )
-        setDetail(res)
+        if (res) setDetail(res)
         pinGoal('')
         setFormRequested(false)
         setExtendOpen(false)

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ApiCall } from '../../http/request'
 import { goalRoundExecutor, goalRoundStepLabel, isRoundTaskSettled } from './roundStep'
 import { goalElapsedLabel } from './text'
 import type { GoalRoundTask, Iteration } from './types'
@@ -36,7 +37,7 @@ export default function GoalRoundProgress({
   iteration,
   visible,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   iteration: Iteration
   visible: boolean
 }) {

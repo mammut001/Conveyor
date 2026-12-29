@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { replyProblem, send } from '../http/request'
 import { CHANNEL_LABELS, ChatRequestError, describeChatError, describeNewConversationError, formatDayTime, formatRelativeTime } from './chatFormat'
 
 export type Conversation = {
@@ -50,14 +51,9 @@ export function ConversationPicker({ token, agentId, defaultSession, selected, b
     let disposed = false
     setLoading(true); setError(null)
     const timeout = setTimeout(() => controller.abort(), 10_000)
-    fetch(`/api/agent-conversations?agent_id=${encodeURIComponent(agentId)}`, {
-      headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
-    }).then(async response => {
+    send(token, `/api/agent-conversations?agent_id=${encodeURIComponent(agentId)}`, { signal: controller.signal }).then(async response => {
       if (response.status === 404) return []
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new ChatRequestError(body.error || '', response.status)
-      }
+      if (!response.ok) throw new ChatRequestError((await replyProblem(response)).text, response.status)
       const body = await response.json()
       return Array.isArray(body.conversations) ? body.conversations as Conversation[] : []
     }).then(rows => {
@@ -122,15 +118,11 @@ export function ConversationPicker({ token, agentId, defaultSession, selected, b
     if (busy || creating) return
     setCreating(true); setError(null)
     try {
-      const response = await fetch('/api/agent-conversations/new', {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ agent_id: agentId, title: title.trim() || `新会话 ${formatDayTime(new Date())}` }),
+      const response = await send(token, '/api/agent-conversations/new', {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        json: { agent_id: agentId, title: title.trim() || `新会话 ${formatDayTime(new Date())}` },
       })
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new ChatRequestError(body.error || '', response.status)
-      }
+      if (!response.ok) throw new ChatRequestError((await replyProblem(response)).text, response.status)
       const body = await response.json()
       const row = body.conversation as Conversation
       if (!row || typeof row.session_id !== 'string') throw new ChatRequestError('invalid conversation')

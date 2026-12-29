@@ -1,21 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { describeServerError } from './format'
-import type { LoginSessionState, LoginState, Problem, ServerError } from './types'
+import type { LoginSessionState, LoginState, Problem, WorkersCall } from './types'
 
 export function useWorkerLogins({
   call,
   load,
   setActionProblem,
 }: {
-  call: (
-    path: string,
-    method?: string,
-    body?: unknown,
-  ) => Promise<
-    | { ok: false; status: number; data: null; err: ServerError }
-    | { ok: true; status: number; data: unknown; err: ServerError }
-  >
+  call: WorkersCall
   load: () => Promise<void>
   setActionProblem: Dispatch<SetStateAction<Problem | null>>
 }) {
@@ -94,7 +87,12 @@ export function useWorkerLogins({
         setActionProblem(describeServerError(res.err, '发起登录失败，请稍后重试。'))
         return
       }
-      const data = res.data as { session: string; state: LoginState; url?: string | null; message?: string }
+      const data = res.data as { session: string; state: LoginState; url?: string | null; message?: string } | null
+      if (!data) {
+        // Starting again is safe: the server drops the login it has just begun.
+        setActionProblem({ message: '服务器的回复没有传完，请再点一次「登录」。' })
+        return
+      }
       setLoginSessions(prev => ({
         ...prev,
         [workerId]: {
@@ -145,8 +143,9 @@ export function useWorkerLogins({
         }))
         return
       }
-      const check = await call(`/api/workers/${encodeURIComponent(workerId)}/login/${encodeURIComponent(session.session)}`)
-      if (check.ok) {
+      // The code has been handed over. When this look at the result fails, the next poll tells.
+      const check = await call(`/api/workers/${encodeURIComponent(workerId)}/login/${encodeURIComponent(session.session)}`).catch(() => null)
+      if (check?.ok) {
         const data = check.data as { state: LoginState; url?: string | null; message?: string }
         setLoginSessions(prev => ({
           ...prev,

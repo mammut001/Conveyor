@@ -848,6 +848,30 @@ class LaneBusyApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.starts, [])
         claim.assert_not_called()
 
+    async def test_the_conversation_shows_what_became_of_it_not_what_was_pressed(self) -> None:
+        from unittest.mock import patch
+        from conveyor.core.transcript_store import get_transcript_store, session_identity
+        from conveyor.web.web_chat import build_history, decide_tool_approval
+
+        store = get_transcript_store(self.settings)
+        chat = session_identity("web", "lane-chat", "web-console")
+        for relay, approve, shown in (
+            ("ok", True, "approved"),
+            ("ok", False, "denied"),
+            ("unavailable", True, "pending"),  # nobody can tell whether it is still open, so it was not carried out
+            ("rejected", True, "expired"),  # decided on another device
+            ("approved", False, "expired"),
+        ):
+            with self.subTest(relay=relay, approve=approve):
+                pending = self._pending()
+                store.append(chat, "assistant", "⚠️ 危险操作需确认", channel="web", operator_id="web-console",
+                             source_chat_id="lane-chat", kind="tool_approval",
+                             metadata={"approval_id": pending.token, "tool_name": pending.tool_name, "arg": pending.arg})
+                with self._patch_start(), patch("conveyor.channels.approval_relay.claim_local", return_value=relay):
+                    await decide_tool_approval(pending, approve, self.settings)
+                cards = [m["approval"] for m in build_history(store.get_session(chat)) if m.get("approval")]
+                self.assertEqual([card["status"] for card in cards if card["id"] == pending.token], [shown])
+
     async def test_same_token_executes_once_after_the_lane_frees(self) -> None:
         from unittest.mock import patch
         from conveyor.web.web_chat import decide_tool_approval

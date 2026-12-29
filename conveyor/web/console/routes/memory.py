@@ -94,9 +94,8 @@ def _get_memory(handler: Any, query: dict[str, list[str]]) -> None:
     settings = handler._memory_settings()
     if settings is None:
         return
-    from personal_tools import long_term_memory as ltm
-    if getattr(settings, "memory_v2_enabled", False):
-        from personal_tools import memory_v2 as ltm
+    from personal_tools import memory_scope
+    ltm = memory_scope.store(settings)
     kind = (query.get("kind") or [""])[0].strip() or None
     kinds = (None, "profile", "facts", "log") if getattr(settings, "memory_v2_enabled", False) else (None, "profile", "log")
     if kind not in kinds:
@@ -117,9 +116,8 @@ def _post_memory(handler: Any, body: dict[str, Any]) -> None:
     settings = handler._memory_settings()
     if settings is None:
         return
-    from personal_tools import long_term_memory as ltm
-    if getattr(settings, "memory_v2_enabled", False):
-        from personal_tools import memory_v2 as ltm
+    from personal_tools import memory_scope
+    ltm = memory_scope.store(settings)
     raw_text = body.get("text", body.get("content"))
     if not isinstance(raw_text, str):
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "text is required"})
@@ -178,12 +176,11 @@ def _delete_memory(handler: Any, parts: list[str], query: dict[str, list[str]]) 
     if not parts[2].isascii() or not parts[2].isdigit():
         handler._json(HTTPStatus.BAD_REQUEST, {"error": "invalid memory id"})
         return
-    from personal_tools import long_term_memory as ltm
+    from personal_tools import memory_scope
+    ltm = memory_scope.store(settings)
     owner = handler._memory_owner(settings, str((query.get("agent") or [""])[0]))
     if owner is None:
         return
-    if getattr(settings, "memory_v2_enabled", False):
-        from personal_tools import memory_v2 as ltm
     gone, status = ltm.forget_fact(settings, owner, f"#{parts[2]}")
     if status not in ("deleted", "purge_pending"):
         handler._json(HTTPStatus.NOT_FOUND, {"error": "memory not found"})

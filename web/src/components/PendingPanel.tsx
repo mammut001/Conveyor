@@ -1,11 +1,12 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { requestError, send } from '../http/request'
 import { formatWhen, friendlyError } from '../ux/knowledgeKit'
 import {
   approvalAsIsBody, markInboxRead, postApprovalInbox, postError, postInboxApproval,
   type ApprovalDecideInput,
 } from '../pending/actions'
 import {
-  applyHandled, rowsFromApprovals, rowsFromBrowser, rowsFromGoals, rowsFromInbox, splitRows,
+  applyHandled, rowsFromApprovals, rowsFromBrowser, rowsFromGoals, rowsFromInbox, splitRows, UNHEARD,
   type PendingActionKind, type PendingG3Preview, type PendingRow,
 } from '../pending/rows'
 import { pendingAnchorFromLocation, type PendingAnchor } from '../ux/shellNav'
@@ -80,18 +81,10 @@ function decideOutcome(
   return { outcome: '已批准' }
 }
 
-function authHeaders(token: string) {
-  return { Authorization: `Bearer ${token}` }
-}
-
 async function readList(token: string, path: string, key: string): Promise<unknown[]> {
-  const res = await fetch(path, { headers: authHeaders(token), cache: 'no-store' })
+  const res = await send(token, path, { cache: 'no-store' })
   if (res.status === 409) return []
-  if (!res.ok) {
-    const body = await res.json().catch(() => null) as { error?: unknown } | null
-    const raw = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`
-    throw new Error(raw)
-  }
+  if (!res.ok) throw await requestError(res)
   const data = await res.json().catch(() => null)
   if (!data || typeof data !== 'object') throw new Error('bad shape')
   const list = (data as Record<string, unknown>)[key]
@@ -228,15 +221,30 @@ export function PendingPanel({
     document.getElementById(locatedId)?.scrollIntoView({ block: 'center' })
   }, [locatedId])
 
-  const finish = (row: PendingRow, outcome: string) => {
-    setHandled(prev => [...prev.filter(item => item.key !== row.key), { ...row, open: false, outcome }])
+  const finish = (row: PendingRow, outcome: string, uncertain = false) => {
+    setHandled(prev => [...prev.filter(item => item.key !== row.key), { ...row, open: false, outcome, uncertain }])
     setRowError(null)
   }
 
+  /** The press reached the server, but its reply was cut off. The lists on the page are older than
+   *  the press: only one that is read after it can say that the row still waits. */
+  const finishUnheard = (row: PendingRow) => {
+    finish(row, UNHEARD, true)
+    const without = (rowsFrom: (items: unknown) => PendingRow[]) => (items: unknown[]) =>
+      items.filter(item => !rowsFrom([item]).some(other => other.approvalId === row.approvalId))
+    setInbox(without(rowsFromInbox))
+    setApprovals(without(rowsFromApprovals))
+    setBrowser(without(rowsFromBrowser))
+  }
+
   // An uncertain send is not 已处理: the card keeps its warning up, and the next poll turns the
-  // row into the server's read-only incident instead of a duplicate send.
+  // row into the server's read-only incident instead of a duplicate send. If the draft is gone
+  // from the list by then, 历史 keeps the warning.
   const onDraftFinished = (row: PendingRow, outcome: DraftOutcome) => {
-    if (outcome === 'needs_reconciliation') return
+    if (outcome === 'needs_reconciliation') {
+      finish(row, '结果不确定，请到对方那里核对，不要重试', true)
+      return
+    }
     finish(row, outcome === 'sent' ? '已发送' : '已拒绝')
     void load()
   }
@@ -252,45 +260,40 @@ export function PendingPanel({
       }
       if (kind === 'open' && row.inboxId != null) {
         const posted = await markInboxRead(token, row.inboxId)
-        if (!posted.ok) throw postError(posted, '没能标成已读')
+        if (!posted.ok) throw postError(posted)
         finish(row, '已读')
       } else if (kind === 'open' && row.source === 'browser') {
         finish(row, '已查看')
         onOpenBrowser?.()
         return
-      } else if ((kind === 'approve' || kind === 'reject') && row.source === 'approval' && row.approvalId) {
-        const raw = approvalRaw[row.approvalId]
-        let posted
-        if (kind === 'approve') {
+      } else if ((kind === 'approve' || kind === 'reject') && row.approvalId) {
+        const inApprovals = row.source === 'approval'
+        const raw = inApprovals ? approvalRaw[row.approvalId] : undefined
+        let seen = {}
+        if (inApprovals && kind === 'approve') {
+          // The approval inbox checks that what is approved is what the page showed.
           if (!raw) throw new Error('这条审批已经不在了')
           const built = approvalAsIsBody(raw)
           if ('error' in built) throw new Error(built.error)
-          posted = await postApprovalInbox(token, row.approvalId, 'approve', built.body)
-          if (!posted.ok) throw postError(posted, '批准没有成功')
-        } else {
-          posted = await postApprovalInbox(token, row.approvalId, 'reject', {})
-          if (!posted.ok) throw postError(posted, '拒绝没有成功')
+          seen = built.body
         }
-        const status = typeof posted.data.status === 'string' ? posted.data.status : ''
-        const result = typeof posted.data.result === 'string' ? posted.data.result : ''
-        const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
-        const decided = decideOutcome(raw?.tool_name, status, result, executed)
-        if ('error' in decided) {
-          setRowError({ key: row.key, text: decided.error })
-          await load()
-          return
-        }
-        finish(row, decided.outcome)
-      } else if ((kind === 'approve' || kind === 'reject') && row.approvalId) {
-        const posted = await postInboxApproval(token, row.approvalId, kind === 'approve')
-        if (!posted.ok && posted.status !== 404) throw postError(posted, kind === 'approve' ? '批准没有成功' : '拒绝没有成功')
-        if (!posted.ok) {
-          finish(row, '已过期')
+        const posted = inApprovals
+          ? await postApprovalInbox(token, row.approvalId, kind, seen)
+          : await postInboxApproval(token, row.approvalId, kind === 'approve')
+        if (posted.status === 404) {
+          // Gone. After a reply that was cut off, that may as well be our own first press.
+          const pressedBefore = handled.some(item => item.key === row.key && item.uncertain)
+          finish(row, pressedBefore ? UNHEARD : '已过期')
+        } else if (!posted.ok) {
+          throw postError(posted)
+        } else if (!posted.data) {
+          finishUnheard(row)
         } else {
-          const status = typeof posted.data.status === 'string' ? posted.data.status : (kind === 'approve' ? 'accepted' : 'rejected')
-          const result = typeof posted.data.result === 'string' ? posted.data.result : ''
-          const executed = typeof posted.data.executed === 'boolean' ? posted.data.executed : undefined
-          const decided = decideOutcome(undefined, status, result, executed)
+          const { data } = posted
+          const status = typeof data.status === 'string' ? data.status : inApprovals ? '' : (kind === 'approve' ? 'accepted' : 'rejected')
+          const result = typeof data.result === 'string' ? data.result : ''
+          const executed = typeof data.executed === 'boolean' ? data.executed : undefined
+          const decided = decideOutcome(raw?.tool_name, status, result, executed)
           if ('error' in decided) {
             setRowError({ key: row.key, text: decided.error })
             await load()
@@ -399,6 +402,9 @@ function Row({ row, token, located, busy, error, onAction, onDraftDone }: {
         <summary>技术细节</summary>
         <pre>{row.technical}</pre>
       </details>}
+      {!error && row.uncertain && row.primary?.kind === 'approve' && <p className="pending-row-error" role="alert">
+        处理的结果没有传回来。这条还在等你处理，可以再点一次。
+      </p>}
       {error && <p className="pending-row-error" role="alert">
         {error.text}
         {error.detail && <details className="pending-tech"><summary>技术细节</summary><pre>{error.detail}</pre></details>}

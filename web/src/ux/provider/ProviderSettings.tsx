@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { IntentDeciderSection } from '../../components/IntentDeciderSection'
-import { bytes, storedToken } from '../consoleModel'
+import { replyProblem, send } from '../../http/request'
+import { savedToken } from '../../http/token'
+import { bytes } from '../consoleModel'
 import type { ProviderConfig, SavedProvider, SystemStatus } from '../consoleModel'
 import { keepTabInside } from '../dialogFocus'
 import { describeFailure } from '../failureText'
@@ -193,24 +195,21 @@ export function ProviderSettings({ config, loadError, system, token, focusSectio
     setFetchModelsNote('')
     setFetchModelsDetail('')
     try {
-      const token = sessionStorage.getItem('conveyor-token') || storedToken()
       // Send what is on screen (not only what was saved): a first-time setup can fetch before saving.
       // An empty api_key tells the server to fall back to the key it already stores.
-      const response = await fetch('/api/config/provider/models', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const response = await send(savedToken(), '/api/config/provider/models', {
+        json: {
           provider_id: filled.provider_id.trim().toLowerCase(),
           base_url: filled.base_url.trim(),
           wire_api: filled.wire_api,
           env_key: filled.env_key.trim().toUpperCase(),
           api_key: filled.api_key.trim(),
-        }),
+        },
       })
       if (!response.ok) {
-        const data = await response.json().catch(() => null) as { error?: string; code?: string } | null
-        const raw = data?.error || `HTTP ${response.status}`
-        setFetchModelsError(describeModelsFailure(raw, data?.code))
+        const { text, code, status } = await replyProblem(response)
+        const raw = text || `HTTP ${status}`
+        setFetchModelsError(describeModelsFailure(raw, code))
         setFetchModelsDetail(raw)
         return
       }

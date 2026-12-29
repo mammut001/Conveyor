@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { replyBody } from '../replyBody'
+import { replyBody } from '../http/replyBody'
+import { replyProblem, send } from '../http/request'
+import { savedToken } from '../http/token'
 
 type TakeoverLease = {
   id: string
@@ -52,11 +54,6 @@ function labelPhase(phase?: string | null) {
   return PHASES[phase || 'unknown'] || (phase || '').replaceAll('_', ' ')
 }
 
-// A remembered token lives in localStorage only (a new tab has an empty sessionStorage).
-function consoleToken() {
-  try { return sessionStorage.getItem('conveyor-token') || localStorage.getItem('conveyor-token') || '' } catch { return '' }
-}
-
 export function HumanTakeoverPanel() {
   const [target, setTarget] = useState<HTMLElement | null>(null)
   const [idleTarget, setIdleTarget] = useState<HTMLElement | null>(null)
@@ -69,11 +66,9 @@ export function HumanTakeoverPanel() {
 
   const load = useCallback(async () => {
     if (unavailableRef.current) return null
-    const token = consoleToken()
+    const token = savedToken()
     if (!token) { setStatus(null); return null }
-    const response = await fetch('/api/takeover/status', {
-      headers: { Authorization: `Bearer ${token}` },
-    })
+    const response = await send(token, '/api/takeover/status')
     if (response.status === 404) {
       unavailableRef.current = true
       setUnavailable(true)
@@ -84,8 +79,11 @@ export function HumanTakeoverPanel() {
       setStatus(null)
       return null
     }
+    if (!response.ok) {
+      const { text } = await replyProblem(response)
+      throw new Error('无法读取人工接管状态' + (text ? `（${text}）` : ''))
+    }
     const body = await replyBody(response)
-    if (!response.ok) throw new Error('无法读取人工接管状态' + (body.error ? `（${body.error}）` : ''))
     if (body && body.available === false) {
       unavailableRef.current = true
       setUnavailable(true)
@@ -97,24 +95,24 @@ export function HumanTakeoverPanel() {
   }, [])
 
   const mutate = useCallback(async (path: string, body: Record<string, unknown>) => {
-    const token = consoleToken()
+    const token = savedToken()
     if (!token) throw new Error('控制台已锁定')
     setBusy(true); setError('')
     try {
-      const response = await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-      })
-      const result = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error('接手操作没有成功' + (result.error ? `（${result.error}）` : ''))
-      setStatus(result as TakeoverStatus)
+      const response = await send(token, path, { json: body })
+      if (!response.ok) {
+        const { text } = await replyProblem(response)
+        throw new Error('接手操作没有成功' + (text ? `（${text}）` : ''))
+      }
+      const next = await replyBody(response, 'POST') as TakeoverStatus | null
+      if (next) setStatus(next)
+      else await load()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '接手操作没有成功')
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [load])
 
   useEffect(() => {
     const findTarget = () => {

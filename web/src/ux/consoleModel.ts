@@ -146,12 +146,6 @@ export function sessionListTitle(session: Session) {
   const base = session.title || '未命名会话'
   return session.last_message_kind === 'error' ? `${base}（没有完成）` : base
 }
-export function storedToken() {
-  try { return localStorage.getItem('conveyor-token') || '' } catch { return '' }
-}
-export function forgetToken() {
-  try { localStorage.removeItem('conveyor-token') } catch { /* storage unavailable */ }
-}
 // Why a host screenshot failed, for the codes the Mac helper reports most often.
 export const SCREEN_REQUEST_ERRORS: Record<string, string> = {
   screen_recording_permission_required: 'Mac 还没有允许屏幕录制',

@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import type { ApiCall } from '../../http/request'
 import type { SupervisorRepo, SupervisorWorktree } from '../types'
 import { isActiveGoalState } from './text'
 import type { Goal } from './types'
@@ -11,7 +12,7 @@ export function SupervisorGoalsProbe({
   worktree,
   onActiveGoalChange,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   worktree: SupervisorWorktree
   onActiveGoalChange: (hasActiveGoal: boolean) => void

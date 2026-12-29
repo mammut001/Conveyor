@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { fromWorkList, markWorkListRequests } from './helpers'
 
 const TOKEN = 'work-list-e2e-token-not-a-secret'
 
@@ -51,12 +52,12 @@ async function install(page: Page, options: Options = {}) {
     localStorage.setItem('conveyor-token', tokenValue)
   }, TOKEN)
 
+  await markWorkListRequests(page)
   await page.route('**/api/**', async (route: Route) => {
     const req = route.request()
     const path = new URL(req.url()).pathname
     const ifNoneMatch = req.headers()['if-none-match']
-    // WorkList fetches without Content-Type; App.tsx api() always sends Content-Type: application/json.
-    const isWorkList = !req.headers()['content-type']
+    const isWorkList = fromWorkList(req)
     const json = (body: unknown, status = 200, headers?: Record<string, string>) =>
       route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) })
 

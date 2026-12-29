@@ -51,13 +51,18 @@ export function useMobileOverlays({
       const s = overlayStateRef.current
       return s.sessions ? sessionsDrawerRef.current : s.context ? contextDrawerRef.current : null
     }
+    // A dialog drawn over the drawer (an enlarged picture) handles its own taps and its own Escape.
+    const inDialogAbove = (target: EventTarget | null) => {
+      const dialog = target instanceof Element ? target.closest('[aria-modal="true"]') : null
+      return dialog !== null && ![sessionsDrawerRef, contextDrawerRef, moreSheetRef].some(ref => ref.current?.contains(dialog))
+    }
     const closeAll = () => {
       setMoreSheetOpen(false)
       setSessionsDrawerOpen(false)
       setContextDrawerOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!anyOpen() || !isEscapeKey(e)) return
+      if (!anyOpen() || !isEscapeKey(e) || inDialogAbove(e.target)) return
       e.preventDefault()
       e.stopPropagation()
       closeAll()
@@ -72,7 +77,7 @@ export function useMobileOverlays({
       const drawer = openDrawer()
       if (!drawer) return // the More sheet handles its own overlay click
       const target = e.target as Node | null
-      if (!target || drawer.contains(target)) return
+      if (!target || drawer.contains(target) || inDialogAbove(target)) return
       if (e.cancelable) e.preventDefault()
       e.stopPropagation()
       if (e.type !== 'click') swallowClicksUntil = Date.now() + 800

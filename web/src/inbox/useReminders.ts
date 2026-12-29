@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { FormEvent } from 'react';
-import { formatDateTime, formatUpcoming, friendlyError, pickArray, readJson, responseError } from '../ux/knowledgeKit';
+import { request, send } from '../http/request';
+import { formatDateTime, formatUpcoming, friendlyError, pickArray, readJson } from '../ux/knowledgeKit';
 import type { Reminder } from './types';
 
 export function useReminders(token: string) {
@@ -17,9 +18,7 @@ export function useReminders(token: string) {
   const fetchReminders = useCallback(async () => {
     if (!token) return;
     try {
-      const res = await fetch('/api/reminders', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/reminders');
       if (!res.ok) return;
       const data = await readJson(res);
       // Tolerate unrelated fallback mocks that return `{ items: [] }` without a `reminders` key.
@@ -42,17 +41,8 @@ export function useReminders(token: string) {
     setCreateReminderError('');
     setCreateReminderStatus('');
     try {
-      const res = await fetch('/api/reminders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ text: trimmed }),
-      });
-      if (!res.ok) throw await responseError(res);
-      const data = await readJson(res).catch(() => null) as { reminder?: Reminder } | null;
-      const created = data && typeof data === 'object' ? data.reminder : undefined;
+      const data = await request<{ reminder?: Reminder } | null>(token, '/api/reminders', { json: { text: trimmed } });
+      const created = data?.reminder;
       const when = created?.due_at
         ? (formatUpcoming(created.due_at) || formatDateTime(created.due_at) || created.due_at)
         : '';
@@ -76,12 +66,7 @@ export function useReminders(token: string) {
       return next;
     });
     try {
-      const res = await fetch(`/api/reminders/${rem.id}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: '{}',
-      });
-      if (!res.ok) throw await responseError(res);
+      await request(token, `/api/reminders/${rem.id}/cancel`, { json: {} });
       setReminders((prev) => prev.filter((item) => item.id !== rem.id));
       setConfirmCancelReminderId((prev) => (prev === rem.id ? null : prev));
     } catch (err) {

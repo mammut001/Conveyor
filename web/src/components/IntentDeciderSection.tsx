@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { problemIn, replyProblem, send } from '../http/request';
 
 type DeciderProvider = 'off' | 'gemini' | 'jev' | 'custom';
 
@@ -117,13 +118,11 @@ export function IntentDeciderSection({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testError, setTestError] = useState('');
+  const [reads, setReads] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void fetch('/api/config/intent-decider', {
-      headers: { Authorization: 'Bearer ' + token },
-      cache: 'no-store',
-    })
+    void send(token, '/api/config/intent-decider', { cache: 'no-store' })
       .then(async res => {
         if (!res.ok) return null;
         return await res.json().catch(() => null) as IntentDeciderConfig | null;
@@ -144,7 +143,7 @@ export function IntentDeciderSection({
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [token]);
+  }, [token, reads]);
 
   function changeProvider(next: DeciderProvider) {
     setProvider(next);
@@ -184,25 +183,18 @@ export function IntentDeciderSection({
         model: provider === 'jev' ? (model.trim() || 'jev-latest') : provider === 'custom' ? model.trim() : '',
         secret_name: provider === 'custom' ? secretName.trim().toUpperCase() : '',
       };
-      const res = await fetch('/api/config/intent-decider', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + token,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => null) as { ok?: boolean; config?: IntentDeciderConfig; error?: string } | null;
+      const res = await send(token, '/api/config/intent-decider', { json: payload });
       if (!res.ok) {
-        setSaveError(typeof data?.error === 'string' && data.error ? data.error : '保存失败，请检查输入后再试');
+        setSaveError((await replyProblem(res)).text || '保存失败，请检查输入后再试');
         return;
       }
+      const data = await res.json().catch(() => null) as { config?: IntentDeciderConfig } | null;
       if (data?.config) {
         setServerSnapshot(data.config);
         if (Array.isArray(data.config.available_secrets)) {
           setAvailableSecrets(data.config.available_secrets);
         }
-      }
+      } else setReads(count => count + 1); // saved, but the reply was cut off
       setSaveNotice('✓ 已保存理解指令设置');
     } catch {
       setSaveError('连不上服务器，设置没有保存');
@@ -223,24 +215,20 @@ export function IntentDeciderSection({
         model: provider === 'jev' ? (model.trim() || 'jev-latest') : provider === 'custom' ? model.trim() : '',
         secret_name: provider === 'custom' ? secretName.trim().toUpperCase() : activeSecretName,
       };
-      const res = await fetch('/api/config/intent-decider/test', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + token,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
+      const res = await send(token, '/api/config/intent-decider/test', { json: payload });
       const data = await res.json().catch(() => null) as {
         ok?: boolean;
         choice?: string;
         choice_label?: string;
         confidence?: number;
         latency_ms?: number;
-        error?: string;
       } | null;
+      if (res.ok && !data) {
+        setTestError('测试的结果没有传回来，请再测一次');
+        return;
+      }
       if (!res.ok || !data?.ok || typeof data.choice !== 'string') {
-        setTestError(typeof data?.error === 'string' && data.error ? data.error : '测试失败，请检查配置后再试');
+        setTestError(problemIn(data).text || '测试失败，请检查配置后再试');
         return;
       }
       setTestResult({

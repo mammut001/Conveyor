@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import type { TranscriptMessage } from '../runtime'
 import type { Job, ProviderConfig, Session, SystemStatus } from './consoleModel'
 
@@ -20,7 +21,7 @@ export function useOnboarding({
   extrasLoaded,
   initialLoaded,
 }: {
-  api: <T>(path: string, init?: RequestInit) => Promise<T>
+  api: ApiCall
   providerConfig: ProviderConfig | null
   system: SystemStatus | null
   workersData: any
@@ -93,7 +94,7 @@ export function useOnboarding({
     const id = chosenWorker?.id || 'pi'
     setCheckingExecutor(true)
     try {
-      const res = await api<any>(`/api/workers/${encodeURIComponent(id)}/check`, { method: 'POST', body: JSON.stringify({}) })
+      const res = await api<any>(`/api/workers/${encodeURIComponent(id)}/check`, { json: {} })
       if (res && Array.isArray(res.workers)) setWorkersData(res)
     } catch {
       // Leave the previous state; the owner can tap 测试 again.

@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { ApiCall } from '../../http/request'
 import { SupervisorDiffView, type SupervisorDiffState } from '../../components/SupervisorDiff'
 import SupervisorMerge from '../../components/SupervisorMerge'
 import type { SupervisorWorktree } from '../types'
@@ -40,7 +41,7 @@ export default function GoalResult({
   canOfferMerge: boolean
   mergeOpen: boolean
   setMergeOpen: Dispatch<SetStateAction<boolean>>
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
 }) {
   const { extendOpen, setExtendOpen, setExtendError } = extend
   return (

@@ -1,4 +1,5 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { send } from '../http/request';
 import type { ChatMessage, HistoryMessage } from './types';
 import { mapHistoryMessages } from './history';
 
@@ -98,9 +99,7 @@ export function useResumeWait({
     );
 
     try {
-      const res = await fetch('/api/jobs', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/jobs');
       if (!res.ok) return;
       const data = await res.json();
       const jobs: any[] = Array.isArray(data.jobs) ? data.jobs : [];
@@ -179,10 +178,7 @@ export function useResumeWait({
       try {
         let lastMessageText: string | undefined;
         if (!waitById) {
-          const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: controller.signal,
-          });
+          const res = await send(token, `/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, { signal: controller.signal });
           if (!alive || !res.ok) return;
           const data = await res.json();
           if (!alive || !Array.isArray(data.messages)) return;
@@ -196,10 +192,7 @@ export function useResumeWait({
           lastMessageText = lastRaw?.text;
         }
 
-        const jobsRes = await fetch('/api/jobs', {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
+        const jobsRes = await send(token, '/api/jobs', { signal: controller.signal });
         if (!alive || !jobsRes.ok) return;
         const jobsData = await jobsRes.json();
         if (!alive) return;

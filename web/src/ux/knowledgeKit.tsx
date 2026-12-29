@@ -3,6 +3,11 @@ import { useEffect } from 'react';
 // Shared helpers for the knowledge pages: 记忆 (MemoryPanel), 收件箱 (InboxPanel)
 // and the agent 资料 tab (AgentLibrary). Chinese labels, times and error text.
 
+export type MemoryTier = 'profile' | 'facts' | 'log';
+
+// Plain Chinese tier names: the owner never sees the backend kind codes (QA N29).
+export const TIER_LABEL: Record<MemoryTier, string> = { profile: '常用信息', facts: '记住的事', log: '历史记录' };
+
 const pad2 = (value: number) => String(value).padStart(2, '0');
 const isNumber = (value: string) => /^\d+$/.test(value);
 
@@ -164,13 +169,6 @@ export function friendlyError(reason: unknown, fallback: string): FriendlyError 
   // Known raw strings are fully explained by the Chinese sentence; anything else keeps one short muted line.
   const detail = known ? '' : stripped && stripped !== message ? shortDetail(stripped) : '';
   return { message, detail, raw };
-}
-
-/** Read `{error}` from a failed response, falling back to "HTTP <status>". */
-export async function responseError(res: Response): Promise<Error> {
-  const body = await res.json().catch(() => ({} as { error?: unknown }));
-  const text = typeof body?.error === 'string' && body.error ? body.error : `HTTP ${res.status}`;
-  return new Error(text);
 }
 
 export function ErrorNote({ error, onDismiss, onRetry, className = '' }: {

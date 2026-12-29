@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent } from 'react';
+import { errorText, send } from '../http/request';
 import { BAD_SHAPE_MESSAGE, techDetail, useLoadingTimeout } from '../ux/knowledgeKit';
 
 type Secret = { name: string; set: boolean; updated_at: string | null; hint?: string };
@@ -50,11 +51,6 @@ function describeServerError(code: string | undefined, fallback: string): Proble
   }
 }
 
-async function readError(response: Response): Promise<string> {
-  const body = await response.json().catch(() => null) as { error?: unknown } | null;
-  return typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
-}
-
 export function SecretsPanel({ token }: { token: string }) {
   const [items, setItems] = useState<Secret[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -84,12 +80,9 @@ export function SecretsPanel({ token }: { token: string }) {
 
   const load = useCallback(async () => {
     try {
-      const response = await fetch('/api/secrets', {
-        headers: { Authorization: 'Bearer ' + token },
-        cache: 'no-store',
-      });
+      const response = await send(token, '/api/secrets', { cache: 'no-store' });
       if (!response.ok) {
-        setLoadProblem(describeServerError(await readError(response), '无法读取密钥列表，请稍后重试。'));
+        setLoadProblem(describeServerError(await errorText(response), '无法读取密钥列表，请稍后重试。'));
         return;
       }
       const body = await response.json().catch(() => null) as { items?: Secret[] } | null;
@@ -171,13 +164,9 @@ export function SecretsPanel({ token }: { token: string }) {
     setSaveProblem(null);
     setListNotice('');
     try {
-      const response = await fetch('/api/secrets', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: trimmedName, value }),
-      });
+      const response = await send(token, '/api/secrets', { json: { name: trimmedName, value } });
       if (!response.ok) {
-        setSaveProblem(describeServerError(await readError(response), '保存失败，请稍后重试。'));
+        setSaveProblem(describeServerError(await errorText(response), '保存失败，请稍后重试。'));
         setSaveState('error');
         return;
       }
@@ -226,12 +215,9 @@ export function SecretsPanel({ token }: { token: string }) {
     setListNotice('');
     setListProblem(null);
     try {
-      const response = await fetch('/api/secrets/' + encodeURIComponent(secretName), {
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer ' + token },
-      });
+      const response = await send(token, '/api/secrets/' + encodeURIComponent(secretName), { method: 'DELETE' });
       if (!response.ok) {
-        setListProblem(describeServerError(await readError(response), `删除 ${secretName} 失败，请稍后重试。`));
+        setListProblem(describeServerError(await errorText(response), `删除 ${secretName} 失败，请稍后重试。`));
       } else {
         setListNotice(`已删除 ${secretName}。`);
         setSavedHints(prev => {

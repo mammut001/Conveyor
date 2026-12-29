@@ -1,13 +1,16 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { leavePwa } from './pwa'
 import type { Agent } from './components/AgentList'
-import { replyBody } from './replyBody'
+import { createEtagCache } from './http/conditionalGet'
+import { replyBody } from './http/replyBody'
+import { requestError, send, type ApiCall, type RequestOptions } from './http/request'
+import { forgetToken, rememberedToken, savedToken, saveToken } from './http/token'
 import type { TranscriptMessage } from './runtime'
 import { dropApproval, isStale } from './approvalFreshness'
 import type { JobEvent as EventItem } from './jobEvents'
 import { VIEW_AREA, VIEW_ORDER, VIEW_LABELS, useMediaQuery, viewFromLocation, type ShellArea, type ShellView } from './ux/shellNav'
 import { changesOutcome } from './taskText'
-import { chatSessionsOnly, forgetToken, isChatSessionId, storedToken, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
+import { chatSessionsOnly, isChatSessionId, taskSessionsOnly, type Approval, type ComputerStatus, type Job, type NodeInfo, type ProviderConfig, type Session, type SessionDetail, type SystemStatus } from './ux/consoleModel'
 import { describeFailure } from './ux/failureText'
 import { OpeningScreen, UnlockScreen } from './ux/UnlockScreen'
 import { ConsoleShell } from './ux/Shell'
@@ -26,8 +29,8 @@ import { useTaskComposer } from './ux/useTaskComposer'
 const CONDITIONAL_PATHS = new Set(['/api/sessions', '/api/jobs', '/api/agents'])
 
 export default function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('conveyor-token') || storedToken())
-  const [rememberToken, setRememberToken] = useState(() => Boolean(storedToken()))
+  const [token, setToken] = useState(savedToken)
+  const [rememberToken, setRememberToken] = useState(() => Boolean(rememberedToken()))
   const [agentState, setAgentState] = useState<{ enabled: boolean; agents: Agent[] }>({ enabled: false, agents: [] })
   // refresh() reads the last known agents when one /api/agents poll fails (see below).
   const agentStateRef = useRef(agentState)
@@ -61,7 +64,7 @@ export default function App() {
   // 刷新时带着记住的令牌（或这个标签页里已经存过的令牌）先别亮出解锁表单：先显示一个
   // 没有输入框的「正在打开…」，等服务器确认令牌有效再进应用。否则表单会先闪一秒，
   // 老板这期间打的字全都落到光标底下突然出现的输入框里。
-  const [checkingStoredToken, setCheckingStoredToken] = useState(() => Boolean(sessionStorage.getItem('conveyor-token') || storedToken()))
+  const [checkingStoredToken, setCheckingStoredToken] = useState(() => Boolean(savedToken()))
   const [sessions, setSessions] = useState<Session[]>([])
   // 对话 sidebar rows: web conversations that already have messages (chat-only ones included).
   const [chatSessions, setChatSessions] = useState<Session[]>([])
@@ -342,38 +345,25 @@ export default function App() {
   }, [agentState.enabled, selectSession, view])
 
   // The three polled lists answer 304 when nothing changed. Returning the stored body object
-  // lets React skip re-rendering. A new map per token keeps a late reply for the old token out.
-  const etagCacheRef = useRef(new Map<string, { etag: string; body: unknown }>())
+  // lets React skip re-rendering. A new cache per token keeps a late reply for the old token out.
+  const etagCacheRef = useRef(createEtagCache())
   const sessionSplitRef = useRef<{ source: Session[]; task: Session[]; chat: Session[]; anyMessages: boolean } | null>(null)
-  useEffect(() => { etagCacheRef.current = new Map() }, [token])
+  useEffect(() => { etagCacheRef.current = createEtagCache() }, [token])
 
-  const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
+  const api: ApiCall = useCallback(async <T,>(path: string, { fallback, ...options }: RequestOptions = {}): Promise<T> => {
     if (!token || isLockedRef.current) throw new DOMException('Aborted', 'AbortError')
-    const signal = init?.signal || pollAbortRef.current.signal
+    const signal = options.signal || pollAbortRef.current.signal
     const cache = etagCacheRef.current
-    const cacheable = CONDITIONAL_PATHS.has(path) && (init?.method || 'GET').toUpperCase() === 'GET'
-    // Read the entry once: a 304 means the body its ETag was sent for, not whatever
-    // an overlapping poll stored while this request was in flight.
-    const cached = cacheable ? cache.get(path) : undefined
-    const send = (etag?: string) => fetch(path, {
-      ...init,
-      signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(etag ? { 'If-None-Match': etag } : {}), ...(init?.headers || {}) },
+    const method = options.method || (options.json === undefined ? 'GET' : 'POST')
+    const ask = (headers: Record<string, string> = {}) => send(token, path, {
+      ...options, signal, headers: { ...headers, ...options.headers },
     })
-    let response = await send(cached?.etag)
-    if (cacheable && response.status === 304) {
-      if (cached) return cached.body as T
-      response = await send()
+    const parse = async (response: Response): Promise<T> => {
+      if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
+      if (!response.ok) throw await requestError(response, fallback || (status => `Request failed (${status})`))
+      return await replyBody(response, method) as T
     }
-    if (response.status === 401) { cache.clear(); forgetToken(); if (system?.features?.pwa) void leavePwa(token).catch(() => undefined); setAuthenticated(false); throw new Error('Token rejected') }
-    const body = await replyBody(response, init?.method)
-    if (!response.ok) throw new Error(body.error || body.message || `Request failed (${response.status})`)
-    if (cacheable) {
-      const etag = response.headers.get('ETag')
-      if (etag) cache.set(path, { etag, body })
-      else cache.delete(path)
-    }
-    return body as T
+    return CONDITIONAL_PATHS.has(path) && method === 'GET' ? cache.read(path, ask, parse) : parse(await ask())
   }, [token, system?.features?.pwa])
 
   const archiveSession = useCallback(async (sessionId: string) => {
@@ -624,10 +614,7 @@ export default function App() {
     if (!system?.features?.approval_inbox || !authenticated || !token || isLockedRef.current) return
     const gen = ++approvalInboxFetchGen.current
     try {
-      const res = await fetch('/api/approval-inbox', {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: pollAbortRef.current.signal,
-      })
+      const res = await send(token, '/api/approval-inbox', { signal: pollAbortRef.current.signal })
       if (isStale(gen, approvalInboxFetchGen.current)) return
       if (!res.ok) return
       const data = await res.json()
@@ -712,9 +699,9 @@ export default function App() {
     // Invalidate a poll that started before this decision.
     refreshGen.current += 1
     try {
-      const result = await api<{ job_id?: string; action?: string; status?: string; result?: string }>(path, { method: 'POST', body: JSON.stringify(body) })
+      const result = await api<{ job_id?: string; action?: string; status?: string; result?: string }>(path, { json: body })
       const outcome = decided && result && (result.action === 'apply' || result.action === 'discard') ? changesOutcome(result.action, result.status || '', result.result || '') : null
-      if (outcome) setChangesResult({ jobId: result.job_id || '', outcome })
+      if (outcome) setChangesResult({ jobId: result?.job_id || '', outcome })
       await refresh(); if (decided) { void fetchApprovalInboxCount(); void refreshTranscript() }
     }
     catch (reason) {
@@ -728,10 +715,8 @@ export default function App() {
     if (screenBusy || !computer?.screen_preview_enabled) return
     setScreenBusy(true); setScreenError(null)
     try {
-      const result = await api<{ request: NonNullable<ComputerStatus['screen_request']> }>('/api/computer/screenshot', {
-        method: 'POST', body: JSON.stringify({}),
-      })
-      setComputer(previous => previous ? { ...previous, screen_request: result.request } : previous)
+      const result = await api<{ request: NonNullable<ComputerStatus['screen_request']> }>('/api/computer/screenshot', { json: {} })
+      if (result) setComputer(previous => previous ? { ...previous, screen_request: result.request } : previous)
       await refresh()
     } catch (reason) {
       setScreenError(describeFailure(reason instanceof Error ? reason.message : '', '没能请求主机截图，请稍后再试。'))
@@ -741,8 +726,7 @@ export default function App() {
     event.preventDefault(); const value = tokenDraft.trim(); if (!value) return
     isLockedRef.current = false
     pollAbortRef.current = new AbortController()
-    sessionStorage.setItem('conveyor-token', value)
-    try { if (rememberToken) localStorage.setItem('conveyor-token', value); else localStorage.removeItem('conveyor-token') } catch { /* storage unavailable */ }
+    saveToken(value, rememberToken)
     // The draft stays until the server accepts it, so a rejected token can be corrected in place.
     setToken(value)
   }

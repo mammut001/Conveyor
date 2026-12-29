@@ -95,3 +95,8 @@ export type WorkerModelsData = {
   cached_at?: number
 }
 
+/** One request of the 执行者 page. `data` is null when a change was made but the reply was cut off. */
+export type WorkersCall = (path: string, method?: string, body?: unknown) => Promise<
+  | { ok: false; status: number; data: null; err: ServerError }
+  | { ok: true; status: number; data: unknown; err: ServerError }
+>

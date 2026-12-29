@@ -1,3 +1,4 @@
+import type { ApiCall } from '../../http/request'
 import SupervisorChecks from '../../components/SupervisorChecks'
 import { SupervisorRoleBar } from '../RoleBar'
 import type {
@@ -39,7 +40,7 @@ export default function GoalForm({
   fields,
   start,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   worktree: SupervisorWorktree
   readOnly: boolean

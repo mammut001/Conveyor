@@ -1,7 +1,9 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
+import { send } from '../http/request'
 import { formatTime, stateLabel } from './consoleModel'
 import type { ComputerStatus } from './consoleModel'
+import { ScreenViewer } from './ScreenViewer'
 
 const LazyProviderSettings = lazy(() => import('./provider/ProviderSettings').then(m => ({ default: m.ProviderSettings })))
 
@@ -126,29 +128,15 @@ export function AuthenticatedImage({ artifact, token }: { artifact: ComputerStat
   const [url, setUrl] = useState('')
   const [expanded, setExpanded] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const closeRef = useRef<HTMLButtonElement>(null)
-  const wasExpandedRef = useRef(false)
   useEffect(() => {
     let active = true; let localUrl = ''
     setUrl('')
-    void fetch(`/api/artifacts/${encodeURIComponent(artifact.artifact_id)}`, { headers: { Authorization: `Bearer ${token}` } })
+    void send(token, `/api/artifacts/${encodeURIComponent(artifact.artifact_id)}`)
       .then(response => response.ok ? response.blob() : Promise.reject())
       .then(blob => { if (active) { localUrl = URL.createObjectURL(blob); setUrl(localUrl) } })
       .catch(() => {})
     return () => { active = false; if (localUrl) URL.revokeObjectURL(localUrl) }
   }, [artifact.artifact_id, token])
-  useEffect(() => {
-    if (!expanded) {
-      if (wasExpandedRef.current) triggerRef.current?.focus()
-      wasExpandedRef.current = false
-      return
-    }
-    wasExpandedRef.current = true
-    closeRef.current?.focus()
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setExpanded(false) }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [expanded])
   return url ? <>
     <figure className="screenshot host-screen-preview">
       <button ref={triggerRef} type="button" className="screen-image-trigger" onClick={() => setExpanded(true)} aria-label="放大查看主机截图">
@@ -157,22 +145,16 @@ export function AuthenticatedImage({ artifact, token }: { artifact: ComputerStat
       </button>
       <figcaption><span>{artifact.width && artifact.height ? `${artifact.width} × ${artifact.height} · ` : ''}{formatTime(artifact.created_at)}</span><span>{artifact.node_id || 'Mac'}</span></figcaption>
     </figure>
-    {expanded && <div className="screen-viewer-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setExpanded(false) }}>
-      <section className="screen-viewer" role="dialog" aria-modal="true" aria-labelledby="screen-viewer-title" onKeyDown={event => {
-        if (event.key !== 'Tab') return
-        const focusable = event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
-        if (focusable.length === 0) { event.preventDefault(); return }
-        const first = focusable[0]; const last = focusable[focusable.length - 1]
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
-      }}>
-        <header className="screen-viewer-header">
-          <div><p className="eyebrow">Mac · 只读</p><h2 id="screen-viewer-title">主机截图</h2><p>{artifact.width && artifact.height ? `${artifact.width} × ${artifact.height} · ` : ''}截取于 {formatTime(artifact.created_at)}</p></div>
-          <button ref={closeRef} type="button" className="close-button" onClick={() => setExpanded(false)} aria-label="关闭截图">×</button>
-        </header>
-        <div className="screen-viewer-image-frame"><img src={url} alt="放大的主机截图" /></div>
-        <footer className="screen-viewer-footer"><span>{artifact.node_id || 'Mac'} · 缩略图</span><span>原图只保存在 Mac 上，不会持续传输，也不能远程操作。</span></footer>
-      </section>
-    </div>}
+    {expanded && <ScreenViewer
+      eyebrow="Mac · 只读"
+      title="主机截图"
+      detail={`${artifact.width && artifact.height ? `${artifact.width} × ${artifact.height} · ` : ''}截取于 ${formatTime(artifact.created_at)}`}
+      closeLabel="关闭截图"
+      openerRef={triggerRef}
+      onClose={() => setExpanded(false)}
+      footer={<><span>{artifact.node_id || 'Mac'} · 缩略图</span><span>原图只保存在 Mac 上，不会持续传输，也不能远程操作。</span></>}
+    >
+      <img src={url} alt="放大的主机截图" />
+    </ScreenViewer>}
   </> : null
 }

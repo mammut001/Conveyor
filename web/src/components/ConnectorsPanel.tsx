@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { replyBody } from '../http/replyBody';
+import { replyProblem, requestError, send } from '../http/request';
 import { formatWhen, friendlyError } from '../ux/knowledgeKit';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -51,19 +53,14 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     const gen = ++fetchGen.current;
     try {
       setLoading(true);
-      const res = await fetch('/api/mcp/servers', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await send(token, '/api/mcp/servers');
       if (res.status === 409) {
         disabledRef.current = true;
         setDisabled(true);
         setLoading(false);
         return;
       }
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${res.status}`);
-      }
+      if (!res.ok) throw await requestError(res);
       const data = (await res.json()) as ServersResponse;
       if (gen !== fetchGen.current) return;
       setServers(data.items || []);
@@ -83,44 +80,25 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     void load();
   }, [load]);
 
+  const showProblem = (serverName: string, text: string) => setActionError((prev) => ({ ...prev, [serverName]: text }));
+
   const handleRefresh = async (serverName: string) => {
     setRefreshing((prev) => ({ ...prev, [serverName]: true }));
-    setActionError((prev) => ({ ...prev, [serverName]: '' }));
+    showProblem(serverName, '');
     try {
-      const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}/refresh`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
-      });
-
-      const body = await res.json().catch(() => ({}));
-      if (res.status === 200 || res.status === 502) {
-        // Both 200 and 502 return the updated ServerItem
-        if (body && body.name) {
-          setServers((prev) =>
-            prev.map((s) => (s.name === serverName ? (body as ServerItem) : s))
-          );
-        }
-        if (res.status === 502) {
-          setActionError((prev) => ({
-            ...prev,
-            [serverName]: body.error ? `连不上这个 MCP 服务：${body.error}` : '连不上这个 MCP 服务',
-          }));
-        }
-      } else {
-        setActionError((prev) => ({
-          ...prev,
-          [serverName]: body.error ? `刷新失败：${body.error}` : `刷新失败（HTTP ${res.status}）`,
-        }));
+      const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}/refresh`, { json: {} });
+      if (res.status !== 200 && res.status !== 502) {
+        const { text } = await replyProblem(res);
+        showProblem(serverName, text ? `刷新失败：${text}` : `刷新失败（HTTP ${res.status}）`);
+        return;
       }
+      // Both 200 and 502 return the updated ServerItem
+      const item = await res.json().catch(() => null) as ServerItem | null;
+      if (item?.name) setServers((prev) => prev.map((s) => (s.name === serverName ? item : s)));
+      else if (res.ok) await load();
+      if (res.status === 502) showProblem(serverName, item?.error ? `连不上这个 MCP 服务：${item.error}` : '连不上这个 MCP 服务');
     } catch (err) {
-      setActionError((prev) => ({
-        ...prev,
-        [serverName]: friendlyError(err, '刷新时网络出错，请重试').message,
-      }));
+      showProblem(serverName, friendlyError(err, '刷新时网络出错，请重试').message);
     } finally {
       setRefreshing((prev) => ({ ...prev, [serverName]: false }));
     }
@@ -128,32 +106,21 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
 
   const handleToggle = async (serverName: string, currentEnabled: boolean) => {
     setToggling((prev) => ({ ...prev, [serverName]: true }));
-    setActionError((prev) => ({ ...prev, [serverName]: '' }));
+    showProblem(serverName, '');
+    setError('');
     try {
-      const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}`, {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ enabled: !currentEnabled }),
-      });
-      const body = await res.json().catch(() => ({}));
+      const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}`, { method: 'PUT', json: { enabled: !currentEnabled } });
       if (!res.ok) {
-        setActionError((prev) => ({
-          ...prev,
-          [serverName]: body.error ? `切换失败：${body.error}` : `切换失败（HTTP ${res.status}）`,
-        }));
+        const { text } = await replyProblem(res);
+        showProblem(serverName, text ? `切换失败：${text}` : `切换失败（HTTP ${res.status}）`);
         return;
       }
-      setServers((prev) =>
-        prev.map((s) => (s.name === serverName ? (body as ServerItem) : s))
-      );
+      const item = await replyBody(res, 'PUT') as ServerItem | null;
+      setServers((prev) => prev.map((s) => (s.name === serverName ? { ...s, ...(item || { enabled: !currentEnabled }) } : s)));
+      // The status and the tools change with the switch. Without the reply they have to be read.
+      if (!item) await load();
     } catch (err) {
-      setActionError((prev) => ({
-        ...prev,
-        [serverName]: friendlyError(err, '切换时网络出错，请重试').message,
-      }));
+      showProblem(serverName, friendlyError(err, '切换时网络出错，请重试').message);
     } finally {
       setToggling((prev) => ({ ...prev, [serverName]: false }));
     }

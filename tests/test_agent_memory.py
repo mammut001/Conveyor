@@ -254,6 +254,17 @@ class HttpTests(Case):
                 self.assertEqual(response.status, 401)
                 conn.close()
 
+    def test_library_counts_both_kinds_of_memory_store(self) -> None:
+        a = self.a["id"]
+        for overrides, counts in (
+            ({}, {"profile": 1, "log": 0}),
+            ({"long_term_memory_enabled": False, "memory_v2_enabled": True}, {"profile": 0, "facts": 1, "log": 0}),
+        ):
+            with self.subTest(overrides):
+                self.server.control.settings = self.settings = _settings(self.root, **overrides)
+                self.assertEqual(self.call("POST", "/api/memory", {"text": "考试在周五", "agent": a})[0], 201)
+                self.assertEqual(self.call("GET", f"/api/agents/{a}/library")[1]["memory"], counts)
+
     def test_library_collects_what_belongs_to_the_agent(self) -> None:
         from conveyor.automation import routines
         from conveyor.desktop.desktop_screenshot import resolve_screenshot_dir

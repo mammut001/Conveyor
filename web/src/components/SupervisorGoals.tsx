@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ApiCall } from '../http/request'
 import type {
   RoleOverrideEntry,
   RoleOverrides,
@@ -64,7 +65,7 @@ export default function SupervisorGoals({
   onCreateWorktree,
   onSelectWorktree,
 }: {
-  apiCall: <T>(path: string, init?: RequestInit) => Promise<T>
+  apiCall: ApiCall
   repo: SupervisorRepo
   worktree: SupervisorWorktree
   visible: boolean
@@ -274,10 +275,10 @@ export default function SupervisorGoals({
     try {
       const res = await apiCall<GoalDetail>(
         `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/stop`,
-        { method: 'POST', body: JSON.stringify({}) },
+        { json: {} },
       )
-      setDetail(res)
-      pinGoal(res.id)
+      if (res) setDetail(res)
+      pinGoal(activeGoal.id)
       setFormRequested(false)
       setConfirmStop(false)
       await refresh()
@@ -301,20 +302,14 @@ export default function SupervisorGoals({
       try {
         const res = await apiCall<GoalDetail>(
           `/api/supervisor/goals/${encodeURIComponent(activeGoal.id)}/reply`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ message, achieved }),
-          },
+          { json: { message, achieved } },
         )
-        setDetail(res)
-        if (isActiveGoalState(res.state)) {
-          pinGoal('')
-          setFormRequested(false)
-          setReplyMessage('')
-        } else {
-          pinGoal(res.id)
-          setFormRequested(false)
-        }
+        if (res) setDetail(res)
+        // Without the reply, `refresh` finds out whether the goal goes on.
+        const goesOn = res ? isActiveGoalState(res.state) : !achieved
+        pinGoal(goesOn ? '' : activeGoal.id)
+        setFormRequested(false)
+        if (goesOn) setReplyMessage('')
         await refresh()
       } catch (err) {
         setReplyError(goalChineseError(err))
