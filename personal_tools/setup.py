@@ -10,7 +10,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from conveyor.core.config import Settings, SENSITIVE_FIELDS
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 if TYPE_CHECKING:
@@ -395,3 +395,13 @@ async def setup_google_adapter(settings: Settings, arg: str, **kw) -> ToolResult
 async def setup_github_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     operator_id = kw.get("operator_id", "")
     return setup_github(settings, operator_id)
+
+
+TOOLS = (
+    PersonalTool("setup.status", "配置状态概览", DangerLevel.READ, setup_status_adapter, keywords=("setup", "配置"), blocking=True),
+    PersonalTool("setup.check", "设置检查清单", DangerLevel.READ, setup_check_adapter, keywords=("检查",), blocking=True),
+    PersonalTool("setup.project", "项目配置指南", DangerLevel.READ, setup_project_adapter, keywords=("项目配置",), blocking=True),
+    PersonalTool("setup.gmail", "Gmail 配置指南", DangerLevel.READ, setup_gmail_adapter, keywords=("gmail配置",), blocking=True),
+    PersonalTool("setup.google", "Google OAuth 配置指南", DangerLevel.READ, setup_google_adapter, keywords=("google配置",), blocking=True),
+    PersonalTool("setup.github", "GitHub 配置指南", DangerLevel.READ, setup_github_adapter, keywords=("github配置",), blocking=True),
+)

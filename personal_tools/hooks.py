@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from conveyor.core import event_hooks
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 
 
 async def hook_list(settings, arg="", **kwargs):
@@ -50,3 +50,15 @@ async def hook_manage(settings, arg="", **kwargs):
         return ToolResult(False, "Usage: add <routine id> [github] [| JSON filter]; rotate|pause|resume|delete <hook id>")
     except (ValueError, KeyError, TypeError) as exc:
         return ToolResult(False, str(exc))
+
+
+TOOLS = (
+    PersonalTool("hook.list", "List webhook triggers without secrets", DangerLevel.READ, hook_list, keywords=("list hooks", "webhooks")),
+    PersonalTool(
+        "hook.manage",
+        "Manage hooks: add <routine_id> [github] [| JSON filter], rotate|pause|resume|delete <hook_id>",
+        DangerLevel.WRITE,
+        hook_manage,
+        keywords=("hook add", "hook rotate", "hook pause", "hook delete"),
+    ),
+)

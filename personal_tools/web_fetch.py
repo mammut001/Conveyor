@@ -17,7 +17,7 @@ import subprocess
 from urllib.parse import urlparse
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -359,3 +359,10 @@ async def web_text_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
 
 async def web_headers_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     return fetch_headers(settings, arg)
+
+
+TOOLS = (
+    PersonalTool("web.fetch", "获取网页内容", DangerLevel.READ, web_fetch_adapter, keywords=("网页", "fetch"), blocking=True),
+    PersonalTool("web.text", "获取网页文本", DangerLevel.READ, web_text_adapter, keywords=("网页文本",), blocking=True),
+    PersonalTool("web.headers", "获取 HTTP headers", DangerLevel.READ, web_headers_adapter, keywords=("headers",), blocking=True),
+)

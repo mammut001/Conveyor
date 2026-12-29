@@ -16,7 +16,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -274,3 +274,11 @@ def _extract_body(msg: Message) -> str:
             charset = msg.get_content_charset() or "utf-8"
             return payload.decode(charset, errors="replace")
     return "(无法解析邮件内容)"
+
+
+TOOLS = (
+    PersonalTool("gmail.status", "Gmail 连接状态", DangerLevel.READ, gmail_status_adapter, keywords=("gmail", "邮箱状态"), blocking=True),
+    PersonalTool("gmail.recent", "最近邮件", DangerLevel.READ, gmail_recent_adapter, keywords=("邮件", "email"), blocking=True),
+    PersonalTool("gmail.search", "搜索邮件", DangerLevel.READ, gmail_search_adapter, keywords=("搜索邮件",), blocking=True),
+    PersonalTool("gmail.read", "读取邮件", DangerLevel.READ, gmail_read_adapter, keywords=("读取邮件",), blocking=True),
+)

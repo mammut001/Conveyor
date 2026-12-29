@@ -291,9 +291,9 @@ behavior is unchanged.
 
 ```
 personal_tools/
-  base.py      ToolResult / PersonalToolSpec / BasePersonalTool; DangerLevel reuse
+  base.py      ToolResult / PersonalTool; DangerLevel reuse
   store.py     SQLite at codex_memory_root/personal_tools.db (delivery column migration)
-  registry.py  notes.* / reminders.* registration + execution (passes channel/chat_id)
+  registry.py  collects the TOOLS table of each module + execution (passes channel/chat_id)
   notes.py     note CRUD
   reminders.py reminder CRUD + simple time parsing
   reminder_parse.py  in 10m / in 2h / tomorrow HH:MM / ISO parsing
@@ -578,7 +578,7 @@ Notes, Reminders tools.
 personal_tools/
   store.py                 project_profiles + active_projects tables
   projects.py              Project tool implementations
-  registry.py              Project tool registration
+  registry.py              Collects projects.TOOLS
   briefing.py              Active projects integration in daily briefing
 handlers/
   commands.py              Project slash commands

@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from conveyor.core.tool_confirm import create_pending
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.browser_read import (
     _db, _operator_key, _requested_url, approval_required as path_approval_required,
 )
@@ -188,3 +188,8 @@ async def approve_and_submit(settings,arg,*,operator_id):
         if current in ("dispatched", "needs_reconciliation"):
             return ActionResult("browser submit uncertain: needs_reconciliation; do not retry", ok=False)
         return ActionResult("browser denied: g3_verification_unavailable", ok=False)
+
+
+TOOLS = (
+    PersonalTool("browser.prepare_submit", "G3 prepare a non-sensitive form preview for human approval", DangerLevel.READ, prepare),
+)

@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.store import PersonalToolsStore
 from conveyor.core.redaction import redact_text, truncate
 
@@ -427,3 +427,16 @@ async def briefing_probe_adapter(settings: Settings, arg: str, **kw) -> ToolResu
     operator_id = kw.get("operator_id", "")
     return briefing_probe(settings, operator_id)
 
+
+TOOLS = (
+    PersonalTool("briefing.status", "Briefing 设置状态", DangerLevel.READ, briefing_status_adapter,
+                 keywords=("briefing", "简报"), blocking=True),
+    PersonalTool("briefing.today", "今日简报", DangerLevel.READ, briefing_today_adapter, keywords=("今日简报",), blocking=True),
+    PersonalTool("briefing.tomorrow", "明日简报", DangerLevel.READ, briefing_tomorrow_adapter, keywords=("明日简报",), blocking=True),
+    PersonalTool("briefing.enable", "启用 Briefing (立即执行)", DangerLevel.WRITE_SAFE, briefing_enable_adapter,
+                 keywords=("启用简报",), blocking=True),
+    PersonalTool("briefing.disable", "禁用 Briefing (需确认)", DangerLevel.WRITE, briefing_disable_adapter,
+                 keywords=("禁用简报",), blocking=True),
+    PersonalTool("briefing.probe", "Briefing 探针 (dry-run)", DangerLevel.READ, briefing_probe_adapter,
+                 keywords=("简报探针",), blocking=True),
+)

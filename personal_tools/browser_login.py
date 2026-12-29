@@ -14,7 +14,7 @@ from conveyor.browser.browser_auth_timeout import wait_for_step
 from conveyor.browser.browser_login_credentials import enabled, canonical_domain, read_for_executor
 from conveyor.browser.browser_login_audit import reserve, finish, LoginQuotaDenied
 from conveyor.browser.workflow_browser_external_identity import ExternalPolicyDenied
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 
 
 def _same_origin(url, domain):
@@ -220,3 +220,13 @@ async def login_adapter(settings, arg, *, operator_id, **_kwargs):
     result, reason = await login(settings, arg, operator_id)
     return ToolResult(result == "logged_in",
                       result if result == "logged_in" else f"{result} ({reason})")
+
+
+TOOLS = (
+    PersonalTool(
+        "browser.login",
+        "Log in to a preconfigured exact domain; arg is only the domain, never credentials",
+        DangerLevel.READ,
+        login_adapter,
+    ),
+)

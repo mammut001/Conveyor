@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.memory_scope import SHARED_OWNER, WEB_OPERATOR, shared
 
 SESSION_SEARCH_MAX_CHARS = 2000
@@ -133,3 +133,8 @@ async def session_search(
         operator_id=allowed_ops,
     )
     return ToolResult(True, format_past_sessions_block(hits, max_chars=SESSION_SEARCH_MAX_CHARS))
+
+
+TOOLS = (
+    PersonalTool("session.search", "搜索过去的对话记录", DangerLevel.READ, session_search, keywords=("搜索对话", "历史对话", "过去对话")),
+)

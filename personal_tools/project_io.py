@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.store import PersonalToolsStore, PROJECT_TYPES, ProjectProfileRow
 from conveyor.core.redaction import redact_text, truncate
 
@@ -375,3 +375,11 @@ async def project_import_adapter(settings: Settings, arg: str, **kw) -> ToolResu
 async def project_template_adapter(settings: Settings, arg: str, **kw) -> ToolResult:
     operator_id = kw.get("operator_id", "")
     return project_template(settings, operator_id, arg)
+
+
+TOOLS = (
+    PersonalTool("project.export", "导出项目为 JSON", DangerLevel.READ, project_export_adapter, keywords=("导出项目",)),
+    PersonalTool("project.export_all", "导出所有项目", DangerLevel.READ, project_export_all_adapter, keywords=("导出所有",)),
+    PersonalTool("project.import", "从 JSON 导入项目", DangerLevel.WRITE_SAFE, project_import_adapter, keywords=("导入项目",)),
+    PersonalTool("project.template", "项目模板", DangerLevel.READ, project_template_adapter, keywords=("项目模板",)),
+)

@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.google_oauth import build_google_service
 from conveyor.core.redaction import redact_text, truncate
 
@@ -75,3 +75,9 @@ def contacts_search(settings: Settings, query: str) -> ToolResult:
 
 async def contacts_search_adapter(settings: Settings, arg: str, **_kw) -> ToolResult:
     return contacts_search(settings, arg.strip())
+
+
+TOOLS = (
+    PersonalTool("contacts.search", "搜索联系人", DangerLevel.READ, contacts_search_adapter,
+                 keywords=("联系人", "contacts"), blocking=True),
+)

@@ -5,7 +5,7 @@ import asyncio
 import re
 from datetime import datetime, timezone
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.github_tools import _github_request
 from personal_tools.store import PersonalToolsStore
 from conveyor.core.redaction import redact_text
@@ -90,3 +90,9 @@ async def project_progress(settings, arg: str, *, operator_id: str = '', **_kw) 
                 lines.append(_item(row, extra))
     lines.extend(['', '下一步：优先查看失败 CI，再处理待合并 PR 和 Issue。合并记录不代表已部署；此报告不估算完成百分比。'])
     return ToolResult(bool(successes), redact_text('\n'.join(lines)))
+
+
+TOOLS = (
+    PersonalTool("project.progress", "查询 GitHub 项目进度、PR 和 CI", DangerLevel.READ, project_progress,
+                 keywords=("项目进度", "项目进展")),
+)

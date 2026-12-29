@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -386,3 +386,12 @@ async def google_auth_adapter(settings: Settings, arg: str, **_kw) -> ToolResult
 
 async def google_revoke_adapter(settings: Settings, arg: str, **_kw) -> ToolResult:
     return revoke_credentials(settings)
+
+
+TOOLS = (
+    PersonalTool("google.status", "Google OAuth 状态", DangerLevel.READ, google_status_adapter,
+                 keywords=("google", "oauth"), blocking=True),
+    PersonalTool("google.auth", "Google OAuth 授权", DangerLevel.WRITE, google_auth_adapter, keywords=("授权", "auth"), blocking=True),
+    PersonalTool("google.revoke", "撤销 Google 授权 (需确认)", DangerLevel.DESTRUCTIVE, google_revoke_adapter,
+                 keywords=("撤销授权",), blocking=True),
+)

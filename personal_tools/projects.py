@@ -12,7 +12,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.store import PersonalToolsStore, PROJECT_TYPES, ProjectProfileRow
 from conveyor.core.redaction import redact_text, truncate
 
@@ -613,3 +613,19 @@ def build_project_briefing_section(settings: Settings, operator_id: str) -> str:
         return "\n".join(lines)
     except Exception as exc:
         return f"📂 项目: 获取失败 ({redact_text(str(exc))})"
+
+
+TOOLS = (
+    PersonalTool("projects.list", "列出项目", DangerLevel.READ, projects_list_adapter, keywords=("项目", "project")),
+    PersonalTool("projects.add", "添加项目", DangerLevel.WRITE_SAFE, projects_add_adapter, keywords=("添加项目",)),
+    PersonalTool("projects.use", "切换活跃项目", DangerLevel.WRITE_SAFE, projects_use_adapter, keywords=("切换项目",)),
+    PersonalTool("projects.show", "查看项目详情", DangerLevel.READ, projects_show_adapter, keywords=("项目详情",)),
+    PersonalTool("projects.remove", "删除项目 (需确认)", DangerLevel.DESTRUCTIVE, projects_remove_adapter, keywords=("删除项目",)),
+    PersonalTool("project.status", "项目状态分析", DangerLevel.READ, project_status_adapter, keywords=("项目状态",)),
+    PersonalTool("project.health", "项目健康检查", DangerLevel.READ, project_health_adapter, keywords=("项目健康",)),
+    PersonalTool("project.roadmap", "项目 Roadmap", DangerLevel.READ, project_roadmap_adapter, keywords=("roadmap", "路线图")),
+    PersonalTool("project.next", "项目下一步行动", DangerLevel.READ, project_next_adapter, keywords=("下一步",)),
+    PersonalTool("project.release_checklist", "项目发布清单", DangerLevel.READ, project_release_checklist_adapter,
+                 keywords=("发布清单", "release")),
+    PersonalTool("project.brief", "项目简报", DangerLevel.READ, project_brief_adapter, keywords=("项目简报",)),
+)

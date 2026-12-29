@@ -13,7 +13,7 @@ from email.mime.text import MIMEText
 from email.utils import formatdate
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text
 
 logger = logging.getLogger(__name__)
@@ -101,3 +101,9 @@ def parse_email_send_args(arg: str) -> tuple[str, str, str] | None:
     if not to or not subject:
         return None
     return to, subject, body
+
+
+TOOLS = (
+    PersonalTool("email.send", "发送邮件 (需确认) (<收件人> | <主题> | <正文>)", DangerLevel.WRITE, email_send_adapter,
+                 keywords=("发邮件", "send email"), blocking=True),
+)

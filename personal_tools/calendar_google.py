@@ -14,7 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.google_oauth import build_google_service, load_credentials
 from conveyor.core.redaction import redact_text, truncate
 
@@ -445,3 +445,18 @@ def _parse_time_range(query: str, tz: tzinfo = timezone.utc) -> tuple[str, str, 
     if err:
         return "", "", err
     return start_dt.isoformat(), end_dt.isoformat(), None
+
+
+TOOLS = (
+    PersonalTool("calendar.status", "Calendar 连接状态", DangerLevel.READ, calendar_status_adapter,
+                 keywords=("日历", "calendar"), blocking=True),
+    PersonalTool("calendar.today", "今日日程", DangerLevel.READ, calendar_today_adapter, keywords=("今天", "today"), blocking=True),
+    PersonalTool("calendar.tomorrow", "明日日程", DangerLevel.READ, calendar_tomorrow_adapter,
+                 keywords=("明天", "tomorrow"), blocking=True),
+    PersonalTool("calendar.week", "本周日程", DangerLevel.READ, calendar_week_adapter, keywords=("本周", "week"), blocking=True),
+    PersonalTool("calendar.search", "搜索日程", DangerLevel.READ, calendar_search_adapter, keywords=("搜索日程",), blocking=True),
+    PersonalTool("calendar.freebusy", "查询忙闲", DangerLevel.READ, calendar_freebusy_adapter,
+                 keywords=("忙闲", "freebusy"), blocking=True),
+    PersonalTool("calendar.create", "创建日程 (需确认)", DangerLevel.WRITE, calendar_create_adapter,
+                 keywords=("创建日程", "新建日程"), blocking=True),
+)

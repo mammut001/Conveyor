@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core import routines_store as routines
 
 
@@ -177,3 +177,14 @@ async def routine_run(
         f"Routine #{raw} ('{r['name']}') queued; the Web Console will run it within ~30s "
         "and post the result to its inbox.",
     )
+
+
+TOOLS = (
+    PersonalTool("routine.list", "列出定时任务", DangerLevel.READ, routine_list, keywords=("定时任务", "routine")),
+    PersonalTool("routine.create", "创建定时任务 (<5-field cron> | <prompt> [| <name>])", DangerLevel.WRITE, routine_create,
+                 keywords=("创建定时任务", "新建routine")),
+    PersonalTool("routine.pause", "暂停定时任务 (<id>)", DangerLevel.WRITE_SAFE, routine_pause, keywords=("暂停定时任务",)),
+    PersonalTool("routine.resume", "恢复定时任务 (<id>)", DangerLevel.WRITE_SAFE, routine_resume, keywords=("恢复定时任务",)),
+    PersonalTool("routine.delete", "删除定时任务 (<id>)", DangerLevel.WRITE, routine_delete, keywords=("删除定时任务",)),
+    PersonalTool("routine.run", "立即运行定时任务 (<id>)", DangerLevel.WRITE, routine_run, keywords=("运行定时任务", "跑routine")),
+)

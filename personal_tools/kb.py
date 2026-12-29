@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from conveyor.core.config import Settings
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.core.redaction import redact_text, truncate
 
 logger = logging.getLogger(__name__)
@@ -433,3 +433,12 @@ async def kb_collect_facts_adapter(settings: Settings, arg: str, **kw) -> ToolRe
         f"请基于以上证据给出简洁准确的回答，引用文件路径。如果证据不足请说明。"
     )
     return ToolResult(ok=True, text=f"[HYBRID_PROMPT]{prompt}")
+
+
+TOOLS = (
+    PersonalTool("kb.index", "索引知识库", DangerLevel.WRITE_SAFE, kb_index_adapter, keywords=("索引", "index"), blocking=True),
+    PersonalTool("kb.status", "知识库状态", DangerLevel.READ, kb_status_adapter, keywords=("知识库状态",), blocking=True),
+    PersonalTool("kb.search", "搜索知识库", DangerLevel.READ, kb_search_adapter, keywords=("知识库搜索", "搜索知识库"), blocking=True),
+    PersonalTool("kb.collect_facts", "收集本地文档证据", DangerLevel.READ, kb_collect_facts_adapter,
+                 keywords=("收集证据", "文档证据", "事实收集"), blocking=True),
+)

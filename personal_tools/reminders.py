@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from conveyor.core.config import Settings
 from conveyor.core.redaction import redact_text
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from personal_tools.reminder_parse import REMIND_USAGE, parse_reminder_text
 from personal_tools.store import PersonalToolsStore
 
@@ -134,3 +134,11 @@ async def reminders_due(settings: Settings, arg: str, *, operator_id: str, **_kw
         return ToolResult(True, "当前没有到期的待办提醒。")
     lines = [f"到期提醒 ({len(rows)}):", *(_format_reminder(r, settings.user_timezone) for r in rows)]
     return ToolResult(True, "\n".join(lines))
+
+
+TOOLS = (
+    PersonalTool("reminders.create", "创建本地提醒", DangerLevel.WRITE_SAFE, reminders_create, keywords=("提醒", "remind")),
+    PersonalTool("reminders.list", "列出提醒", DangerLevel.READ, reminders_list),
+    PersonalTool("reminders.cancel", "取消提醒 (需确认)", DangerLevel.WRITE, reminders_cancel),
+    PersonalTool("reminders.due", "列出到期提醒", DangerLevel.READ, reminders_due),
+)

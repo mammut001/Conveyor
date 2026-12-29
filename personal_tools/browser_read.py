@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import time
 
-from personal_tools.base import ToolResult
+from personal_tools.base import DangerLevel, PersonalTool, ToolResult
 from conveyor.browser.browser_read_store import (
     _connect, _db, _operator_key, _requested_url,
 )
@@ -121,3 +121,13 @@ async def approve_and_read(settings, url: str, *, operator_id: str) -> str:
         return ActionResult(f"browser denied: {exc}", ok=False)
     except (OSError, sqlite3.Error, TimeoutError):
         return ActionResult("browser denied: read_unavailable", ok=False)
+
+
+TOOLS = (
+    PersonalTool(
+        "browser.read_webpage",
+        "Read one exact HTTPS URL as UNTRUSTED text; operator approval required first",
+        DangerLevel.READ,
+        read_webpage_adapter,
+    ),
+)
