@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { requestError, send } from '../http/request';
+import { replyBody } from '../http/replyBody';
+import { replyProblem, requestError, send } from '../http/request';
 import { formatWhen, friendlyError } from '../ux/knowledgeKit';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -79,37 +80,24 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
     void load();
   }, [load]);
 
+  const showProblem = (serverName: string, text: string) => setActionError((prev) => ({ ...prev, [serverName]: text }));
+
   const handleRefresh = async (serverName: string) => {
     setRefreshing((prev) => ({ ...prev, [serverName]: true }));
-    setActionError((prev) => ({ ...prev, [serverName]: '' }));
+    showProblem(serverName, '');
     try {
       const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}/refresh`, { json: {} });
-
-      const body = await res.json().catch(() => ({}));
-      if (res.status === 200 || res.status === 502) {
-        // Both 200 and 502 return the updated ServerItem
-        if (body && body.name) {
-          setServers((prev) =>
-            prev.map((s) => (s.name === serverName ? (body as ServerItem) : s))
-          );
-        }
-        if (res.status === 502) {
-          setActionError((prev) => ({
-            ...prev,
-            [serverName]: body.error ? `连不上这个 MCP 服务：${body.error}` : '连不上这个 MCP 服务',
-          }));
-        }
-      } else {
-        setActionError((prev) => ({
-          ...prev,
-          [serverName]: body.error ? `刷新失败：${body.error}` : `刷新失败（HTTP ${res.status}）`,
-        }));
+      if (res.status !== 200 && res.status !== 502) {
+        const { text } = await replyProblem(res);
+        showProblem(serverName, text ? `刷新失败：${text}` : `刷新失败（HTTP ${res.status}）`);
+        return;
       }
+      // Both 200 and 502 return the updated ServerItem
+      const item = await res.json().catch(() => null) as ServerItem | null;
+      if (item?.name) setServers((prev) => prev.map((s) => (s.name === serverName ? item : s)));
+      if (res.status === 502) showProblem(serverName, item?.error ? `连不上这个 MCP 服务：${item.error}` : '连不上这个 MCP 服务');
     } catch (err) {
-      setActionError((prev) => ({
-        ...prev,
-        [serverName]: friendlyError(err, '刷新时网络出错，请重试').message,
-      }));
+      showProblem(serverName, friendlyError(err, '刷新时网络出错，请重试').message);
     } finally {
       setRefreshing((prev) => ({ ...prev, [serverName]: false }));
     }
@@ -117,25 +105,19 @@ export function ConnectorsPanel({ token }: ConnectorsPanelProps) {
 
   const handleToggle = async (serverName: string, currentEnabled: boolean) => {
     setToggling((prev) => ({ ...prev, [serverName]: true }));
-    setActionError((prev) => ({ ...prev, [serverName]: '' }));
+    showProblem(serverName, '');
     try {
       const res = await send(token, `/api/mcp/servers/${encodeURIComponent(serverName)}`, { method: 'PUT', json: { enabled: !currentEnabled } });
-      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setActionError((prev) => ({
-          ...prev,
-          [serverName]: body.error ? `切换失败：${body.error}` : `切换失败（HTTP ${res.status}）`,
-        }));
+        const { text } = await replyProblem(res);
+        showProblem(serverName, text ? `切换失败：${text}` : `切换失败（HTTP ${res.status}）`);
         return;
       }
-      setServers((prev) =>
-        prev.map((s) => (s.name === serverName ? (body as ServerItem) : s))
-      );
+      // A reply that was cut off is empty here; the switch itself was still made.
+      const item = await replyBody(res, 'PUT') as Partial<ServerItem>;
+      setServers((prev) => prev.map((s) => (s.name === serverName ? { ...s, enabled: !currentEnabled, ...item } : s)));
     } catch (err) {
-      setActionError((prev) => ({
-        ...prev,
-        [serverName]: friendlyError(err, '切换时网络出错，请重试').message,
-      }));
+      showProblem(serverName, friendlyError(err, '切换时网络出错，请重试').message);
     } finally {
       setToggling((prev) => ({ ...prev, [serverName]: false }));
     }

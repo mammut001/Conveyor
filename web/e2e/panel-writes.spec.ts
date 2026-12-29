@@ -67,6 +67,7 @@ test('connectors: switch off, refresh, and what a failure says', async ({ page }
   const switches: Reply[] = [
     { status: 409, body: { error: '配置文件是只读的' } },
     { body: server({ enabled: false }) },
+    { raw: '{"name":"files","ena' },
   ]
   const { last, errors } = await openConsole(page, 'connectors', {
     'GET /api/mcp/servers': { body: { items: [server({})], config_path: '/etc/mcp.json', count: 1 } },
@@ -85,6 +86,11 @@ test('connectors: switch off, refresh, and what a failure says', async ({ page }
   await refresh.click()
   await expect(page.getByText('刷新失败（HTTP 500）')).toBeVisible()
   await refresh.click()
+  await expect(page.getByText('发现的工具（7）')).toBeVisible()
+
+  // The switch was made, but its reply was cut off on the way.
+  await page.getByRole('button', { name: '已启用' }).click()
+  await expect(page.getByRole('button', { name: '已停用' })).toBeVisible()
   await expect(page.getByText('发现的工具（7）')).toBeVisible()
   expect(errors).toEqual([])
 })
