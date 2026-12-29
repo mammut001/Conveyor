@@ -342,17 +342,18 @@ def _resolve_report_scope(
     folder_present = bool(worktree_path) and Path(worktree_path).is_dir()
     if worktree_path and repo_path and Path(repo_path).is_dir() and (folder_present or branch):
         try:
-            from conveyor.agents import supervisor_merge as merge_mod
+            from conveyor.agents.supervisor.merge import git as merge_git
+            from conveyor.agents.supervisor.merge import scope as merge_scope
 
             if not branch:
-                branch = merge_mod._current_branch(settings, worktree_path)
-            target_branch = merge_mod._target_branch(
+                branch = merge_git._current_branch(settings, worktree_path)
+            target_branch = merge_scope._target_branch(
                 settings,
                 {"main_path": repo_path, "worktree_path": worktree_path},
             )
             if folder_present:
-                if target_branch and merge_mod._branch_exists(settings, worktree_path, target_branch):
-                    commits_ahead = merge_mod._commits_ahead(
+                if target_branch and merge_git._branch_exists(settings, worktree_path, target_branch):
+                    commits_ahead = merge_scope._commits_ahead(
                         settings,
                         {"worktree_path": worktree_path},
                         target_branch,
@@ -365,17 +366,17 @@ def _resolve_report_scope(
                     first_task = ags.get_task(settings, first_task_id) if first_task_id else None
                     base_sha = str((first_task or {}).get("base_sha") or "").strip()
                     if base_sha:
-                        rc, out, _ = merge_mod._git(
+                        rc, out, _ = merge_git._git(
                             settings,
                             worktree_path,
                             ["rev-list", "--count", f"{base_sha}..HEAD"],
                         )
                         if rc == 0:
                             commits_ahead = int(out.strip() or "0")
-            elif branch and target_branch and merge_mod._branch_exists(settings, repo_path, branch):
+            elif branch and target_branch and merge_git._branch_exists(settings, repo_path, branch):
                 # 文件夹丢了（例如整个 worktrees/supervisor 被删）：分支还在，
                 # 提交数从主工作目录那边数，报告照样说清楚改动在哪。
-                rc, out, _ = merge_mod._git(
+                rc, out, _ = merge_git._git(
                     settings,
                     repo_path,
                     ["rev-list", "--count", f"refs/heads/{target_branch}..refs/heads/{branch}"],
@@ -716,9 +717,9 @@ def _maybe_post_progress_digest(
     text = build_progress_digest_text(settings, goal, completed, now=now_dt)
     target_session_id = _report_target_session_id(goal)
     try:
-        from conveyor.agents import chat_intents
+        from conveyor.agents.intents import goal_reports
 
-        chat_intents.post_goal_progress_digest(
+        goal_reports.post_goal_progress_digest(
             settings,
             session_id=target_session_id,
             text=text,
@@ -744,10 +745,10 @@ def _on_goal_terminal(settings: Any, goal: dict[str, Any]) -> None:
     if not _claim_finish_report(settings, goal_id, target_session_id):
         return
     try:
-        from conveyor.agents import chat_intents
+        from conveyor.agents.intents import goal_reports
 
         report_text, scope = _build_finish_report_bundle(settings, goal, state=state)
-        card = chat_intents.post_goal_finish_report(
+        card = goal_reports.post_goal_finish_report(
             settings,
             session_id=target_session_id,
             report_text=report_text,

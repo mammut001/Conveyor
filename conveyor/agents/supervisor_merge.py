@@ -104,8 +104,6 @@ from conveyor.agents.supervisor.merge.goal_state import (
     GOAL_COMMIT_MESSAGE_TEMPLATE,
     _busy_message,
     _default_commit_message,
-    _goal_achieved_state,
-    _goal_running_state,
     _goal_title_for_commit,
     _goals_db_rows,
     _running_goal_ids,

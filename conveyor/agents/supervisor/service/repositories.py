@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 from conveyor.agents import agent_supervisor as ags
 from conveyor.agents import supervisor_validation
+from conveyor.agents.supervisor.goals import constants as goal_constants
+from conveyor.agents.supervisor.goals import store as goal_store
 
 from .common import (
     MAX_NAME_CHARS,
@@ -191,9 +193,7 @@ def _repo_has_active_task(settings: Any, repo_row: dict[str, Any]) -> bool:
 def _repo_has_running_goal(settings: Any, repo_id: str) -> bool:
     """True when the goals DB has a running/waiting goal for `repo_id`."""
     try:
-        from conveyor.agents import supervisor_goals as goals_mod
-
-        db_file = goals_mod._db_path(settings)
+        db_file = goal_store._db_path(settings)
     except Exception:
         return False
     if not Path(db_file).exists():
@@ -205,9 +205,9 @@ def _repo_has_running_goal(settings: Any, repo_id: str) -> bool:
     try:
         conn.row_factory = sqlite3.Row
         active_states = (
-            goals_mod.GOAL_RUNNING,
-            goals_mod.GOAL_WAITING_QUOTA,
-            goals_mod.GOAL_WAITING_USER,
+            goal_constants.GOAL_RUNNING,
+            goal_constants.GOAL_WAITING_QUOTA,
+            goal_constants.GOAL_WAITING_USER,
         )
         placeholders = ",".join("?" for _ in active_states)
         row = conn.execute(

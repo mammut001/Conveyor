@@ -7,7 +7,7 @@ import subprocess
 from http import HTTPStatus
 from typing import Any
 
-from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.service import common as service_common
 from conveyor.core.subprocess_env import utility_env
 
 GIT_TIMEOUT_SECONDS = 20.0
@@ -87,13 +87,13 @@ def _git(settings: Any, worktree: str, args: list[str],
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.GATEWAY_TIMEOUT,
             "git diff 操作超时",
             code="git_timeout",
         ) from exc
     except OSError as exc:
-        raise svc.SupervisorServiceError(
+        raise service_common.SupervisorServiceError(
             HTTPStatus.INTERNAL_SERVER_ERROR,
             f"git 执行失败: {exc}",
             code="git_unavailable",

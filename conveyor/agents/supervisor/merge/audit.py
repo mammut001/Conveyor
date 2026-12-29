@@ -7,7 +7,9 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from conveyor.agents import supervisor_service as svc
+from conveyor.agents.supervisor.service import common as service_common
+from conveyor.agents.supervisor.service import git_paths
+from conveyor.agents.supervisor.service import store as service_store
 
 log = logging.getLogger("conveyor.supervisor_merge")
 
@@ -41,13 +43,13 @@ _AUDIT_INSERT_SQL = (
 
 
 def _audit_db(settings: Any) -> sqlite3.Connection:
-    """Connection to the supervisor state DB (`svc._db_path`) plus the audit table.
+    """Connection to the supervisor state DB (`service_store._db_path`) plus the audit table.
 
-    Deliberately independent of `svc._connect`: same file, same path resolution,
+    Deliberately independent of `service_store._connect`: same file, same path resolution,
     no shared schema-init bookkeeping — so a reader and a writer can never end up
     looking at two different databases.
     """
-    conn = sqlite3.connect(str(svc._db_path(settings)), timeout=15.0, isolation_level=None)
+    conn = sqlite3.connect(str(service_store._db_path(settings)), timeout=15.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=10000")
     try:
@@ -114,11 +116,11 @@ def _record_audit(
 
 def list_merge_audit(settings: Any, *, worktree_id: Any = None) -> list[dict[str, Any]]:
     """Audit trail, newest first (read-only helper for operators/tests)."""
-    svc.require_enabled(settings)
+    service_common.require_enabled(settings)
     conn = _audit_db(settings)
     try:
         if worktree_id:
-            wid = svc._validate_id_token(worktree_id, "worktree_id")
+            wid = git_paths._validate_id_token(worktree_id, "worktree_id")
             rows = conn.execute(
                 "SELECT * FROM supervisor_merges WHERE worktree_id = ? ORDER BY created_at DESC",
                 (wid,),

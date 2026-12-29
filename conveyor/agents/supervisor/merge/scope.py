@@ -7,7 +7,6 @@ from http import HTTPStatus
 from typing import Any
 
 from conveyor.agents import supervisor_diff as diff_mod
-from conveyor.agents import supervisor_service as svc
 from conveyor.agents.supervisor.merge.errors import (
     CODE_WORKTREE_MISSING,
     CODE_WORKTREE_NOT_FOUND,
@@ -19,6 +18,10 @@ from conveyor.agents.supervisor.merge.git import (
     _git,
     _git_ok,
 )
+from conveyor.agents.supervisor.service import common as service_common
+from conveyor.agents.supervisor.service import git_paths
+from conveyor.agents.supervisor.service import store as service_store
+from conveyor.agents.supervisor.service import worktrees as service_worktrees
 
 log = logging.getLogger("conveyor.supervisor_merge")
 
@@ -33,9 +36,9 @@ def _resolve_scope(settings: Any, worktree_id: Any) -> dict[str, Any]:
     `supervisor_worktrees`, its repository must still be registered, and the
     worktree must still be enumerated by `git worktree list` for that repository.
     """
-    svc.require_enabled(settings)
-    wid = svc._validate_id_token(worktree_id, "worktree_id")
-    conn = svc._connect(settings)
+    service_common.require_enabled(settings)
+    wid = git_paths._validate_id_token(worktree_id, "worktree_id")
+    conn = service_store._connect(settings)
     try:
         row = conn.execute(
             "SELECT * FROM supervisor_worktrees WHERE id = ?",
@@ -49,8 +52,8 @@ def _resolve_scope(settings: Any, worktree_id: Any) -> dict[str, Any]:
             f"worktree 不存在: {wid}",
             code=CODE_WORKTREE_NOT_FOUND,
         )
-    repo_row = svc._get_repo_row(settings, str(row["repo_id"]))
-    synced = svc._sync_repo_worktrees(settings, repo_row)
+    repo_row = service_store._get_repo_row(settings, str(row["repo_id"]))
+    synced = service_worktrees._sync_repo_worktrees(settings, repo_row)
     wt = next((item for item in synced if str(item["id"]) == wid), None)
     if wt is None:
         raise _error(
@@ -210,7 +213,7 @@ def _changed_files(settings: Any, scope: dict[str, Any], target_branch: str) -> 
                 str(scope["main_path"]),
                 ["rev-parse", "--verify", "--quiet", f"refs/heads/{target_branch}"],
             ).strip()
-        except svc.SupervisorServiceError:
+        except service_common.SupervisorServiceError:
             return []
     if not base:
         return []
@@ -222,7 +225,7 @@ def _changed_files(settings: Any, scope: dict[str, Any], target_branch: str) -> 
             include_text=False,
             risks_already_checked=True,
         )
-    except svc.SupervisorServiceError as exc:
+    except service_common.SupervisorServiceError as exc:
         log.info("merge preview: no file list for worktree %s (%s)", scope["worktree_id"], exc.code)
         return []
     files = payload.get("files")

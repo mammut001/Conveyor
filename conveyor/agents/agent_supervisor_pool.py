@@ -12,9 +12,10 @@ import logging
 import time
 from typing import Any, Callable
 
-from conveyor.agents import agent_supervisor as ags
+from conveyor.agents.supervisor.runtime import executions, executors, snapshot
+from conveyor.agents.supervisor.runtime import store as runtime_store
+from conveyor.agents.supervisor.runtime.models import ExecutionResult, RoleConfig
 from conveyor.core import workers
-from conveyor.agents.agent_supervisor import ExecutionResult, RoleConfig
 
 logger = logging.getLogger("conveyor.agent_supervisor_pool")
 
@@ -29,12 +30,12 @@ ALL_QUOTA_PREFIX = "执行者池里的执行者额度都用完了："
 
 
 def _default_factory(settings: Any, name: str) -> Any:
-    return ags.get_executor(settings, name)
+    return executors.get_executor(settings, name)
 
 
 def _identity(worktree_path: str) -> dict[str, str] | None:
     try:
-        return ags.target_identity(worktree_path)
+        return snapshot.target_identity(worktree_path)
     except Exception:
         return None
 
@@ -117,7 +118,7 @@ class PoolExecutor:
                   context: Any = None) -> ExecutionResult:
         candidates = self.candidates(role)
         if not candidates:
-            now = ags._utc_now()
+            now = runtime_store._utc_now()
             return ExecutionResult(
                 success=False,
                 error=NO_WORKER_REASON,
@@ -186,4 +187,4 @@ class PoolExecutor:
         return result
 
     async def cancel(self, execution_id: str) -> bool:
-        return ags.cancel_execution(self.settings, execution_id)
+        return executions.cancel_execution(self.settings, execution_id)
