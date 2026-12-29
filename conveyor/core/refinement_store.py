@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from conveyor.core.transcript_store import session_identity
 
@@ -451,10 +451,10 @@ def stable_session_id(channel: str, chat_id: str, operator_id: str) -> str:
     return session_identity(channel, chat_id, operator_id)
 
 
-def should_route_refinement(settings: Any, msg: Any) -> bool:
+def should_route_refinement(settings: Any, msg: Any,
+                            session_id_for: Callable[[Any, Any], str]) -> bool:
     if not is_refinement_feedback(getattr(msg, "text", "")):
         return False
-    from conveyor.agents.agent_conversations import refinement_id
-    session_id = refinement_id(settings, msg)
+    session_id = session_id_for(settings, msg)
     store = RefinementStore(settings)
     return store.active(session_id) is not None or store.pending_or_running(session_id)

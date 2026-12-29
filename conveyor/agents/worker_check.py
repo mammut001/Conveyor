@@ -228,7 +228,7 @@ def _probe_child_env(settings: Any) -> dict[str, str]:
         env["CODEX_TELEGRAM_JOB"] = "1"
         env["CODEX_RUNNER_HOME"] = str(run_ops.RUNNER_HOME)
     try:
-        from conveyor.browser.egress_proxy import proxy_env
+        from conveyor.core.egress_proxy import proxy_env
 
         env = proxy_env(env, settings)
     except Exception:  # pragma: no cover - defensive: proxy is optional

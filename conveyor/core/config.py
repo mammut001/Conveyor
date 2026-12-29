@@ -278,8 +278,8 @@ class Settings:
             from conveyor.core.subprocess_env import log_startup_check
             log_startup_check(self)
         if self.background_subagents_enabled and self.chat_tools_enabled:
-            from conveyor.agents import subagents
-            subagents.reconcile(self)
+            from conveyor.core.subagent_records import reconcile
+            reconcile(self)
 
     web_mobile_ui: bool = False
     pwa_enabled: bool = False  # P3-5, default off

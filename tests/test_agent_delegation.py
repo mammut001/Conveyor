@@ -610,7 +610,7 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
         with patch("agent_coordination.agent_delegation_turn.execute", side_effect=running_child), \
              patch("handlers.tools.executors.exec_computer_stop",
                    new_callable=AsyncMock, return_value="stopped"), \
-             patch("conveyor.core.job_lanes.runner_for_chat", side_effect=lambda runner, *a: runner), \
+             patch("conveyor.agents.agent_lanes.runner_for_chat", side_effect=lambda runner, *a: runner), \
              patch.object(importlib.import_module("handlers.dispatch"), "try_resolve_confirmation",
                    new_callable=AsyncMock, return_value=False), \
              patch.object(importlib.import_module("handlers.dispatch"), "run_command",

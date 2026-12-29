@@ -51,7 +51,7 @@ def missing_search_tools(settings: Any) -> list[str]:
 
 def _child_env(settings: Any, *, executors: str) -> dict[str, str]:
     from conveyor.core import subprocess_env
-    from conveyor.browser.egress_proxy import proxy_env
+    from conveyor.core.egress_proxy import proxy_env
     pi_selection = None
     if executors in ("antigravity", "operator-validation"):
         grants: set[str] = set()

@@ -191,7 +191,7 @@ CONVEYOR_AGENT_PARALLEL_JOBS=2     # 1 (default) = one Codex job at a time
 ```
 
 Above 1, every agent **with its own project folder** gets a lane
-(`conveyor/core/job_lanes.py`). Jobs in one lane never overlap; jobs in different lanes
+(`conveyor/core/job_lanes.py`, `conveyor/agents/agent_lanes.py`). Jobs in one lane never overlap; jobs in different lanes
 may, up to the limit. Everything else — the default agent, Telegram, Feishu,
 agents without a folder — shares the `default` lane, because those jobs all
 work in the configured workspace.

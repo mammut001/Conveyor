@@ -201,7 +201,7 @@ class TranscriptSearchMixin:
         capped_limit = min(max(1, int(limit)), 200)
         ws_tokens = [t for t in re.split(r"\s+", needle) if t]
         fts_tokens = [t for t in re.findall(r"\w+", needle) if t]
-        from personal_tools.long_term_memory import search_terms
+        from conveyor.core.search_terms import search_terms
         extra_terms = search_terms(needle)
         all_terms = list(dict.fromkeys([*ws_tokens, *extra_terms]))[:16] or [needle]
         has_cjk = _has_cjk(needle)

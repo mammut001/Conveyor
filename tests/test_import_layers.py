@@ -39,6 +39,9 @@ MOVED_MODULES = {
     "handlers.tools.confirm": "conveyor.core.tool_confirm",
     "conveyor.agents.agent_events": "conveyor.core.agent_events",
     "conveyor.channels.voice_transcription": "conveyor.core.voice_transcription",
+    "conveyor.browser.egress_proxy": "conveyor.core.egress_proxy",
+    "conveyor.browser.egress_host_rules": "conveyor.core.egress_host_rules",
+    "conveyor.browser.egress_policy": "conveyor.core.egress_policy",
 }
 
 

@@ -196,7 +196,7 @@ def _stale_card_job(runner: Any, inbound: Any, action: str, card_job_id: Any) ->
     if action not in ("apply", "discard", "diff", "cancel") or not card_job_id:
         return ""
     try:
-        from conveyor.core.job_lanes import runner_for_chat
+        from conveyor.agents.agent_lanes import runner_for_chat
         lane_runner = runner_for_chat(runner, settings, inbound.channel, inbound.chat_id)
         if action == "cancel":
             current = getattr(getattr(lane_runner, "current_job", None), "id", None)

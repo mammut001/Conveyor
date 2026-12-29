@@ -109,7 +109,7 @@ class MultiLineRunGateTests(unittest.IsolatedAsyncioTestCase):
             confirm, job = AsyncMock(), AsyncMock()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
-                    patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                    patch("conveyor.agents.agent_lanes.runner_for_chat", lambda r, *a, **k: r):
                 await dispatch(_msg(text), FakePort(), settings, SimpleNamespace(name="pi"))
             return confirm, job
 
@@ -674,7 +674,7 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             port = FakePort()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
-                    patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                    patch("conveyor.agents.agent_lanes.runner_for_chat", lambda r, *a, **k: r):
                 await dispatch(m, port, settings, SimpleNamespace(name="pi"))
             self.assertEqual(confirm.await_count, 0)
             self.assertEqual(job.await_count, 0)
@@ -686,7 +686,7 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
             port = FakePort()
             with patch("handlers.tools.runner._request_confirmation", confirm), \
                     patch.object(dispatch_mod, "handle_codex_job", job), \
-                    patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                    patch("conveyor.agents.agent_lanes.runner_for_chat", lambda r, *a, **k: r):
                 await dispatch(_msg("确认删除"), port, settings, SimpleNamespace(name="pi"))
             self.assertEqual(confirm.await_count, 0)
             self.assertEqual(job.await_count, 0)
@@ -760,7 +760,7 @@ class BareDeleteConfirmRoutingTests(unittest.IsolatedAsyncioTestCase):
                 with patch("handlers.tools.runner._request_confirmation", confirm), \
                         patch.object(dispatch_mod, "handle_codex_job", job), \
                         patch("handlers.dispatch.handle_context_job", job), \
-                        patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                        patch("conveyor.agents.agent_lanes.runner_for_chat", lambda r, *a, **k: r):
                     await dispatch(m, port, settings, SimpleNamespace(name="pi"))
                 self.assertEqual(confirm.await_count, 0)
                 self.assertEqual(job.await_count, 0)

@@ -64,7 +64,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         port = FakePort(supports_inline_buttons=buttons)
         job = AsyncMock()
         with patch.object(_dispatch_mod, "handle_codex_job", job), \
-                patch("conveyor.core.job_lanes.runner_for_chat", lambda r, *a, **k: r):
+                patch("conveyor.agents.agent_lanes.runner_for_chat", lambda r, *a, **k: r):
             await _dispatch_mod.dispatch(_msg(text), port, self.settings, SimpleNamespace(name="pi"))
         return port, job
 

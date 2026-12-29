@@ -92,7 +92,7 @@ async def dispatch(
 
     # Commands in a conversation act on that conversation's lane: /status,
     # /cancel, /diff and /apply in an agent's chat mean that agent's jobs.
-    from conveyor.core.job_lanes import runner_for_chat
+    from conveyor.agents.agent_lanes import runner_for_chat
     runner = runner_for_chat(runner, settings, msg.channel, msg.chat_id)
 
     if await try_resolve_confirmation(msg, port, settings):
@@ -303,7 +303,7 @@ async def dispatch(
     # executed prompt remains the operator's own text — no model output is
     # ever converted into a new instruction.
     if chat_enabled(settings) and not routes_to_agent(msg.text, settings):
-        if should_route_refinement(settings, msg):
+        if should_route_refinement(settings, msg, agent_conversations.refinement_id):
             await handle_codex_job(
                 msg, port, runner, mode=JobMode.FIX, prompt=prompt,
             )

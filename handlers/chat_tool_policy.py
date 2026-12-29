@@ -267,7 +267,7 @@ def build_tool_schemas(settings: Settings | None = None, *, memory_allowed: bool
     if settings and getattr(settings, "mcp_enabled", False):
         from mcp_client import get_mcp_manager
         try:
-            mcp_schemas = get_mcp_manager().get_exposed_schemas(settings)
+            mcp_schemas = get_mcp_manager().get_exposed_schemas(settings, REVERSE_TOOL_MAP)
         except Exception:
             # A broken MCP config must cost the MCP tools, not every chat.
             logger.exception("MCP tool schemas unavailable; continuing without MCP tools")

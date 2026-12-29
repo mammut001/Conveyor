@@ -12,8 +12,6 @@ from dataclasses import replace
 import json
 import logging
 import os
-from pathlib import Path
-import sqlite3
 import threading
 import time
 from typing import Any
@@ -22,13 +20,13 @@ from uuid import uuid4
 from conveyor.core.tool_registry import DangerLevel, ToolSpec
 from conveyor.core.env_flags import is_true
 from conveyor.core.redaction import redact_text
+from conveyor.core.subagent_records import _connect, reconcile
 from runner.chat_client import complete_chat, config_from_settings
 
 log = logging.getLogger("subagents")
 _DEPTH = contextvars.ContextVar("background_subagent_depth", default=0)
 _LOCK = threading.RLock()
 _RUNNING: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task, tuple[str, str, str]]] = {}
-_READY: set[str] = set()
 _KILLED = False
 NAMES = ("subagent.spawn", "subagent.status", "subagent.cancel", "subagent.result")
 _TERMINAL = {"completed", "failed", "timed_out", "cancelled", "interrupted", "approval_required"}
@@ -52,37 +50,6 @@ def _limit(settings: Any, key: str, default: int, low: int, high: int) -> int:
         return max(low, min(high, int(value)))
     except (ValueError, TypeError):
         return default
-
-
-def _path(settings: Any) -> Path:
-    return Path(settings.codex_memory_root) / "subagents.db"
-
-
-def _connect(settings: Any) -> sqlite3.Connection:
-    path = _path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(str(path), timeout=3)
-    os.chmod(path, 0o600)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA busy_timeout=3000")
-    db.execute("""CREATE TABLE IF NOT EXISTS children (
-        id TEXT PRIMARY KEY, parent TEXT NOT NULL, operator TEXT NOT NULL,
-        channel TEXT NOT NULL, chat_id TEXT NOT NULL, goal TEXT NOT NULL,
-        status TEXT NOT NULL, created_at REAL NOT NULL, started_at REAL,
-        finished_at REAL, result_summary TEXT NOT NULL DEFAULT '')""")
-    return db
-
-
-def reconcile(settings: Any, *, force: bool = False) -> None:
-    """Once per DB in this process, abandon work lost across a restart."""
-    path = str(_path(settings).resolve())
-    with _LOCK:
-        if path in _READY and not force:
-            return
-        with _connect(settings) as db:
-            db.execute("UPDATE children SET status='interrupted', finished_at=? "
-                       "WHERE status IN ('queued','running')", (time.time(),))
-        _READY.add(path)
 
 
 def _save(settings: Any, identifier: str, **values: Any) -> None:

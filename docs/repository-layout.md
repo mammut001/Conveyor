@@ -24,7 +24,7 @@ Use the full package path for implementation modules:
 
 ```python
 from conveyor.agents import agent_supervisor
-from conveyor.browser import egress_policy
+from conveyor.browser import browser_auth_policy
 from conveyor.desktop import live_screen
 ```
 

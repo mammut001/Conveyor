@@ -118,7 +118,7 @@ def _push_host(endpoint: str) -> str:
 
 def _require_public_dns(endpoint: str) -> tuple:
     """Return a checked socket destination; never resolve the hostname again."""
-    from conveyor.browser.egress_policy import permitted_ip
+    from conveyor.core.egress_policy import permitted_ip
     host = _push_host(endpoint)
     answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not answers or any(
